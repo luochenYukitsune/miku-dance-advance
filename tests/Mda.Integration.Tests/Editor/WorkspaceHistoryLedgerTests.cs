@@ -53,14 +53,30 @@ public sealed class WorkspaceHistoryLedgerTests
     [Fact]
     public void Replay_ExecutesExactTwelvePhaseSequence_ForUndoAndRedo()
     {
-        using var session = CreateMinimalSession("phase-model");
+        using var beforeSession = CreateMinimalSession("phase-before");
+        using var afterSession = CreateMinimalSession("phase-after");
         var host = new RecordingHistoryHost { SessionReplayResult = true };
         var ledger = new WorkspaceHistoryLedger(host);
 
-        var beforeMappings = new Dictionary<Guid, D3D12MaterialBindingProfile>();
-        var afterMappings = new Dictionary<Guid, D3D12MaterialBindingProfile>();
-        var beforeStyle = new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal);
-        var afterStyle = new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal);
+        var mappingKey = Guid.NewGuid();
+        var beforeMappings = new Dictionary<Guid, D3D12MaterialBindingProfile>
+        {
+            [mappingKey] = new D3D12MaterialBindingProfile("before-map", "Before Map", new string('a', 64), []),
+        };
+        var afterMappings = new Dictionary<Guid, D3D12MaterialBindingProfile>
+        {
+            [mappingKey] = new D3D12MaterialBindingProfile("after-map", "After Map", new string('b', 64), []),
+        };
+        var beforeMetadata = new StubProjectMetadata("before-meta");
+        var afterMetadata = new StubProjectMetadata("after-meta");
+        var beforeStyle = new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal)
+        {
+            ["style.before"] = new StyleMaterialBindingData("style.before", "default"),
+        };
+        var afterStyle = new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal)
+        {
+            ["style.after"] = new StyleMaterialBindingData("style.after", "custom"),
+        };
         PostProcessEntryConfig[] beforePost = [];
         PostProcessEntryConfig[] afterPost = [new PostProcessEntryConfig("fx.bloom", true)];
         var beforeSky = new SkyEnvironmentConfig(false);
@@ -68,13 +84,13 @@ public sealed class WorkspaceHistoryLedgerTests
 
         var step = new PluginTransactionStep(
             state: new WorkspaceSessionStateDelta(
-                beforeSession: session,
-                afterSession: session,
+                beforeSession: beforeSession,
+                afterSession: afterSession,
                 sessionEdit: true,
                 beforeMappings: beforeMappings,
                 afterMappings: afterMappings,
-                beforeMetadata: null,
-                afterMetadata: null,
+                beforeMetadata: beforeMetadata,
+                afterMetadata: afterMetadata,
                 guessMaterialRolesChange: (true, false)),
             renderPlugin: new WorkspaceRenderPluginDelta(
                 BeforeStyleGlobals: beforeStyle,
@@ -106,13 +122,21 @@ public sealed class WorkspaceHistoryLedgerTests
         Assert.Equal(3, host.PluginRenderRevision);
         Assert.Equal(0, ledger.UndoCount);
         Assert.Equal(1, ledger.RedoCount);
+        Assert.Same(afterSession, host.LastReplaySession);
+        Assert.Same(beforeSession, host.LastSession);
+        Assert.Same(beforeMetadata, host.LastProjectMetadata);
+        Assert.True(host.LastGuessMaterialRoles);
+        Assert.Same(beforeMappings, host.LastMappings);
+        Assert.Same(beforeStyle, host.LastStyleGlobals);
+        Assert.Same(beforePost, host.LastPostProcessStack);
+        Assert.Same(beforeSky, host.LastSkyEnvironment);
         Assert.Equal(
             [
                 "RequireNoActivePluginTransaction",
                 "PruneCheck:True",
                 "TryReplaySessionEdit:True",
                 "SetSession:non-null",
-                "SetMetadata:null",
+                "SetMetadata:non-null",
                 "SetGuessMaterialRoles:True",
                 "RestoreMappings",
                 "RestoreStyleGlobals:rev=1",
@@ -131,12 +155,20 @@ public sealed class WorkspaceHistoryLedgerTests
         Assert.Equal(6, host.PluginRenderRevision);
         Assert.Equal(1, ledger.UndoCount);
         Assert.Equal(0, ledger.RedoCount);
+        Assert.Same(afterSession, host.LastReplaySession);
+        Assert.Same(afterSession, host.LastSession);
+        Assert.Same(afterMetadata, host.LastProjectMetadata);
+        Assert.False(host.LastGuessMaterialRoles);
+        Assert.Same(afterMappings, host.LastMappings);
+        Assert.Same(afterStyle, host.LastStyleGlobals);
+        Assert.Same(afterPost, host.LastPostProcessStack);
+        Assert.Same(afterSky, host.LastSkyEnvironment);
         Assert.Equal(
             [
                 "RequireNoActivePluginTransaction",
                 "TryReplaySessionEdit:False",
                 "SetSession:non-null",
-                "SetMetadata:null",
+                "SetMetadata:non-null",
                 "SetGuessMaterialRoles:False",
                 "RestoreMappings",
                 "RestoreStyleGlobals:rev=4",
@@ -162,8 +194,19 @@ public sealed class WorkspaceHistoryLedgerTests
         Assert.Equal(1, ledger.UndoCount);
         Assert.Equal(["RequireNoActivePluginTransaction"], host.Trace);
 
+        // Move a valid entry onto the redo stack, then mark it obsolete and verify the Redo guard still fires before pruning.
+        bool redoEntryValid = true;
+        ledger.Clear();
+        ledger.Record(new NumberEditStep(new EditorNumberHistory(_ => redoEntryValid, _ => { })));
+        host.ThrowOnActivePluginTransaction = false;
+        Assert.True(ledger.Undo());
+        Assert.Equal(1, ledger.RedoCount);
+
+        redoEntryValid = false;
+        host.ThrowOnActivePluginTransaction = true;
         host.Trace.Clear();
         Assert.Throws<InvalidOperationException>(() => ledger.Redo());
+        Assert.Equal(1, ledger.RedoCount);
         Assert.Equal(["RequireNoActivePluginTransaction"], host.Trace);
     }
 
@@ -184,26 +227,55 @@ public sealed class WorkspaceHistoryLedgerTests
             beforeMarkChanged: _ => hookCalled = true,
             afterMarkChanged: _ => hookCalled = true));
 
+        // Phase 4 returns false on Undo: stack remains intact and no later phase runs.
         Assert.False(ledger.Undo());
         Assert.Equal(1, ledger.UndoCount);
         Assert.Equal(0, ledger.RedoCount);
         Assert.True(ledger.CanUndo);
         Assert.False(hookCalled);
+        Assert.Same(session, host.LastReplaySession);
         Assert.Equal(["RequireNoActivePluginTransaction", "TryReplaySessionEdit:True"], host.Trace);
 
-        // Allow undo to move step to redo, then fail redo and verify redo stack stays intact.
+        // Phase 4 throws on Undo: stack remains intact and no later phase runs.
+        host.ThrowOnSessionReplay = true;
+        host.Trace.Clear();
+        Assert.Throws<InvalidOperationException>(() => ledger.Undo());
+        Assert.Equal(1, ledger.UndoCount);
+        Assert.Equal(0, ledger.RedoCount);
+        Assert.True(ledger.CanUndo);
+        Assert.False(hookCalled);
+        Assert.Same(session, host.LastReplaySession);
+        Assert.Equal(["RequireNoActivePluginTransaction", "TryReplaySessionEdit:True"], host.Trace);
+
+        // Allow undo to move step to redo, then verify both false and throwing Redo failures leave redo stack intact.
+        host.ThrowOnSessionReplay = false;
         host.SessionReplayResult = true;
         host.Trace.Clear();
         Assert.True(ledger.Undo());
         Assert.Equal(0, ledger.UndoCount);
         Assert.Equal(1, ledger.RedoCount);
+        Assert.True(hookCalled);
 
+        hookCalled = false;
         host.SessionReplayResult = false;
         host.Trace.Clear();
         Assert.False(ledger.Redo());
         Assert.Equal(0, ledger.UndoCount);
         Assert.Equal(1, ledger.RedoCount);
         Assert.True(ledger.CanRedo);
+        Assert.False(hookCalled);
+        Assert.Same(session, host.LastReplaySession);
+        Assert.Equal(["RequireNoActivePluginTransaction", "TryReplaySessionEdit:False"], host.Trace);
+
+        hookCalled = false;
+        host.ThrowOnSessionReplay = true;
+        host.Trace.Clear();
+        Assert.Throws<InvalidOperationException>(() => ledger.Redo());
+        Assert.Equal(0, ledger.UndoCount);
+        Assert.Equal(1, ledger.RedoCount);
+        Assert.True(ledger.CanRedo);
+        Assert.False(hookCalled);
+        Assert.Same(session, host.LastReplaySession);
         Assert.Equal(["RequireNoActivePluginTransaction", "TryReplaySessionEdit:False"], host.Trace);
     }
 
@@ -269,6 +341,54 @@ public sealed class WorkspaceHistoryLedgerTests
         Assert.Equal(0, ledger.RedoCount);
         Assert.False(ledger.HasNumberHistory);
         Assert.Equal(["RequireNoActivePluginTransaction"], host.Trace);
+
+        // Redo side: obsolete entries above a valid entry are pruned while passing undoing=false to CanReplay.
+        var canReplayCalls = new List<string>();
+        bool redoTopValid = true;
+        bool redoMidValid = true;
+        bool redoBottomValid = true;
+
+        ledger.Record(new NumberEditStep(new EditorNumberHistory(
+            CanReplay: undoing =>
+            {
+                canReplayCalls.Add($"r1:{undoing}");
+                return redoTopValid;
+            },
+            Replay: _ => replayedValue = -10)));
+        ledger.Record(new NumberEditStep(new EditorNumberHistory(
+            CanReplay: undoing =>
+            {
+                canReplayCalls.Add($"r2:{undoing}");
+                return redoMidValid;
+            },
+            Replay: _ => replayedValue = -20)));
+        ledger.Record(new NumberEditStep(new EditorNumberHistory(
+            CanReplay: undoing =>
+            {
+                canReplayCalls.Add($"r3:{undoing}");
+                return redoBottomValid;
+            },
+            Replay: undoing => replayedValue = undoing ? 15 : 30)));
+
+        // Undo all three so the redo stack holds [r1 (top), r2, r3 (bottom)].
+        Assert.True(ledger.Undo());
+        Assert.True(ledger.Undo());
+        Assert.True(ledger.Undo());
+        Assert.Equal(0, ledger.UndoCount);
+        Assert.Equal(3, ledger.RedoCount);
+
+        redoTopValid = false;
+        redoMidValid = false;
+        Assert.True(ledger.CanRedo);
+
+        canReplayCalls.Clear();
+        host.Trace.Clear();
+        Assert.True(ledger.Redo());
+        Assert.Equal(["r1:False", "r2:False", "r3:False"], canReplayCalls);
+        Assert.Equal(30, replayedValue);
+        Assert.Equal(1, ledger.UndoCount);
+        Assert.Equal(0, ledger.RedoCount);
+        Assert.Equal(["RequireNoActivePluginTransaction", "NotifyNumberHistoryChanged"], host.Trace);
     }
 
     [Fact]
@@ -279,19 +399,32 @@ public sealed class WorkspaceHistoryLedgerTests
 
         Assert.Throws<ArgumentException>(() => new RenderPluginStep(new WorkspaceRenderPluginDelta(), publishSceneChanged: false));
 
+        var beforeStyle = new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal)
+        {
+            ["style.empty"] = new StyleMaterialBindingData("style.empty", "before"),
+        };
+        var afterStyle = new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal)
+        {
+            ["style.empty"] = new StyleMaterialBindingData("style.empty", "after"),
+        };
+        PostProcessEntryConfig[] beforePost = [];
+        PostProcessEntryConfig[] afterPost = [new PostProcessEntryConfig("fx.tonemap", true)];
+        var beforeSky = new SkyEnvironmentConfig(false);
+        var afterSky = new SkyEnvironmentConfig(true, "sky.sunset");
+
         var styleStep = RenderPluginStep.ForStyleGlobals(
-            new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal),
-            new Dictionary<string, StyleMaterialBindingData>(StringComparer.Ordinal),
+            beforeStyle,
+            afterStyle,
             publishSceneChanged: false,
             undoDescription: "style-empty");
         var postStep = RenderPluginStep.ForPostProcessStack(
-            [],
-            [new PostProcessEntryConfig("fx.tonemap", true)],
+            beforePost,
+            afterPost,
             publishSceneChanged: true,
             undoDescription: "post-active");
         var skyStep = RenderPluginStep.ForSkyEnvironment(
-            new SkyEnvironmentConfig(false),
-            new SkyEnvironmentConfig(true, "sky.sunset"),
+            beforeSky,
+            afterSky,
             publishSceneChanged: true,
             undoDescription: "sky-active");
 
@@ -301,6 +434,7 @@ public sealed class WorkspaceHistoryLedgerTests
 
         Assert.True(ledger.Undo());
         Assert.Equal(1, host.PluginRenderRevision);
+        Assert.Same(beforeSky, host.LastSkyEnvironment);
         Assert.Equal(
             [
                 "RequireNoActivePluginTransaction",
@@ -313,6 +447,7 @@ public sealed class WorkspaceHistoryLedgerTests
         host.Trace.Clear();
         Assert.True(ledger.Undo());
         Assert.Equal(2, host.PluginRenderRevision);
+        Assert.Same(beforePost, host.LastPostProcessStack);
         Assert.Equal(
             [
                 "RequireNoActivePluginTransaction",
@@ -325,11 +460,50 @@ public sealed class WorkspaceHistoryLedgerTests
         host.Trace.Clear();
         Assert.True(ledger.Undo());
         Assert.Equal(3, host.PluginRenderRevision);
+        Assert.Same(beforeStyle, host.LastStyleGlobals);
         Assert.Equal(
             [
                 "RequireNoActivePluginTransaction",
                 "RestoreStyleGlobals:rev=3",
                 "MarkChanged:pose=True:binding=True:suppressSel=False",
+            ],
+            host.Trace);
+
+        host.Trace.Clear();
+        Assert.True(ledger.Redo());
+        Assert.Equal(4, host.PluginRenderRevision);
+        Assert.Same(afterStyle, host.LastStyleGlobals);
+        Assert.Equal(
+            [
+                "RequireNoActivePluginTransaction",
+                "RestoreStyleGlobals:rev=4",
+                "MarkChanged:pose=True:binding=True:suppressSel=False",
+            ],
+            host.Trace);
+
+        host.Trace.Clear();
+        Assert.True(ledger.Redo());
+        Assert.Equal(5, host.PluginRenderRevision);
+        Assert.Same(afterPost, host.LastPostProcessStack);
+        Assert.Equal(
+            [
+                "RequireNoActivePluginTransaction",
+                "RestorePostProcessStack:rev=5",
+                "MarkChanged:pose=True:binding=True:suppressSel=False",
+                "PublishSceneChanged:redo",
+            ],
+            host.Trace);
+
+        host.Trace.Clear();
+        Assert.True(ledger.Redo());
+        Assert.Equal(6, host.PluginRenderRevision);
+        Assert.Same(afterSky, host.LastSkyEnvironment);
+        Assert.Equal(
+            [
+                "RequireNoActivePluginTransaction",
+                "RestoreSkyEnvironment:rev=6",
+                "MarkChanged:pose=True:binding=True:suppressSel=False",
+                "PublishSceneChanged:redo",
             ],
             host.Trace);
     }
@@ -357,16 +531,19 @@ public sealed class WorkspaceHistoryLedgerTests
         var checkpoint = ledger.CaptureCheckpoint();
         Assert.Throws<InvalidOperationException>(() => foreignLedger.Rollback(checkpoint));
 
-        // Simulate plugin transaction recording then failing and rolling back.
-        ledger.Record(new PluginTransactionStep(new WorkspaceSessionStateDelta(
-            beforeSession: null,
-            afterSession: null,
-            sessionEdit: false,
-            beforeMappings: [],
-            afterMappings: [],
-            beforeMetadata: null,
-            afterMetadata: null)));
-        Assert.Equal(2, ledger.UndoCount);
+        // Simulate plugin transaction recording multiple entries then failing and rolling back to checkpoint depth.
+        for (int i = 0; i < 3; i++)
+        {
+            ledger.Record(new PluginTransactionStep(new WorkspaceSessionStateDelta(
+                beforeSession: null,
+                afterSession: null,
+                sessionEdit: false,
+                beforeMappings: [],
+                afterMappings: [],
+                beforeMetadata: null,
+                afterMetadata: null)));
+        }
+        Assert.Equal(4, ledger.UndoCount);
         Assert.Equal(0, ledger.RedoCount);
 
         ledger.Rollback(checkpoint);
@@ -410,12 +587,20 @@ public sealed class WorkspaceHistoryLedgerTests
 
         var host = new RecordingHistoryHost();
         var ledger = new WorkspaceHistoryLedger(host);
+        var populatedMappings = new Dictionary<Guid, D3D12MaterialBindingProfile>
+        {
+            [Guid.NewGuid()] = new D3D12MaterialBindingProfile("populated-map", "Populated Map", new string('c', 64), []),
+        };
+        var emptyMappings = new Dictionary<Guid, D3D12MaterialBindingProfile>();
+        var populatedMetadata = new StubProjectMetadata("populated-meta");
+
+        // Direction 1: populated -> empty (removing the last model).
         ledger.Record(new EmptySceneTransitionStep(
             beforeSession: sessionA,
             afterSession: null,
-            beforeMappings: [],
-            afterMappings: [],
-            beforeMetadata: null,
+            beforeMappings: populatedMappings,
+            afterMappings: emptyMappings,
+            beforeMetadata: populatedMetadata,
             afterMetadata: null,
             guessMaterialRolesChange: (false, true),
             beforeMarkChanged: undoing => host.Trace.Add($"Before:{undoing}"),
@@ -423,12 +608,14 @@ public sealed class WorkspaceHistoryLedgerTests
 
         Assert.True(ledger.Undo());
         Assert.Same(sessionA, host.LastSession);
+        Assert.Same(populatedMetadata, host.LastProjectMetadata);
+        Assert.Same(populatedMappings, host.LastMappings);
         Assert.False(host.LastGuessMaterialRoles);
         Assert.Equal(
             [
                 "RequireNoActivePluginTransaction",
                 "SetSession:non-null",
-                "SetMetadata:null",
+                "SetMetadata:non-null",
                 "SetGuessMaterialRoles:False",
                 "RestoreMappings",
                 "Before:True",
@@ -441,6 +628,8 @@ public sealed class WorkspaceHistoryLedgerTests
         host.Trace.Clear();
         Assert.True(ledger.Redo());
         Assert.Null(host.LastSession);
+        Assert.Null(host.LastProjectMetadata);
+        Assert.Same(emptyMappings, host.LastMappings);
         Assert.True(host.LastGuessMaterialRoles);
         Assert.Equal(
             [
@@ -448,6 +637,59 @@ public sealed class WorkspaceHistoryLedgerTests
                 "SetSession:null",
                 "SetMetadata:null",
                 "SetGuessMaterialRoles:True",
+                "RestoreMappings",
+                "Before:False",
+                "MarkChanged:pose=False:binding=False:suppressSel=False",
+                "After:False",
+                "PublishSceneChanged:redo",
+            ],
+            host.Trace);
+
+        // Direction 2: empty -> populated (adding the first model).
+        ledger.Clear();
+        host.Trace.Clear();
+        ledger.Record(new EmptySceneTransitionStep(
+            beforeSession: null,
+            afterSession: sessionA,
+            beforeMappings: emptyMappings,
+            afterMappings: populatedMappings,
+            beforeMetadata: null,
+            afterMetadata: populatedMetadata,
+            guessMaterialRolesChange: (true, false),
+            beforeMarkChanged: undoing => host.Trace.Add($"Before:{undoing}"),
+            afterMarkChanged: undoing => host.Trace.Add($"After:{undoing}")));
+
+        Assert.True(ledger.Undo());
+        Assert.Null(host.LastSession);
+        Assert.Null(host.LastProjectMetadata);
+        Assert.Same(emptyMappings, host.LastMappings);
+        Assert.True(host.LastGuessMaterialRoles);
+        Assert.Equal(
+            [
+                "RequireNoActivePluginTransaction",
+                "SetSession:null",
+                "SetMetadata:null",
+                "SetGuessMaterialRoles:True",
+                "RestoreMappings",
+                "Before:True",
+                "MarkChanged:pose=False:binding=False:suppressSel=False",
+                "After:True",
+                "PublishSceneChanged:undo",
+            ],
+            host.Trace);
+
+        host.Trace.Clear();
+        Assert.True(ledger.Redo());
+        Assert.Same(sessionA, host.LastSession);
+        Assert.Same(populatedMetadata, host.LastProjectMetadata);
+        Assert.Same(populatedMappings, host.LastMappings);
+        Assert.False(host.LastGuessMaterialRoles);
+        Assert.Equal(
+            [
+                "RequireNoActivePluginTransaction",
+                "SetSession:non-null",
+                "SetMetadata:non-null",
+                "SetGuessMaterialRoles:False",
                 "RestoreMappings",
                 "Before:False",
                 "MarkChanged:pose=False:binding=False:suppressSel=False",
@@ -463,35 +705,67 @@ public sealed class WorkspaceHistoryLedgerTests
         using var session = CreateMinimalSession("state-only");
         var host = new RecordingHistoryHost { SessionReplayResult = false };
         var ledger = new WorkspaceHistoryLedger(host);
+        var beforeMappings = new Dictionary<Guid, D3D12MaterialBindingProfile>
+        {
+            [Guid.NewGuid()] = new D3D12MaterialBindingProfile("ws-before", "WS Before", new string('d', 64), []),
+        };
+        var afterMappings = new Dictionary<Guid, D3D12MaterialBindingProfile>
+        {
+            [Guid.NewGuid()] = new D3D12MaterialBindingProfile("ws-after", "WS After", new string('e', 64), []),
+        };
+        var beforeMetadata = new StubProjectMetadata("ws-before-meta");
+        var afterMetadata = new StubProjectMetadata("ws-after-meta");
 
         ledger.Record(new WorkspaceStateStep(
             session,
-            beforeMappings: [],
-            afterMappings: [],
-            beforeMetadata: null,
-            afterMetadata: null,
+            beforeMappings: beforeMappings,
+            afterMappings: afterMappings,
+            beforeMetadata: beforeMetadata,
+            afterMetadata: afterMetadata,
             preservePoseDrafts: true,
             preserveRenderBinding: false,
             guessMaterialRolesChange: (true, false)));
 
         Assert.True(ledger.Undo());
+        Assert.Same(session, host.LastSession);
+        Assert.Same(beforeMetadata, host.LastProjectMetadata);
+        Assert.Same(beforeMappings, host.LastMappings);
         Assert.True(host.LastGuessMaterialRoles);
         Assert.DoesNotContain(host.Trace, entry => entry.StartsWith("TryReplaySessionEdit", StringComparison.Ordinal));
         Assert.Equal(
             [
                 "RequireNoActivePluginTransaction",
                 "SetSession:non-null",
-                "SetMetadata:null",
+                "SetMetadata:non-null",
                 "SetGuessMaterialRoles:True",
                 "RestoreMappings",
                 "MarkChanged:pose=True:binding=False:suppressSel=False",
                 "PublishSceneChanged:undo",
             ],
             host.Trace);
+
+        host.Trace.Clear();
+        Assert.True(ledger.Redo());
+        Assert.Same(session, host.LastSession);
+        Assert.Same(afterMetadata, host.LastProjectMetadata);
+        Assert.Same(afterMappings, host.LastMappings);
+        Assert.False(host.LastGuessMaterialRoles);
+        Assert.DoesNotContain(host.Trace, entry => entry.StartsWith("TryReplaySessionEdit", StringComparison.Ordinal));
+        Assert.Equal(
+            [
+                "RequireNoActivePluginTransaction",
+                "SetSession:non-null",
+                "SetMetadata:non-null",
+                "SetGuessMaterialRoles:False",
+                "RestoreMappings",
+                "MarkChanged:pose=True:binding=False:suppressSel=False",
+                "PublishSceneChanged:redo",
+            ],
+            host.Trace);
     }
 
     [Fact]
-    public void EditorProjectWorkspace_StandaloneSessionDisposedBeforeHistoryCleared_OnNew()
+    public void EditorProjectWorkspace_New_DisposesDetachedStandaloneSessionAndClearsHistory()
     {
         using var workspace = new EditorProjectWorkspace { PhysicsProviderFactory = () => new NoPhysics() };
         var model = BuildMinimalPmx("hero");
@@ -501,13 +775,42 @@ public sealed class WorkspaceHistoryLedgerTests
         var standalone = workspace.Session!;
         Assert.True(workspace.CanUndo);
 
-        // Remove the last model so the standalone session lives only in undo history + standaloneSessions.
+        // Remove the last model so the standalone session is detached and retained only for undo/disposal.
         workspace.RemoveModel(id);
         Assert.Null(workspace.Session);
         Assert.True(workspace.CanUndo);
 
-        // CloseContent via New() must dispose standaloneSessions before clearing history, leaving stacks empty.
+        // New() disposes detached standalone sessions and clears both undo and redo history stacks.
         workspace.New();
+        Assert.False(workspace.CanUndo);
+        Assert.False(workspace.CanRedo);
+        Assert.Throws<ObjectDisposedException>(() => standalone.CaptureAuthoredContent());
+    }
+
+    [Fact]
+    public void EditorProjectWorkspace_Dispose_DisposesDetachedStandaloneSessionAndClearsHistory()
+    {
+        var workspace = new EditorProjectWorkspace { PhysicsProviderFactory = () => new NoPhysics() };
+        SceneProjectSession standalone;
+        try
+        {
+            var model = BuildMinimalPmx("dispose-hero");
+            var asset = EditorProjectWorkspace.CreateModelAsset(model, "dispose-hero.pmx", _ => null, Token);
+
+            var id = workspace.AddModel("dispose-hero.pmx", asset, ModelRole.Character);
+            standalone = workspace.Session!;
+            Assert.True(workspace.CanUndo);
+
+            // Remove the last model so the standalone session is detached and retained only for undo/disposal.
+            workspace.RemoveModel(id);
+            Assert.Null(workspace.Session);
+            Assert.True(workspace.CanUndo);
+        }
+        finally
+        {
+            workspace.Dispose();
+        }
+
         Assert.False(workspace.CanUndo);
         Assert.False(workspace.CanRedo);
         Assert.Throws<ObjectDisposedException>(() => standalone.CaptureAuthoredContent());
@@ -542,14 +845,17 @@ public sealed class WorkspaceHistoryLedgerTests
             },
             Token);
         Assert.True(result.Succeeded);
-        // The bridge normalizes ActiveInspectorPage from "Materials" to "BridgeNormalized" during ApplySelection (after RecordPluginHistory).
+        // The bridge receives "Materials" on commit and normalizes Current to "BridgeNormalized" after RecordPluginHistory.
+        Assert.Equal<string?>(["Materials"], bridge.AppliedPages);
         Assert.Equal("BridgeNormalized", bridge.Current.ActiveInspectorPage);
 
         Assert.True(workspace.Undo());
+        Assert.Equal<string?>(["Materials", "Style"], bridge.AppliedPages);
         Assert.Equal("Style", bridge.Current.ActiveInspectorPage);
 
-        // Redo must invoke the deferred afterSelection closure capturing "BridgeNormalized", not stale StagedSelection ("Materials").
+        // Redo must invoke the deferred afterSelection closure passing "BridgeNormalized", not stale StagedSelection ("Materials").
         Assert.True(workspace.Redo());
+        Assert.Equal<string?>(["Materials", "Style", "BridgeNormalized"], bridge.AppliedPages);
         Assert.Equal("BridgeNormalized", bridge.Current.ActiveInspectorPage);
     }
 
@@ -702,14 +1008,23 @@ public sealed class WorkspaceHistoryLedgerTests
             .ToArray(),
     };
 
+    private sealed record StubProjectMetadata(string Tag) : IEditorProjectMetadata;
+
     private sealed class RecordingHistoryHost : IWorkspaceHistoryHost
     {
         public List<string> Trace { get; } = [];
         public bool ThrowOnActivePluginTransaction { get; set; }
+        public bool ThrowOnSessionReplay { get; set; }
         public bool SessionReplayResult { get; set; } = true;
         public long PluginRenderRevision { get; private set; }
+        public SceneProjectSession? LastReplaySession { get; private set; }
         public SceneProjectSession? LastSession { get; private set; }
+        public IEditorProjectMetadata? LastProjectMetadata { get; private set; }
         public bool LastGuessMaterialRoles { get; private set; }
+        public Dictionary<Guid, D3D12MaterialBindingProfile>? LastMappings { get; private set; }
+        public IReadOnlyDictionary<string, StyleMaterialBindingData>? LastStyleGlobals { get; private set; }
+        public IReadOnlyList<PostProcessEntryConfig>? LastPostProcessStack { get; private set; }
+        public SkyEnvironmentConfig? LastSkyEnvironment { get; private set; }
 
         public void RequireNoActivePluginTransaction()
         {
@@ -720,7 +1035,10 @@ public sealed class WorkspaceHistoryLedgerTests
 
         public bool TryReplaySessionEdit(SceneProjectSession session, bool undoing)
         {
+            LastReplaySession = session;
             Trace.Add($"TryReplaySessionEdit:{undoing}");
+            if (ThrowOnSessionReplay)
+                throw new InvalidOperationException("Session replay threw.");
             return SessionReplayResult;
         }
 
@@ -735,7 +1053,11 @@ public sealed class WorkspaceHistoryLedgerTests
 
         public IEditorProjectMetadata? ProjectMetadata
         {
-            set => Trace.Add(value is null ? "SetMetadata:null" : "SetMetadata:non-null");
+            set
+            {
+                LastProjectMetadata = value;
+                Trace.Add(value is null ? "SetMetadata:null" : "SetMetadata:non-null");
+            }
         }
 
         public bool GuessMaterialRoles
@@ -748,22 +1070,28 @@ public sealed class WorkspaceHistoryLedgerTests
         }
 
         public void RestoreMappings(Dictionary<Guid, D3D12MaterialBindingProfile> values)
-            => Trace.Add("RestoreMappings");
+        {
+            LastMappings = values;
+            Trace.Add("RestoreMappings");
+        }
 
         public void RestoreStyleGlobals(IReadOnlyDictionary<string, StyleMaterialBindingData> values)
         {
+            LastStyleGlobals = values;
             PluginRenderRevision++;
             Trace.Add($"RestoreStyleGlobals:rev={PluginRenderRevision}");
         }
 
         public void RestorePostProcessStack(IReadOnlyList<PostProcessEntryConfig> entries)
         {
+            LastPostProcessStack = entries;
             PluginRenderRevision++;
             Trace.Add($"RestorePostProcessStack:rev={PluginRenderRevision}");
         }
 
         public void RestoreSkyEnvironment(SkyEnvironmentConfig config)
         {
+            LastSkyEnvironment = config;
             PluginRenderRevision++;
             Trace.Add($"RestoreSkyEnvironment:rev={PluginRenderRevision}");
         }
@@ -780,6 +1108,8 @@ public sealed class WorkspaceHistoryLedgerTests
 
     private sealed class DeferredSelectionBridge(Guid modelId) : IWorkspaceHostBridge
     {
+        public List<string?> AppliedPages { get; } = [];
+
         public SelectionSnapshot Current { get; private set; } = new(
             modelId,
             Array.Empty<int>(),
@@ -795,6 +1125,7 @@ public sealed class WorkspaceHistoryLedgerTests
 
         public void ApplySelection(SelectionUpdate update, bool publishEvent = false)
         {
+            AppliedPages.Add(update.ActiveInspectorPage);
             var next = EditorProjectWorkspace.ApplySelectionUpdate(Current, update);
             Current = next.ActiveInspectorPage == "Materials"
                 ? next with { ActiveInspectorPage = "BridgeNormalized" }
