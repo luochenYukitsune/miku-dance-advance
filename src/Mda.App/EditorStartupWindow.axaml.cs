@@ -22,13 +22,24 @@ public sealed partial class EditorStartupWindow : Window
     private readonly DispatcherTimer copyFeedbackTimer;
     private string technicalDetails = string.Empty;
     private bool windowClosed;
+    private bool firstPaintCommitted;
     private string copyFeedback = "复制详情";
+
+    internal StartupBrandMotion BrandMotion => brandMotion;
+    internal bool IsFirstPaintCommitted => firstPaintCommitted;
+    internal bool IsReducedMotionActive =>
+        !EditorMotionPreferences.ClientAnimationsEnabled(this) ||
+        !this.FindControl<LoadingDots>("StartupDots")!.AnimationsEnabled;
+    internal event Action? FirstPaintCommitted;
+    internal event Action<bool>? ReducedMotionChanged;
 
     public EditorStartupWindow() : this(TimeProvider.System) { }
 
     internal EditorStartupWindow(TimeProvider clock)
     {
         InitializeComponent();
+        var startupDots = this.FindControl<LoadingDots>("StartupDots")!;
+        startupDots.PropertyChanged += OnStartupDotsPropertyChanged;
         brandMotion = new StartupBrandMotion(this, clock);
         copyFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         copyFeedbackTimer.Tick += (_, _) =>
@@ -44,6 +55,7 @@ public sealed partial class EditorStartupWindow : Window
             motionPreferenceObserver ??= EditorMotionPreferences.Observe(this, allowed =>
             {
                 if (!allowed) brandMotion.Finish();
+                ReducedMotionChanged?.Invoke(IsReducedMotionActive);
             });
             brandMotion.Play();
         };
@@ -56,6 +68,7 @@ public sealed partial class EditorStartupWindow : Window
         Closed += (_, _) =>
         {
             windowClosed = true;
+            startupDots.PropertyChanged -= OnStartupDotsPropertyChanged;
             copyFeedbackTimer.Stop();
             StopAnimation();
             motionPreferenceObserver?.Dispose();
@@ -139,10 +152,24 @@ public sealed partial class EditorStartupWindow : Window
         copyFeedbackTimer.Start();
     }
 
+    public override void Render(Avalonia.Media.DrawingContext context)
+    {
+        base.Render(context);
+        if (firstPaintCommitted) return;
+        firstPaintCommitted = true;
+        FirstPaintCommitted?.Invoke();
+    }
+
     internal void StopAnimation()
     {
         this.FindControl<LoadingDots>("StartupDots")!.IsActive = false;
         brandMotion.Finish();
+    }
+
+    private void OnStartupDotsPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs args)
+    {
+        if (args.Property == LoadingDots.AnimationsEnabledProperty)
+            ReducedMotionChanged?.Invoke(IsReducedMotionActive);
     }
 
     private void CloseClicked(object? sender, RoutedEventArgs args) => Close();

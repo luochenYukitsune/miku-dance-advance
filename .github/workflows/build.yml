@@ -256,7 +256,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B -X utf8 scripts/sdk/test_pack_release.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 scripts/sdk/test_deployment_isolation.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: 仓外验证单角色 SDK 契约、刚体后端与插件示例
+        id: sdk-kit
         shell: pwsh
         run: |
           $run = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString("N"))
@@ -265,8 +268,19 @@ jobs:
           $env:ModernCacheRoot = Join-Path $run "cache"
           python -B -X utf8 -S scripts/sdk/pack.py $kit --packages $env:NUGET_PACKAGES --bepu --bullet $bullet --plugin
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "run=$run" >> $env:GITHUB_OUTPUT
+          "kit=$kit" >> $env:GITHUB_OUTPUT
           Set-Location $kit
           python -B -X utf8 -S ./verify.py (Join-Path $run "check") --also Bepu Bullet Plugin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: 仓外验证 SDK 交付通知冲突与模拟闭源游戏部署运行
+        shell: pwsh
+        env:
+          SDK_RUN: ${{ steps.sdk-kit.outputs.run }}
+          SDK_KIT: ${{ steps.sdk-kit.outputs.kit }}
+        run: |
+          $env:ModernCacheRoot = Join-Path $env:SDK_RUN "cache"
+          python -B -X utf8 -S scripts/sdk/test_delivery.py (Join-Path $env:SDK_KIT "feed") (Join-Path $env:SDK_RUN "delivery") --bepu --bullet --plugin --closed-source-game
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   # 云端机器没有显卡：跳过 Category=Gpu 的测试，留给下面的真机验收。
