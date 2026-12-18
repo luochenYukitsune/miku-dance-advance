@@ -17,7 +17,7 @@ public sealed partial class CharacterAnimationController
         ObjectDisposedException.ThrowIf(disposed, this);
         if (physics is null || SoftBodiesEnabled || sharedPhysicsStatus is not null)
             throw new InvalidOperationException("Fixed rigid initialization requires an independent solver without soft bodies.");
-        if (outsideParents?.Count > 0 || frozenBoneWorlds is not null)
+        if (outsideParents?.Count > 0 || frozenReprojector.HasFrozenAnchor)
             throw new InvalidOperationException("Fixed rigid initialization requires an unattached, unfrozen actor.");
         if (physics.CurrentFrame is not { } frame)
             throw new InvalidOperationException("Sample or reset the actor before pose initialization.");
