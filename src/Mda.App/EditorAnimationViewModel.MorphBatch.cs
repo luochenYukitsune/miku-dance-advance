@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Yukiori.Application;
 using Yukiori.Formats;
 using static Mda.App.EditorMorphBatchTransactionCoordinator;
 
@@ -24,9 +25,61 @@ public sealed partial class EditorAnimationViewModel
 
     public bool CanClearMorphDrafts => HasActor && !playing && !IsProjectBusy && CurrentFrameMorphDraftCount > 0;
 
+    private (VmdMotion Motion, PmxModel Model, SceneMotionDetachment? Detachment, MmdMorphMotionAdapter? Sampler)? batchMorphSampler;
+
     public bool CanRegisterNonZeroMorphs => HasActor && !playing && !IsProjectBusy && animationContextActive
         && CanMutateProject?.Invoke() != false && ValidateInput?.Invoke() != false
-        && !HasInvalidMorphDrafts && EvaluateNonZeroMorphs().Count > 0;
+        && !HasInvalidMorphDrafts && HasOwnedNonZeroMorphAtCurrentFrame();
+
+    private bool HasOwnedNonZeroMorphAtCurrentFrame()
+    {
+        if (model is not { } pmx || pmx.Morphs.Count == 0) return false;
+
+        IReadOnlyDictionary<int, decimal?>? currentMorphDrafts = !playing && objectId is { } id
+            && actorDrafts.TryGetValue((id, CurrentFrame), out var pending)
+            ? pending.Morphs
+            : null;
+        if (currentMorphDrafts is not null)
+        {
+            foreach (var (index, draftWeight) in currentMorphDrafts)
+            {
+                if ((uint)index >= (uint)pmx.Morphs.Count || !draftWeight.HasValue) continue;
+                var morph = pmx.Morphs[index];
+                if (!IsPanelIncluded(morph.ControlPanel, includeBasePanel: false) || !OwnsMorph(morph.Name)) continue;
+                float weight = (float)draftWeight.Value;
+                if (float.IsFinite(weight) && weight != 0f) return true;
+            }
+        }
+
+        var effective = EffectiveMotion;
+        if (effective.MorphKeyframes.Count == 0) return false;
+
+        var cached = batchMorphSampler;
+        if (cached is null
+            || !ReferenceEquals(cached.Value.Motion, effective)
+            || !ReferenceEquals(cached.Value.Model, pmx)
+            || !ReferenceEquals(cached.Value.Detachment, detachment))
+        {
+            var nameToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int index = 0; index < pmx.Morphs.Count; index++)
+            {
+                var morph = pmx.Morphs[index];
+                if (!IsPanelIncluded(morph.ControlPanel, includeBasePanel: false) || !OwnsMorph(morph.Name)) continue;
+                nameToIndex.TryAdd(morph.Name, index);
+            }
+            var nextSampler = nameToIndex.Count > 0 ? new MmdMorphMotionAdapter(nameToIndex, effective) : null;
+            cached = batchMorphSampler = (effective, pmx, detachment, nextSampler);
+        }
+
+        if (cached.Value.Sampler is not { } adapter) return false;
+        var sampled = adapter.Evaluate(CurrentFrame);
+        foreach (var (index, value) in sampled)
+        {
+            if (currentMorphDrafts is not null && currentMorphDrafts.ContainsKey(index)) continue;
+            if (float.IsFinite(value) && value != 0f) return true;
+        }
+        return false;
+    }
 
     internal PmxModel? CurrentModel => model;
     internal VmdMotion CurrentEffectiveMotion => EffectiveMotion;
@@ -289,9 +342,12 @@ public sealed partial class EditorAnimationViewModel
         }
 
         if (objectId == key.Actor && CurrentFrame == key.Frame) LoadPose();
+        else RefreshCommands();
         Changed(nameof(HasAnyDraft));
         Changed(nameof(HasInvalidDrafts));
         Changed(nameof(CurrentFrameMorphDraftCount));
+        Changed(nameof(FrameSummary));
+        Changed(nameof(ModelContextLabel));
         NotifyDraftContentEdited();
         PoseDraftChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -308,9 +364,12 @@ public sealed partial class EditorAnimationViewModel
         var document = workspace.DocumentId;
         var session = workspace.Session;
 
-        bool ValidTarget() => !workspace.HasActivePluginTransaction
+        bool ValidTarget() => !playing
+            && !IsProjectBusy
+            && !workspace.HasActivePluginTransaction
             && workspace.DocumentId == document
             && ReferenceEquals(workspace.Session, session)
+            && (objectId != key.Actor || ReferenceEquals(model, pmx))
             && (!actorDrafts.TryGetValue(key, out var pending) || ReferenceEquals(pending.Model, pmx));
 
         MorphDraftSlotState ReadSlot(int index) =>

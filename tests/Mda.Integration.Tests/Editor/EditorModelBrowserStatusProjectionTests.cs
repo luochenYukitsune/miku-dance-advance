@@ -108,6 +108,19 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
             Assert.Equal(0, exprGroup.IkChildCount);
             Assert.True(exprGroup.HasDraft);
             Assert.True(exprGroup.HasKeyframeAtCurrentFrame);
+
+            // Frame 6: IK switch at frame 5 stays held (step continuation) while frame-5 bone/morph keyframes are no longer current.
+            shell.CurrentFrame = 6;
+            shell.Browser.SyncStatusProjection(shell.Animation);
+            var centerAt6 = FindLeaf(shell.Browser.BoneGroups, 0);
+            var leftIkAt6 = FindLeaf(shell.Browser.BoneGroups, 1);
+            var rightIkAt6 = FindLeaf(shell.Browser.BoneGroups, 2);
+            Assert.False(centerAt6.HasKeyframeAtCurrentFrame);
+            Assert.True(leftIkAt6.IsIkBone);
+            Assert.False(leftIkAt6.IsIkEnabledAtCurrentFrame);
+            Assert.Equal(EditorElementStatusFlags.IsIkBone | EditorElementStatusFlags.IkDisabledAtCurrentFrame, leftIkAt6.StatusFlags);
+            Assert.True(rightIkAt6.IsIkBone);
+            Assert.True(rightIkAt6.IsIkEnabledAtCurrentFrame);
             return true;
         }
         finally { shell.Dispose(); }
@@ -116,27 +129,69 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
     [Fact]
     public async Task StatusProjectionIsStrictlyReadOnlyAndNeverDirtiesWorkspace() => await session.Dispatch(() =>
     {
-        var (shell, actor) = CreateShellWithFixture();
+        string tempDir = Path.Combine(Path.GetTempPath(), "mda-browser-status-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var shell = new EditorShellViewModel();
         try
         {
+            shell.Workspace.PackageCacheDirectory = Path.Combine(tempDir, "cache");
+            var model = CreateFixtureModel();
+            string modelPath = Path.Combine(tempDir, "browser-status-fixture.pmx");
+            File.WriteAllBytes(modelPath, PmxWriter.ToBytes(model));
+            var actor = shell.Workspace.AddModel(modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath, Token), ModelRole.Character);
+            shell.Workspace.CommitMotion(actor, CreateFixtureMotion());
+
+            // Save and reopen so the workspace starts strictly clean with empty Undo/Redo history.
+            string projectPath = Path.Combine(tempDir, "browser-status-fixture.pma");
+            shell.Workspace.Save(projectPath, Token);
+            shell.Workspace.New();
+            shell.Workspace.Open(projectPath, Token);
+            shell.RefreshWorkspace();
+            actor = shell.Browser.SelectedModel!.ObjectId;
+
             var motionBefore = shell.Workspace.Motions.Single(item => item.ObjectId == actor).Motion;
             bool dirtyBefore = shell.Workspace.IsDirty;
-            bool canUndoBefore = shell.Workspace.CanUndo;
-            bool canRedoBefore = shell.Workspace.CanRedo;
+            Assert.False(dirtyBefore);
+            Assert.False(shell.Workspace.CanUndo);
+            Assert.False(shell.Workspace.CanRedo);
 
             shell.CurrentFrame = 5;
             shell.Browser.SyncStatusProjection(shell.Animation);
-            var locate = shell.Browser.LocateBone(1);
 
-            Assert.True(locate.Found);
-            Assert.Equal(dirtyBefore, shell.Workspace.IsDirty);
-            Assert.Equal(canUndoBefore, shell.Workspace.CanUndo);
-            Assert.Equal(canRedoBefore, shell.Workspace.CanRedo);
+            shell.Browser.BoneSearchText = "Center";
+            var locateBone = shell.Browser.LocateBone(1, clearSearchIfHidden: true);
+            Assert.True(locateBone.Found);
+            Assert.True(locateBone.ClearedSearch);
+
+            shell.Browser.MorphSearchText = "Blush";
+            var locateMorph = shell.Browser.LocateMorph(1, clearSearchIfHidden: true);
+            Assert.True(locateMorph.Found);
+            Assert.True(locateMorph.ClearedSearch);
+
+            var locateSelected = shell.Browser.LocateSelectedTarget(clearSearchIfHidden: true);
+            Assert.True(locateSelected.Found);
+
+            shell.Browser.BoneSearchText = "IK";
+            shell.Browser.BoneSearchText = string.Empty;
+            shell.Browser.MorphSearchText = "Smile";
+            shell.Browser.MorphSearchText = string.Empty;
+            shell.Browser.SyncStatusProjection(shell.Animation);
+
+            Assert.False(shell.Workspace.IsDirty);
+            Assert.False(shell.Workspace.CanUndo);
+            Assert.False(shell.Workspace.CanRedo);
             Assert.Same(motionBefore, shell.Workspace.Motions.Single(item => item.ObjectId == actor).Motion);
             Assert.Empty(shell.Animation.DraftFrames);
             return true;
         }
-        finally { shell.Dispose(); }
+        finally
+        {
+            shell.Dispose();
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
     }, Token);
 
     [Fact]
@@ -265,6 +320,232 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
         finally { shell.Dispose(); }
     }, Token);
 
+    [Fact]
+    public async Task ReplacingModelWithSameObjectIdResetsStatusSnapshotAndNotifiesPropertyChanged() => await session.Dispatch(() =>
+    {
+        var (shell, actor) = CreateShellWithFixture();
+        try
+        {
+            shell.CurrentFrame = 5;
+            shell.Browser.HierarchyTab = 0;
+            shell.Browser.SelectedBoneIndex = 1;
+            shell.Animation.PositionX = 1.0m;
+            shell.Browser.HierarchyTab = 1;
+            shell.Browser.SelectedMorphIndex = 1;
+            shell.Animation.MorphWeight = 0.6m;
+            shell.Browser.SyncStatusProjection(shell.Animation);
+
+            Assert.True(FindLeaf(shell.Browser.BoneGroups, 1).IsIkBone);
+            Assert.True(FindLeaf(shell.Browser.BoneGroups, 1).HasDraft);
+            Assert.False(FindLeaf(shell.Browser.BoneGroups, 1).IsIkEnabledAtCurrentFrame);
+            Assert.True(FindLeaf(shell.Browser.MorphGroups, 1).HasDraft);
+
+            int statusSnapshotNotifications = 0;
+            shell.Browser.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorModelBrowserViewModel.StatusSnapshot))
+                    statusSnapshotNotifications++;
+            };
+
+            // Replace the PmxModel instance under the EXACT SAME ObjectId (index 1 is now a regular non-IK bone).
+            var editableFlags = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowTranslate | PmxBoneFlags.Visible | PmxBoneFlags.AllowControl;
+            var replacementModel = CreateSimpleModel(
+                "ReplacedModel",
+                [
+                    new PmxBone { Name = "Root", EnglishName = "Root", Position = Vector3.Zero, ParentIndex = -1, DeformDepth = 0, Flags = editableFlags },
+                    new PmxBone { Name = "UpperBody", EnglishName = "UpperBody", Position = Vector3.UnitY, ParentIndex = 0, DeformDepth = 0, Flags = editableFlags }
+                ],
+                [
+                    new PmxMorph { Name = "NewMorph", EnglishName = "NewMorph", ControlPanel = 2, Type = PmxMorphType.Position, PositionOffsets = [new(0, Vector3.UnitY)] }
+                ]);
+
+            var existingObject = shell.Workspace.Session!.Objects.Single(item => item.Id == actor);
+            shell.Browser.Refresh(
+                [new SceneActorMotion(actor, replacementModel, new VmdMotion())],
+                [existingObject with { Name = "ReplacedModel", SourcePath = "replaced.pmx" }],
+                preferredId: actor);
+
+            Assert.Equal(1, statusSnapshotNotifications);
+            Assert.Equal(actor, shell.Browser.StatusSnapshot.ObjectId);
+            Assert.Equal(0, shell.Browser.StatusSnapshot.Frame);
+
+            var replacedBone1 = FindLeaf(shell.Browser.BoneGroups, 1);
+            Assert.Equal("UpperBody", replacedBone1.DisplayName);
+            Assert.False(replacedBone1.IsIkBone);
+            Assert.Null(replacedBone1.IsIkEnabledAtCurrentFrame);
+            Assert.False(replacedBone1.HasDraft);
+            Assert.False(replacedBone1.HasKeyframeAtCurrentFrame);
+            Assert.False(replacedBone1.HasStatusIndicator);
+
+            var replacedMorph0 = FindLeaf(shell.Browser.MorphGroups, 0);
+            Assert.Equal("NewMorph", replacedMorph0.DisplayName);
+            Assert.False(replacedMorph0.HasDraft);
+            Assert.False(replacedMorph0.HasKeyframeAtCurrentFrame);
+            Assert.False(replacedMorph0.HasStatusIndicator);
+
+            // Clearing SelectedModel must also reset StatusSnapshot to Empty and fire PropertyChanged.
+            shell.Browser.SelectedModel = null;
+            Assert.Equal(2, statusSnapshotNotifications);
+            Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
+            return true;
+        }
+        finally { shell.Dispose(); }
+    }, Token);
+
+    [Fact]
+    public async Task CrossActorStatusProjectionIsolatesCharactersAndPreservesFrameAcrossLocalization() => await session.Dispatch(() =>
+    {
+        var modelA = CreateFixtureModel();
+        var modelB = CreateFixtureModel();
+        var shell = new EditorShellViewModel();
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        try
+        {
+            var actorA = shell.Workspace.AddModel("a.pmx", EditorProjectWorkspace.CreateModelAsset(modelA, "a.pmx", Token), ModelRole.Character);
+            var actorB = shell.Workspace.AddModel("b.pmx", EditorProjectWorkspace.CreateModelAsset(modelB, "b.pmx", Token), ModelRole.Character);
+            shell.Workspace.CommitMotion(actorA, CreateFixtureMotion());
+            shell.RefreshWorkspace(actorA);
+
+            var animation = new EditorAnimationViewModel();
+            var motionA = shell.Workspace.Motions.Single(item => item.ObjectId == actorA).Motion;
+            animation.SetActor(actorA, modelA, motionA, "ActorA");
+            animation.CurrentFrame = 5;
+            animation.SelectBone(1);
+            animation.PositionX = 1.5m;
+            animation.SelectMorph(1);
+            animation.MorphWeight = 0.8m;
+
+            // Even if another actor shares the EXACT same PmxModel reference with a different ObjectId,
+            // drafts and keyframes must not bleed across characters.
+            var sharedRefSnapshot = EditorModelBrowserStatusProjector.Project(animation, modelA, actorB);
+            Assert.Equal(actorB, sharedRefSnapshot.ObjectId);
+            Assert.Equal(5, sharedRefSnapshot.Frame);
+            Assert.False(sharedRefSnapshot.GetBoneStatus(0).HasKeyframeAtCurrentFrame);
+            Assert.False(sharedRefSnapshot.GetBoneStatus(1).HasDraft);
+            Assert.True(sharedRefSnapshot.GetBoneStatus(1).IsIkBone);
+            Assert.True(sharedRefSnapshot.GetBoneStatus(1).IsIkEnabledAtCurrentFrame);
+            Assert.False(sharedRefSnapshot.GetMorphStatus(0).HasKeyframeAtCurrentFrame);
+            Assert.False(sharedRefSnapshot.GetMorphStatus(1).HasDraft);
+
+            var browser = shell.Browser;
+            browser.SelectedModel = browser.Models.Single(item => item.ObjectId == actorB);
+            browser.SyncStatusProjection(animation);
+            Assert.Equal(actorB, browser.StatusSnapshot.ObjectId);
+            Assert.Equal(5, browser.StatusSnapshot.Frame);
+            Assert.False(FindLeaf(browser.BoneGroups, 0).HasKeyframeAtCurrentFrame);
+            Assert.False(FindLeaf(browser.BoneGroups, 1).HasDraft);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).IsIkEnabledAtCurrentFrame);
+            Assert.False(FindLeaf(browser.MorphGroups, 1).HasDraft);
+
+            // Localization switch must preserve StatusSnapshot.Frame for the inspected non-active actor.
+            foreach (string language in new[] { "en", "ja", "zh-CN" })
+            {
+                EditorLocalization.SetLanguage(language);
+                Assert.Equal(actorB, browser.StatusSnapshot.ObjectId);
+                Assert.Equal(5, browser.StatusSnapshot.Frame);
+            }
+            return true;
+        }
+        finally
+        {
+            EditorLocalization.SetLanguage(previousLanguage);
+            shell.Dispose();
+        }
+    }, Token);
+
+    [Fact]
+    public async Task LocateTargetHandlesBoundaryCasesAndFiresSingleSelectionChangedAcrossTabs() => await session.Dispatch(() =>
+    {
+        // Empty browser (no model selected) returns Found=false with zero events.
+        var emptyBrowser = new EditorModelBrowserViewModel();
+        int emptySelectionEvents = 0;
+        emptyBrowser.SelectionChanged += (_, _) => emptySelectionEvents++;
+        Assert.False(emptyBrowser.LocateBone(0).Found);
+        Assert.False(emptyBrowser.LocateMorph(0).Found);
+        Assert.False(emptyBrowser.LocateSelectedTarget().Found);
+        Assert.Equal(0, emptySelectionEvents);
+
+        var (shell, _) = CreateShellWithFixture();
+        try
+        {
+            var browser = shell.Browser;
+            int selectionEvents = 0;
+            browser.SelectionChanged += (_, _) => selectionEvents++;
+
+            // Out-of-range / negative indices return Found=false with zero mutations or events.
+            Assert.False(browser.LocateBone(-1).Found);
+            Assert.False(browser.LocateBone(99).Found);
+            Assert.False(browser.LocateMorph(-1).Found);
+            Assert.False(browser.LocateMorph(99).Found);
+            Assert.Equal(0, selectionEvents);
+
+            // LocateSelectedTarget when nothing is selected returns Found=false.
+            browser.SelectedBoneIndex = null;
+            browser.SelectedMorphIndex = null;
+            selectionEvents = 0;
+            Assert.False(browser.LocateSelectedTarget().Found);
+            Assert.Equal(0, selectionEvents);
+
+            // clearSearchIfHidden=false when hidden must not mutate expansion, tab, selection, or fire SelectionChanged.
+            browser.IsHierarchyExpanded = false;
+            browser.HierarchyTab = 1;
+            browser.SelectedMorphIndex = 0;
+            browser.BoneSearchText = "Center";
+            selectionEvents = 0;
+            var hiddenBone = browser.LocateBone(1, clearSearchIfHidden: false);
+            Assert.False(hiddenBone.Found);
+            Assert.False(hiddenBone.ClearedSearch);
+            Assert.False(browser.IsHierarchyExpanded);
+            Assert.Equal(1, browser.HierarchyTab);
+            Assert.Null(browser.SelectedBoneIndex);
+            Assert.Equal("Center", browser.BoneSearchText);
+            Assert.Equal(0, selectionEvents);
+
+            // Same non-mutating guarantee for hidden morph with clearSearchIfHidden=false.
+            browser.MorphSearchText = "Blush";
+            var hiddenMorph = browser.LocateMorph(1, clearSearchIfHidden: false);
+            Assert.False(hiddenMorph.Found);
+            Assert.False(hiddenMorph.ClearedSearch);
+            Assert.False(browser.IsHierarchyExpanded);
+            Assert.Equal(0, browser.SelectedMorphIndex);
+            Assert.Equal("Blush", browser.MorphSearchText);
+            Assert.Equal(0, selectionEvents);
+
+            // Target already visible under active search must keep search text intact (ClearedSearch == false).
+            browser.BoneSearchText = "LeftLegIK";
+            selectionEvents = 0;
+            var visibleBone = browser.LocateBone(1, clearSearchIfHidden: true);
+            Assert.True(visibleBone.Found);
+            Assert.False(visibleBone.ClearedSearch);
+            Assert.Equal("LeftLegIK", browser.BoneSearchText);
+            Assert.Equal(0, browser.HierarchyTab);
+            Assert.Equal(1, browser.SelectedBoneIndex);
+            // Cross-tab locate (tab 1 -> tab 0 AND bone null -> 1) must fire SelectionChanged EXACTLY ONCE.
+            Assert.Equal(1, selectionEvents);
+
+            // Cross-tab locate from bone tab (0) -> morph tab (1) with obstructing search clears search and fires SelectionChanged once.
+            selectionEvents = 0;
+            var crossTabMorph = browser.LocateMorph(1, clearSearchIfHidden: true);
+            Assert.True(crossTabMorph.Found);
+            Assert.True(crossTabMorph.ClearedSearch);
+            Assert.Equal(1, browser.HierarchyTab);
+            Assert.Equal(1, browser.SelectedMorphIndex);
+            Assert.Equal(1, selectionEvents);
+
+            // LocateSelectedTarget fallback: on bone tab with no bone selected, falls back to SelectedMorphIndex.
+            browser.SelectedBoneIndex = null;
+            browser.HierarchyTab = 0;
+            selectionEvents = 0;
+            var fallback = browser.LocateSelectedTarget(clearSearchIfHidden: true);
+            Assert.True(fallback.Found);
+            Assert.Equal(1, fallback.HierarchyTab);
+            Assert.Equal(1, fallback.Target!.Index);
+            Assert.Equal(1, selectionEvents);
+            return true;
+        }
+        finally { shell.Dispose(); }
+    }, Token);
+
     private static EditorElementNode FindLeaf(IReadOnlyList<EditorElementNode> groups, int index)
         => groups.SelectMany(group => group.Children).Single(node => node.Index == index);
 
@@ -280,10 +561,10 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
         EdgeScale = 1
     };
 
-    private static (EditorShellViewModel Shell, Guid ActorId) CreateShellWithFixture()
+    private static PmxModel CreateFixtureModel()
     {
         var editableFlags = PmxBoneFlags.AllowRotate | PmxBoneFlags.AllowTranslate | PmxBoneFlags.Visible | PmxBoneFlags.AllowControl;
-        var model = new PmxModel
+        return new PmxModel
         {
             Header = new()
             {
@@ -376,28 +657,57 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
             Joints = [],
             SoftBodies = []
         };
+    }
 
+    private static PmxModel CreateSimpleModel(string name, PmxBone[] bones, PmxMorph[] morphs)
+    {
+        var template = CreateFixtureModel();
+        return new PmxModel
+        {
+            Header = template.Header,
+            Name = name,
+            EnglishName = name,
+            Comment = string.Empty,
+            EnglishComment = string.Empty,
+            Vertices = template.Vertices,
+            Faces = template.Faces,
+            Textures = [],
+            Materials = template.Materials,
+            Bones = bones,
+            Morphs = morphs,
+            DisplayFrames = [],
+            RigidBodies = [],
+            Joints = [],
+            SoftBodies = []
+        };
+    }
+
+    private static VmdMotion CreateFixtureMotion() => new()
+    {
+        BoneKeyframes = [new() { BoneName = "センター", Frame = 5 }],
+        MorphKeyframes = [new() { MorphName = "まばたき", Frame = 5, Weight = 0.75f }],
+        IkKeyframes =
+        [
+            new()
+            {
+                Frame = 5,
+                Visible = true,
+                Switches =
+                [
+                    new VmdIkSwitch("左足ＩＫ", false),
+                    new VmdIkSwitch("右足ＩＫ", true)
+                ]
+            }
+        ]
+    };
+
+    private static (EditorShellViewModel Shell, Guid ActorId) CreateShellWithFixture()
+    {
+        var model = CreateFixtureModel();
         var shell = new EditorShellViewModel();
         var path = "browser-status-fixture.pmx";
         var id = shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path, Token), ModelRole.Character);
-        shell.Workspace.CommitMotion(id, new VmdMotion
-        {
-            BoneKeyframes = [new() { BoneName = "センター", Frame = 5 }],
-            MorphKeyframes = [new() { MorphName = "まばたき", Frame = 5, Weight = 0.75f }],
-            IkKeyframes =
-            [
-                new()
-                {
-                    Frame = 5,
-                    Visible = true,
-                    Switches =
-                    [
-                        new VmdIkSwitch("左足ＩＫ", false),
-                        new VmdIkSwitch("右足ＩＫ", true)
-                    ]
-                }
-            ]
-        });
+        shell.Workspace.CommitMotion(id, CreateFixtureMotion());
         shell.RefreshWorkspace(id);
         return (shell, id);
     }

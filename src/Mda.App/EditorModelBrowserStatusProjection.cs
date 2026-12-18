@@ -154,16 +154,21 @@ public static class EditorModelBrowserStatusProjector
             new ReadOnlyDictionary<int, EditorElementStatus>(morphStatuses));
     }
 
-    public static EditorModelBrowserStatusSnapshot Project(EditorAnimationViewModel animation, PmxModel? model = null)
+    public static EditorModelBrowserStatusSnapshot Project(
+        EditorAnimationViewModel animation,
+        PmxModel? model = null,
+        Guid? objectId = null)
     {
         ArgumentNullException.ThrowIfNull(animation);
         var targetModel = model ?? animation.CurrentModel;
         if (targetModel is null) return EditorModelBrowserStatusSnapshot.Empty;
 
-        // If the browser's inspected model differs from the animation actor, project only static PMX flags
-        // so drafts or keyframes from another actor never bleed across characters.
-        if (!ReferenceEquals(targetModel, animation.CurrentModel))
-            return Project(targetModel, effectiveMotion: null, animation.CurrentFrame);
+        bool sameActor = ReferenceEquals(targetModel, animation.CurrentModel)
+            && (!objectId.HasValue || objectId == animation.ObjectId);
+        // If the browser's inspected model or actor identity differs from the animation actor,
+        // project only static PMX flags so drafts or keyframes from another actor never bleed across characters.
+        if (!sameActor)
+            return Project(targetModel, effectiveMotion: null, animation.CurrentFrame, objectId: objectId);
 
         return Project(
             targetModel,
@@ -171,6 +176,6 @@ public static class EditorModelBrowserStatusProjector
             animation.CurrentFrame,
             animation.SnapshotCurrentFrameBoneDraftIndices(),
             animation.SnapshotCurrentFrameMorphDraftIndices(),
-            animation.ObjectId);
+            objectId ?? animation.ObjectId);
     }
 }

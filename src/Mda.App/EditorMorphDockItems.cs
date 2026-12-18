@@ -84,10 +84,7 @@ public sealed class EditorMorphSlotViewModel : INotifyPropertyChanged
         get => weight;
         set
         {
-            if (updating || value == weight || !CanEdit) return;
-            weight = value;
-            Changed();
-            Changed(nameof(IsNonZero));
+            if (updating || value == weight) return;
             owner.ChangeWeight(Entry.Index, value);
         }
     }
@@ -199,9 +196,7 @@ public sealed class EditorMorphCategoryGroupViewModel(
         get => weight;
         set
         {
-            if (updating || value == weight || selected is null || !CanEdit) return;
-            weight = value;
-            Changed();
+            if (updating || value == weight || selected is null) return;
             owner.ChangeWeight(selected.Index, value);
         }
     }

@@ -35,6 +35,7 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
     private IReadOnlyList<EditorElementNode> _allBoneGroups = [];
     private IReadOnlyList<EditorElementNode> _allMorphGroups = [];
     private EditorModelBrowserStatusSnapshot _statusSnapshot = EditorModelBrowserStatusSnapshot.Empty;
+    private PmxModel? _statusSnapshotModel;
 
     public EditorModelBrowserViewModel() => Observe(this, static model => model.RefreshLocalization());
 
@@ -269,7 +270,18 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
     /// <summary>Applies a pure read-only draft/keyframe/IK status snapshot onto all bone and morph nodes.</summary>
     public void ApplyStatusProjection(EditorModelBrowserStatusSnapshot? snapshot)
     {
+        var boundModel = snapshot is null || ReferenceEquals(snapshot, EditorModelBrowserStatusSnapshot.Empty)
+            ? null
+            : SelectedModel is { } selected && (snapshot.ObjectId is null || snapshot.ObjectId == selected.ObjectId)
+                ? selected.PmxModel
+                : null;
+        ApplyStatusProjectionCore(snapshot, boundModel);
+    }
+
+    private void ApplyStatusProjectionCore(EditorModelBrowserStatusSnapshot? snapshot, PmxModel? snapshotModel)
+    {
         _statusSnapshot = snapshot ?? EditorModelBrowserStatusSnapshot.Empty;
+        _statusSnapshotModel = ReferenceEquals(_statusSnapshot, EditorModelBrowserStatusSnapshot.Empty) ? null : snapshotModel;
         ApplyStatusesToGroups(_allBoneGroups, isBone: true);
         ApplyStatusesToGroups(_allMorphGroups, isBone: false);
         if (!ReferenceEquals(BoneGroups, _allBoneGroups)) ApplyGroupRollups(BoneGroups);
@@ -281,10 +293,11 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
     public void SyncStatusProjection(EditorAnimationViewModel? animation)
     {
         var model = SelectedModel?.PmxModel;
+        var objectId = SelectedModel?.ObjectId;
         var snapshot = animation is not null
-            ? EditorModelBrowserStatusProjector.Project(animation, model)
-            : EditorModelBrowserStatusProjector.Project(model, effectiveMotion: null, currentFrame: 0, objectId: SelectedModel?.ObjectId);
-        ApplyStatusProjection(snapshot);
+            ? EditorModelBrowserStatusProjector.Project(animation, model, objectId)
+            : EditorModelBrowserStatusProjector.Project(model, effectiveMotion: null, currentFrame: 0, objectId: objectId);
+        ApplyStatusProjectionCore(snapshot, model);
     }
 
     /// <summary>Locates and expands the display group containing the currently selected bone or morph.</summary>
@@ -303,20 +316,45 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
         if (SelectedModel is null || (uint)index >= (uint)SelectedModel.PmxModel.Bones.Count)
             return new(false, HierarchyTab, null, null, false);
 
-        IsHierarchyExpanded = true;
-        HierarchyTab = 0;
-        SelectedBoneIndex = index;
+        var (group, target) = FindGroupAndNode(BoneGroups, index);
+        bool needsClearSearch = target is null && !string.IsNullOrEmpty(BoneSearchText);
+        if (target is null && (!needsClearSearch || !clearSearchIfHidden))
+            return new(false, HierarchyTab, null, null, false);
 
         bool clearedSearch = false;
-        var (group, target) = FindGroupAndNode(BoneGroups, index);
-        if (target is null && clearSearchIfHidden && !string.IsNullOrEmpty(BoneSearchText))
+        if (needsClearSearch)
         {
+            if (FindGroupAndNode(_allBoneGroups, index).Target is null)
+                return new(false, HierarchyTab, null, null, false);
             BoneSearchText = "";
             clearedSearch = true;
             (group, target) = FindGroupAndNode(BoneGroups, index);
         }
+        if (target is null)
+            return new(false, HierarchyTab, null, null, false);
+
+        IsHierarchyExpanded = true;
+        bool selectionChanged = false;
+        bool wasRefreshing = _refreshing;
+        _refreshing = true;
+        try
+        {
+            if (_hierarchyTab != 0)
+            {
+                HierarchyTab = 0;
+                selectionChanged = true;
+            }
+            if (_selectedBoneIndex != index)
+            {
+                SelectedBoneIndex = index;
+                selectionChanged = true;
+            }
+        }
+        finally { _refreshing = wasRefreshing; }
+
         if (group is not null) group.IsExpanded = true;
-        return new(target is not null, 0, group, target, clearedSearch);
+        if (selectionChanged && !_refreshing) SelectionChanged?.Invoke(this, EventArgs.Empty);
+        return new(true, 0, group, target, clearedSearch);
     }
 
     /// <summary>Locates a morph by index, expanding its display group and optionally clearing search when filtered out.</summary>
@@ -325,34 +363,87 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
         if (SelectedModel is null || (uint)index >= (uint)SelectedModel.PmxModel.Morphs.Count)
             return new(false, HierarchyTab, null, null, false);
 
-        IsHierarchyExpanded = true;
-        HierarchyTab = 1;
-        SelectedMorphIndex = index;
+        var (group, target) = FindGroupAndNode(MorphGroups, index);
+        bool needsClearSearch = target is null && !string.IsNullOrEmpty(MorphSearchText);
+        if (target is null && (!needsClearSearch || !clearSearchIfHidden))
+            return new(false, HierarchyTab, null, null, false);
 
         bool clearedSearch = false;
-        var (group, target) = FindGroupAndNode(MorphGroups, index);
-        if (target is null && clearSearchIfHidden && !string.IsNullOrEmpty(MorphSearchText))
+        if (needsClearSearch)
         {
+            if (FindGroupAndNode(_allMorphGroups, index).Target is null)
+                return new(false, HierarchyTab, null, null, false);
             MorphSearchText = "";
             clearedSearch = true;
             (group, target) = FindGroupAndNode(MorphGroups, index);
         }
+        if (target is null)
+            return new(false, HierarchyTab, null, null, false);
+
+        IsHierarchyExpanded = true;
+        bool selectionChanged = false;
+        bool wasRefreshing = _refreshing;
+        _refreshing = true;
+        try
+        {
+            if (_hierarchyTab != 1)
+            {
+                HierarchyTab = 1;
+                selectionChanged = true;
+            }
+            if (_selectedMorphIndex != index)
+            {
+                SelectedMorphIndex = index;
+                selectionChanged = true;
+            }
+        }
+        finally { _refreshing = wasRefreshing; }
+
         if (group is not null) group.IsExpanded = true;
-        return new(target is not null, 1, group, target, clearedSearch);
+        if (selectionChanged && !_refreshing) SelectionChanged?.Invoke(this, EventArgs.Empty);
+        return new(true, 1, group, target, clearedSearch);
     }
 
     private void BuildGroups(IReadOnlyList<EditorElementNode>? previousBones = null, IReadOnlyList<EditorElementNode>? previousMorphs = null)
     {
+        bool snapshotChanged = false;
         if (SelectedModel is null)
-            _statusSnapshot = EditorModelBrowserStatusSnapshot.Empty;
-        else if (_statusSnapshot.ObjectId != SelectedModel.ObjectId)
-            _statusSnapshot = EditorModelBrowserStatusProjector.Project(SelectedModel.PmxModel, effectiveMotion: null, currentFrame: 0, objectId: SelectedModel.ObjectId);
+        {
+            if (!ReferenceEquals(_statusSnapshot, EditorModelBrowserStatusSnapshot.Empty) || _statusSnapshotModel is not null)
+            {
+                _statusSnapshot = EditorModelBrowserStatusSnapshot.Empty;
+                _statusSnapshotModel = null;
+                snapshotChanged = true;
+            }
+        }
+        else if (_statusSnapshot.ObjectId != SelectedModel.ObjectId
+            || !ReferenceEquals(_statusSnapshotModel, SelectedModel.PmxModel)
+            || HasOutOfRangeStatusIndices(_statusSnapshot, SelectedModel.PmxModel))
+        {
+            _statusSnapshot = EditorModelBrowserStatusProjector.Project(
+                SelectedModel.PmxModel,
+                effectiveMotion: null,
+                currentFrame: 0,
+                objectId: SelectedModel.ObjectId);
+            _statusSnapshotModel = SelectedModel.PmxModel;
+            snapshotChanged = true;
+        }
         _allBoneGroups = MakeGroups(PmxDisplayTargetType.Bone, previousBones);
         _allMorphGroups = MakeGroups(PmxDisplayTargetType.Morph, previousMorphs);
         ApplyStatusesToGroups(_allBoneGroups, isBone: true);
         ApplyStatusesToGroups(_allMorphGroups, isBone: false);
         ApplyBoneFilter();
         ApplyMorphFilter();
+        if (snapshotChanged) OnPropertyChanged(nameof(StatusSnapshot));
+    }
+
+    private static bool HasOutOfRangeStatusIndices(EditorModelBrowserStatusSnapshot snapshot, PmxModel model)
+    {
+        foreach (int boneIndex in snapshot.BoneStatuses.Keys)
+            if ((uint)boneIndex >= (uint)model.Bones.Count) return true;
+        foreach (int morphIndex in snapshot.MorphStatuses.Keys)
+            if ((uint)morphIndex >= (uint)model.Morphs.Count) return true;
+        return false;
     }
 
     private IReadOnlyList<EditorElementNode> MakeGroups(PmxDisplayTargetType type, IReadOnlyList<EditorElementNode>? previous)

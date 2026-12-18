@@ -178,6 +178,7 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
     /// <summary>Includes other bones, morphs and models at this same global frame.</summary>
     public bool HasAnyDraft => actorDrafts.Values.Any(draft => !draft.IsEmpty);
     public bool IsBusy => isBusy;
+    internal bool IsAnimationContextActive => animationContextActive;
     private bool IsProjectBusy => IsBusy || IsHostBusy?.Invoke() == true;
     public string Status => Format(status, statusArguments) + statusError?.Message;
     public string SelectionName => IsBoneSelected ? SelectedBone!.Name : IsMorphSelected ? model!.Morphs[morphIndex!.Value].Name : Text("未选择骨骼或表情");
@@ -402,14 +403,16 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
 
     public Task RegisterKeyframeAsync() => RegisterAsync(bonesOnly: false);
 
+    internal Task<bool> RegisterKeyframeWithResultAsync() => RegisterAsync(bonesOnly: false);
+
     internal Task ZeroMorphAtCurrentFrameAsync() => CanEditMorph && MorphWeight != 0
         ? RegisterAsync(bonesOnly: false, morphWeightOverride: 0) : Task.CompletedTask;
 
-    private async Task RegisterAsync(bool bonesOnly, float? morphWeightOverride = null)
+    private async Task<bool> RegisterAsync(bool bonesOnly, float? morphWeightOverride = null)
     {
         if (!animationContextActive)
-        { SetStatus("Mda.Text.Context.Timeline.RegisterBlocked"); return; }
-        if (!(bonesOnly ? CanRegisterBones : CanRegister)) return;
+        { SetStatus("Mda.Text.Context.Timeline.RegisterBlocked"); return false; }
+        if (!(bonesOnly ? CanRegisterBones : CanRegister)) return false;
         try
         {
             var frame = (uint)CurrentFrame;
@@ -423,7 +426,7 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
                 foreach (int index in indices)
                 {
                     var bone = model!.Bones[index];
-                    if (detachment?.BoneNames.Contains(bone.Name) == true) return;
+                    if (detachment?.BoneNames.Contains(bone.Name) == true) return false;
                     var pose = LocalBonePose(index);
                     var template = FindExactBoneKey(bone.Name, frame);
                     keys.Add(CreateDraftKey(bone, frame, pose.Translation, pose.Rotation, template));
@@ -437,9 +440,9 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
                 records = new() { MorphKeyframes = [new() { MorphName = name, Frame = frame, Weight = morphWeightOverride ?? (float)MorphWeight!.Value }] };
                 addresses = [KeyframeAddress.Morph(name, frame)];
             }
-            await ApplyAsync(editor => editor.PrepareRegister(records), "已登记关键帧", addresses, registerBones: bonesOnly || IsBoneSelected);
+            return await ApplyAsync(editor => editor.PrepareRegister(records), "已登记关键帧", addresses, registerBones: bonesOnly || IsBoneSelected);
         }
-        catch (Exception ex) { SetFailure("登记关键帧失败：", ex); }
+        catch (Exception ex) { SetFailure("登记关键帧失败：", ex); return false; }
     }
 
     public async Task DeleteKeyframesAsync()
@@ -517,14 +520,14 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
             staged.Apply(plan, confirmOverwrite: plan.Conflicts.Count != 0);
             if (staged.Revision == 0) return false;
             var candidate = staged.ExportMotion();
-            preservingRegisterDrafts = registerBones.HasValue || customRegistrationHistory is not null;
-            RegistrationHistory = customRegistrationHistory is not null
-                ? customRegistrationHistory(actor)
-                : registerBones is { } boneRegistration ? CreateRegistrationHistory(actor, boneRegistration) : null;
             try
             {
+                preservingRegisterDrafts = registerBones.HasValue || customRegistrationHistory is not null;
+                RegistrationHistory = customRegistrationHistory is not null
+                    ? customRegistrationHistory(actor)
+                    : registerBones is { } boneRegistration ? CreateRegistrationHistory(actor, boneRegistration) : null;
                 CommitMotion(actor, candidate);
-                if (revision == contextRevision) SetActor(actor, model, candidate, actorDisplayName);
+                if (revision == contextRevision) SetActor(actor, model, candidate, actorDisplayName, detachment);
                 RegistrationHistory?.Invoke(false);
             }
             finally { preservingRegisterDrafts = false; RegistrationHistory = null; }
@@ -595,7 +598,7 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
         }
         catch (Exception ex) { ClearBoneValues(); morphWeight = null; hasDraft = false; rotationEdited = false; SetFailure("动作采样失败：", ex); }
         finally { loadingPose = false; }
-        foreach (var name in new[] { nameof(PositionX), nameof(PositionY), nameof(PositionZ), nameof(RotationX), nameof(RotationY), nameof(RotationZ), nameof(MorphWeight), nameof(HasDraft), nameof(SelectedHasDraft), nameof(HasAnyDraft), nameof(FrameSummary), nameof(ModelContextLabel) }) Changed(name);
+        foreach (var name in new[] { nameof(PositionX), nameof(PositionY), nameof(PositionZ), nameof(RotationX), nameof(RotationY), nameof(RotationZ), nameof(MorphWeight), nameof(HasDraft), nameof(SelectedHasDraft), nameof(HasAnyDraft), nameof(CurrentFrameMorphDraftCount), nameof(FrameSummary), nameof(ModelContextLabel) }) Changed(name);
         RefreshCommands();
     }
 
@@ -706,7 +709,7 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
             if (!actorDrafts.TryGetValue((id, CurrentFrame), out var pending)) actorDrafts.Add((id, CurrentFrame), pending = new(model!, sourceMotion));
             if (boneIndex is { } bone) pending.Bones[bone] = new(positionX, positionY, positionZ, rotationX, rotationY, rotationZ, sampledRotation, rotationEdited);
             else if (morphIndex is { } morph) pending.Morphs[morph] = morphWeight;
-            Changed(nameof(HasDraft)); Changed(nameof(SelectedHasDraft)); Changed(nameof(HasAnyDraft)); Changed(nameof(HasInvalidDrafts)); Changed(nameof(FrameSummary)); Changed(nameof(ModelContextLabel));
+            Changed(nameof(HasDraft)); Changed(nameof(SelectedHasDraft)); Changed(nameof(HasAnyDraft)); Changed(nameof(HasInvalidDrafts)); Changed(nameof(CurrentFrameMorphDraftCount)); Changed(nameof(FrameSummary)); Changed(nameof(ModelContextLabel));
             NotifyDraftContentEdited(); RefreshCommands(); PoseDraftChanged?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -721,7 +724,7 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
     }
     private void RefreshCommands()
     {
-        foreach (var name in new[] { nameof(CanTranslate), nameof(CanRotate), nameof(CanEditMorph), nameof(CanRegister), nameof(CanEditSelection), nameof(CanModifySelection), nameof(CanPaste) }) Changed(name);
+        foreach (var name in new[] { nameof(CanTranslate), nameof(CanRotate), nameof(CanEditMorph), nameof(CanRegister), nameof(CanEditSelection), nameof(CanModifySelection), nameof(CanPaste), nameof(CanClearMorphDrafts), nameof(CanRegisterNonZeroMorphs) }) Changed(name);
         if (!presentation.TryDeferCommands()) RaiseCommandAvailabilityChanged();
     }
     private void RaiseCommandAvailabilityChanged()

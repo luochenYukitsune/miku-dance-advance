@@ -48,6 +48,7 @@ public static class EditorMorphBatchTransactionCoordinator
     {
         ArgumentNullException.ThrowIfNull(tryGetDraft);
         if (model is null || model.Morphs.Count == 0) return Array.Empty<EditorMorphBatchEntry>();
+        frame = Math.Max(0, frame);
 
         var nameToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int index = 0; index < model.Morphs.Count; index++)
@@ -74,6 +75,7 @@ public static class EditorMorphBatchTransactionCoordinator
                 if (!draftWeight.HasValue) continue;
                 float weight = (float)draftWeight.Value;
                 if (!float.IsFinite(weight)) continue;
+                if (weight == 0f) weight = 0f;
                 entries.Add(new(index, morph.Name, morph.ControlPanel, weight, FromDraft: true));
             }
             else
@@ -81,6 +83,7 @@ public static class EditorMorphBatchTransactionCoordinator
                 float weight = sampled is not null && sampled.TryGetValue(index, out var value) && float.IsFinite(value)
                     ? value
                     : 0f;
+                if (weight == 0f) weight = 0f;
                 entries.Add(new(index, morph.Name, morph.ControlPanel, weight, FromDraft: false));
             }
         }
@@ -123,23 +126,24 @@ public static class EditorMorphBatchTransactionCoordinator
             if (!float.IsFinite(weight)) return null;
             var morph = model.Morphs[index];
             if (isOwnedMorph is not null && !isOwnedMorph(morph.Name)) return null;
-            normalized[index] = weight;
+            normalized[index] = weight == 0f ? 0f : weight;
         }
         if (normalized.Count == 0) return null;
 
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
         var keys = new List<VmdMorphKeyframe>(normalized.Count);
-        var addresses = new KeyframeAddress[normalized.Count];
-        var indices = new int[normalized.Count];
-        int slot = 0;
+        var addresses = new List<KeyframeAddress>(normalized.Count);
+        var indices = new List<int>(normalized.Count);
         foreach (var (index, weight) in normalized)
         {
             var name = model.Morphs[index].Name;
+            if (!seenNames.Add(name)) continue;
             keys.Add(new VmdMorphKeyframe { MorphName = name, Frame = frame, Weight = weight });
-            addresses[slot] = KeyframeAddress.Morph(name, frame);
-            indices[slot] = index;
-            slot++;
+            addresses.Add(KeyframeAddress.Morph(name, frame));
+            indices.Add(index);
         }
-        return new PreparedMorphBatch(new VmdMotion { MorphKeyframes = keys }, addresses, indices);
+        if (keys.Count == 0) return null;
+        return new PreparedMorphBatch(new VmdMotion { MorphKeyframes = keys }, addresses.ToArray(), indices.ToArray());
     }
 
     /// <summary>

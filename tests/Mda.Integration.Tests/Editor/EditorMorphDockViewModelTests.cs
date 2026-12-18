@@ -324,12 +324,17 @@ public sealed class EditorMorphDockViewModelTests : IAsyncDisposable
     }, Token);
 
     [Fact]
-    public async Task DetachedMorphsCannotBeEditedOrBatchRegistered() => await session.Dispatch(() =>
+    public async Task DetachedMorphsCannotBeEditedOrBatchRegistered() => await session.Dispatch(async () =>
     {
+        // Part 1: standalone EditorAnimationViewModel with CommitMotion that does NOT call SetActor back.
+        // Verifies Part A B1: detachment must survive the ApplyAsync fallback SetActor call.
         var model = CreateModel(
             ("まゆ上げ", "BrowUp", 1),
             ("笑い", "SmileEye", 2));
         var animation = new EditorAnimationViewModel();
+        var committed = new List<(Guid ActorId, VmdMotion Motion)>();
+        animation.CommitMotion = (id, next) => committed.Add((id, next));
+        var actorId = Guid.NewGuid();
         var detachment = new SceneMotionDetachment([], ["笑い"], [], []);
         var motion = new VmdMotion
         {
@@ -339,14 +344,91 @@ public sealed class EditorMorphDockViewModelTests : IAsyncDisposable
                 new() { MorphName = "笑い", Frame = 0, Weight = 0.8f }
             ]
         };
-        animation.SetActor(Guid.NewGuid(), model, motion, "Fixture", detachment);
+        animation.SetActor(actorId, model, motion, "Fixture", detachment);
 
         var nonZero = animation.EvaluateNonZeroMorphs();
         var only = Assert.Single(nonZero);
         Assert.Equal("まゆ上げ", only.Name);
         Assert.Equal(0.5f, only.Weight, 5);
         Assert.False(animation.TrySetMorphDraftWeight(1, 0.25m));
-        return true;
+
+        // Direct batch registration of detached index (alone or mixed with owned index) must be rejected.
+        var detachedOnly = await animation.RegisterMorphBatchAsync([(1, 0.5f)]);
+        Assert.False(detachedOnly.Applied);
+        Assert.Equal("invalid-targets", detachedOnly.Reason);
+        Assert.Empty(committed);
+
+        var mixedBatch = await animation.RegisterMorphBatchAsync([(0, 0.5f), (1, 0.8f)]);
+        Assert.False(mixedBatch.Applied);
+        Assert.Equal("invalid-targets", mixedBatch.Reason);
+        Assert.Empty(committed);
+
+        // Registering owned non-zero morphs at frame 1 commits ONLY the owned morph and preserves detachment.
+        animation.CurrentFrame = 1;
+        var ownedCommit = await animation.RegisterNonZeroMorphsAsync();
+        Assert.True(ownedCommit.Applied);
+        Assert.Equal([0], ownedCommit.RegisteredIndices);
+        Assert.Single(committed);
+        Assert.Single(committed[0].Motion.MorphKeyframes, key => key.Frame == 1 && key.MorphName == "まゆ上げ");
+        Assert.DoesNotContain(committed[0].Motion.MorphKeyframes, key => key.Frame == 1 && key.MorphName == "笑い");
+
+        // Post-commit: detachment must STILL block edits, batch registration, and evaluation of "笑い".
+        Assert.False(animation.TrySetMorphDraftWeight(1, 0.35m));
+        var detachedAfterCommit = await animation.RegisterMorphBatchAsync([(1, 0.6f)]);
+        Assert.False(detachedAfterCommit.Applied);
+        Assert.Equal("invalid-targets", detachedAfterCommit.Reason);
+        Assert.Single(committed);
+        Assert.Equal("まゆ上げ", Assert.Single(animation.EvaluateNonZeroMorphs()).Name);
+
+        // Part 2: real EditorMorphDockViewModel attached to EditorShellViewModel with detached morph.
+        var shell = new EditorShellViewModel();
+        using var dock = new EditorMorphDockViewModel();
+        try
+        {
+            var dockModel = CreateModel(
+                ("まゆ上げ", "BrowUp", 1),
+                ("笑い", "SmileEye", 2));
+            var shellActor = shell.Workspace.AddModel(
+                "detached-dock-fixture.pmx",
+                EditorProjectWorkspace.CreateModelAsset(dockModel, "detached-dock-fixture.pmx", Token),
+                ModelRole.Character);
+            shell.Workspace.CommitMotion(shellActor, motion);
+            shell.RefreshWorkspace(shellActor);
+
+            dock.Attach(shell);
+            shell.Animation.SetActor(
+                shellActor,
+                shell.Browser.SelectedModel!.PmxModel,
+                shell.Workspace.Motions.Single(item => item.ObjectId == shellActor).Motion,
+                shell.Browser.SelectedModel.Name,
+                detachment);
+            dock.Refresh();
+
+            var ownedSlot = dock.FindSlot(0)!;
+            var detachedSlot = dock.FindSlot(1)!;
+            Assert.True(ownedSlot.CanEdit);
+            Assert.True(ownedSlot.CanRegister);
+            Assert.False(detachedSlot.CanEdit);
+            Assert.False(detachedSlot.CanRegister);
+            Assert.Equal(0m, detachedSlot.Weight);
+            Assert.Equal(1, dock.NonZeroMorphCount);
+
+            // Attempted weight write and single-slot register on detached slot must be rejected cleanly.
+            detachedSlot.Weight = 0.45m;
+            Assert.Equal(0m, detachedSlot.Weight);
+            Assert.False(detachedSlot.HasDraft);
+            Assert.Equal(0, dock.MorphDraftCount);
+            Assert.False(await dock.RegisterMorphAsync(1));
+
+            // Group weight on Eye column (containing only detached "笑い") must also stay rejected.
+            Assert.False(dock.Groups[1].CanEdit);
+            Assert.False(dock.Groups[1].CanRegister);
+            dock.Groups[1].Weight = 0.65m;
+            Assert.Equal(0m, dock.Groups[1].Weight);
+            Assert.Equal(0, dock.MorphDraftCount);
+            return true;
+        }
+        finally { shell.Dispose(); }
     }, Token);
 
     [Fact]
@@ -358,16 +440,43 @@ public sealed class EditorMorphDockViewModelTests : IAsyncDisposable
         try
         {
             dock.Attach(shell);
+            int groupLabelNotifications = 0;
+            int slotCategoryNotifications = 0;
+            var browGroup = dock.Groups[0];
+            var browSlot = dock.FindSlot(0)!;
+            browGroup.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorMorphCategoryGroupViewModel.Label))
+                    groupLabelNotifications++;
+            };
+            browSlot.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorMorphSlotViewModel.CategoryLabel))
+                    slotCategoryNotifications++;
+            };
+
+            var observedBrowLabels = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string language in new[] { "en", "ja", "zh-CN" })
             {
                 EditorLocalization.SetLanguage(language);
+                Assert.False(string.IsNullOrWhiteSpace(browGroup.Label));
+                Assert.Equal(browGroup.Label, browSlot.CategoryLabel);
                 Assert.Equal(EditorLocalization.Text("Mda.Text.Layout.Morph.Brow"), dock.Groups[0].Label);
                 Assert.Equal(EditorLocalization.Text("Mda.Text.Layout.Morph.Eye"), dock.Groups[1].Label);
                 Assert.Equal(EditorLocalization.Text("Mda.Text.Layout.Morph.Mouth"), dock.Groups[2].Label);
                 Assert.Equal(EditorLocalization.Text("Mda.Text.Layout.Morph.Other"), dock.Groups[3].Label);
-                Assert.Equal("まゆ上げ", dock.FindSlot(0)!.Name);
-                Assert.Equal("BrowUp", dock.FindSlot(0)!.EnglishName);
+                Assert.Equal(dock.Groups[1].Label, dock.FindSlot(1)!.CategoryLabel);
+                Assert.Equal(dock.Groups[2].Label, dock.FindSlot(3)!.CategoryLabel);
+                Assert.Equal(dock.Groups[3].Label, dock.FindSlot(4)!.CategoryLabel);
+                Assert.Equal("まゆ上げ", browSlot.Name);
+                Assert.Equal("BrowUp", browSlot.EnglishName);
+                observedBrowLabels[language] = browGroup.Label;
             }
+
+            Assert.True(groupLabelNotifications >= 2);
+            Assert.True(slotCategoryNotifications >= 2);
+            Assert.NotEqual(observedBrowLabels["en"], observedBrowLabels["zh-CN"]);
+            Assert.NotEqual(observedBrowLabels["en"], observedBrowLabels["ja"]);
             return true;
         }
         finally
@@ -375,6 +484,438 @@ public sealed class EditorMorphDockViewModelTests : IAsyncDisposable
             EditorLocalization.SetLanguage(previousLanguage);
             shell.Dispose();
         }
+    }, Token);
+
+    [Fact]
+    public async Task BatchRegistrationRejectsOutOfRangeNonFiniteAndHandlesNegativeZeroAndDuplicateNames() => await session.Dispatch(async () =>
+    {
+        var model = CreateModel(
+            ("DupMorph", "DupA", 1),
+            ("DupMorph", "DupB", 2),
+            ("UniqueMorph", "Unique", 3));
+        var animation = new EditorAnimationViewModel();
+        var committed = new List<VmdMotion>();
+        animation.CommitMotion = (_, next) => committed.Add(next);
+        animation.SetActor(Guid.NewGuid(), model, new VmdMotion(), "BoundaryFixture");
+
+        // Negative frame passed directly to public static evaluator clamps safely to frame 0.
+        var clamped = EditorMorphBatchTransactionCoordinator.EvaluateMorphWeights(
+            model,
+            new VmdMotion { MorphKeyframes = [new() { MorphName = "UniqueMorph", Frame = 0, Weight = 0.4f }] },
+            frame: -5,
+            (int _, out decimal? w) => { w = null; return false; });
+        Assert.Equal(0.4f, clamped.Single(entry => entry.Index == 2).Weight, 5);
+
+        // Empty, negative, out-of-range, NaN, +Infinity, and -Infinity targets must all be rejected.
+        foreach (var invalid in new (int Index, float Weight)[][]
+        {
+            [],
+            [(-1, 0.5f)],
+            [(3, 0.5f)],
+            [(0, float.NaN)],
+            [(0, float.PositiveInfinity)],
+            [(0, float.NegativeInfinity)]
+        })
+        {
+            var rejected = await animation.RegisterMorphBatchAsync(invalid);
+            Assert.False(rejected.Applied);
+            Assert.Equal("invalid-targets", rejected.Reason);
+        }
+        Assert.Empty(committed);
+
+        // -0.0f must normalize to +0.0f (positive zero).
+        var negZero = await animation.RegisterMorphBatchAsync([(2, -0.0f)]);
+        Assert.True(negZero.Applied);
+        Assert.Single(committed);
+        var zeroKey = Assert.Single(committed[0].MorphKeyframes);
+        Assert.Equal(0f, zeroKey.Weight);
+        Assert.False(float.IsNegative(zeroKey.Weight));
+
+        // Duplicate PMX morph names in one batch must deduplicate to a single (MorphName, Frame) keyframe.
+        animation.CurrentFrame = 2;
+        var dedup = await animation.RegisterMorphBatchAsync([(0, 0.3f), (1, 0.7f)]);
+        Assert.True(dedup.Applied);
+        Assert.Equal([0], dedup.RegisteredIndices);
+        Assert.Equal(2, committed.Count);
+        var dupKeys = committed[1].MorphKeyframes.Where(key => key.Frame == 2 && key.MorphName == "DupMorph").ToArray();
+        var singleDup = Assert.Single(dupKeys);
+        Assert.Equal(0.3f, singleDup.Weight, 5);
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task BatchRegistrationHandlesOverwriteCancelSuspendedContextSwitchAndCommitException() => await session.Dispatch(async () =>
+    {
+        var modelA = CreateModel(("まゆ上げ", "BrowUp", 1), ("笑い", "Smile", 2));
+        var modelB = CreateModel(("別モデル", "Other", 1));
+        var actorA = Guid.NewGuid();
+        var actorB = Guid.NewGuid();
+        var initialMotion = new VmdMotion
+        {
+            MorphKeyframes = [new() { MorphName = "まゆ上げ", Frame = 0, Weight = 0.25f }]
+        };
+
+        var animation = new EditorAnimationViewModel();
+        var committed = new List<VmdMotion>();
+        animation.CommitMotion = (_, next) => committed.Add(next);
+        animation.SetActor(actorA, modelA, initialMotion, "ActorA");
+
+        // 1. Overwrite confirmation canceled -> not committed, draft & existing keyframe intact.
+        Assert.True(animation.TrySetMorphDraftWeight(0, 0.90m));
+        animation.ConfirmOverwriteAsync = _ => Task.FromResult(false);
+        var canceled = await animation.RegisterMorphBatchAsync([(0, 0.90f)]);
+        Assert.False(canceled.Applied);
+        Assert.Equal("not-committed", canceled.Reason);
+        Assert.Empty(committed);
+        Assert.Equal(1, animation.CurrentFrameMorphDraftCount);
+        Assert.False(animation.IsBusy);
+
+        // 2. Frame change while awaiting overwrite confirmation -> aborted cleanly, zero commits.
+        var frameGate = new TaskCompletionSource<bool>();
+        animation.ConfirmOverwriteAsync = _ => frameGate.Task;
+        var frameTask = animation.RegisterMorphBatchAsync([(0, 0.90f)]);
+        Assert.True(animation.IsBusy);
+        animation.CurrentFrame = 4;
+        frameGate.SetResult(true);
+        var frameSwitched = await frameTask;
+        Assert.False(frameSwitched.Applied);
+        Assert.Equal("not-committed", frameSwitched.Reason);
+        Assert.Empty(committed);
+        Assert.False(animation.IsBusy);
+
+        // 3. Actor switch while awaiting overwrite confirmation -> aborted cleanly, zero commits.
+        animation.CurrentFrame = 0;
+        var actorGate = new TaskCompletionSource<bool>();
+        animation.ConfirmOverwriteAsync = _ => actorGate.Task;
+        var actorTask = animation.RegisterMorphBatchAsync([(0, 0.90f)]);
+        Assert.True(animation.IsBusy);
+        animation.SetActor(actorB, modelB, new VmdMotion(), "ActorB");
+        actorGate.SetResult(true);
+        var actorSwitched = await actorTask;
+        Assert.False(actorSwitched.Applied);
+        Assert.Equal("not-committed", actorSwitched.Reason);
+        Assert.Empty(committed);
+        Assert.False(animation.IsBusy);
+
+        // 4. CommitMotion throws exception -> rollback, IsBusy reset, drafts preserved, and preservingRegisterDrafts reset.
+        animation.SetActor(actorA, modelA, initialMotion, "ActorA");
+        animation.CurrentFrame = 3;
+        Assert.True(animation.TrySetMorphDraftWeight(1, 0.65m));
+        animation.ConfirmOverwriteAsync = _ => Task.FromResult(true);
+        animation.CommitMotion = (_, _) => throw new InvalidOperationException("commit failed");
+        var failed = await animation.RegisterMorphBatchAsync([(1, 0.65f)]);
+        Assert.False(failed.Applied);
+        Assert.Equal("not-committed", failed.Reason);
+        Assert.False(animation.IsBusy);
+        Assert.Equal(1, animation.CurrentFrameMorphDraftCount);
+        Assert.True(animation.HasAnyDraft);
+
+        // Verify preservingRegisterDrafts was properly reset in finally by confirming InvalidateDrafts works.
+        animation.InvalidateDrafts();
+        Assert.Equal(0, animation.CurrentFrameMorphDraftCount);
+        Assert.False(animation.HasAnyDraft);
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task ZeroNonZeroMorphDraftsSupportsSingleStepUndoRedoAndRespectsSceneSelectionGate() => await session.Dispatch(() =>
+    {
+        var (shell, _) = CreateShellWithFixture();
+        using var dock = new EditorMorphDockViewModel();
+        try
+        {
+            dock.Attach(shell);
+            shell.CurrentFrame = 4;
+
+            // Leave a bone draft at frame 4 and a morph draft at frame 12 that must remain untouched.
+            shell.Browser.HierarchyTab = 0;
+            shell.Browser.SelectedBoneIndex = 0;
+            shell.Animation.PositionX = 1.25m;
+            dock.FindSlot(0)!.Weight = 0.35m;
+
+            shell.CurrentFrame = 12;
+            dock.FindSlot(4)!.Weight = 0.60m;
+
+            shell.CurrentFrame = 4;
+            Assert.Equal(1, dock.MorphDraftCount);
+            Assert.Equal(3, dock.NonZeroMorphCount); // slot 0 (0.35 draft), slot 1 (0.4 curve), slot 3 (0.6 curve)
+
+            // Scene selection mode must block both ClearMorphDrafts and ZeroNonZeroMorphDrafts.
+            shell.SceneSelectionIndex = 1;
+            Assert.False(dock.CanClearMorphDrafts);
+            Assert.False(dock.CanRegisterNonZeroMorphs);
+            Assert.False(dock.CanZeroNonZeroMorphs);
+            Assert.False(dock.ZeroNonZeroMorphDrafts().Cleared);
+            Assert.False(dock.ClearMorphDrafts().Cleared);
+            Assert.Equal(1, dock.MorphDraftCount);
+            Assert.Equal(0.35m, dock.FindSlot(0)!.Weight);
+
+            // Return to animation inspector and zero all non-zero morph drafts in one undoable step.
+            shell.SceneSelectionIndex = -1;
+            Assert.True(dock.CanClearMorphDrafts);
+            var zeroed = dock.ZeroNonZeroMorphDrafts();
+            Assert.True(zeroed.Cleared);
+            Assert.Equal(3, zeroed.ClearedCount);
+            Assert.Equal([0, 1, 3], zeroed.ClearedIndices);
+            Assert.True(zeroed.RecordedUndoStep);
+            Assert.Equal(3, dock.MorphDraftCount);
+            Assert.Equal(0, dock.NonZeroMorphCount);
+            Assert.Equal(0m, dock.FindSlot(0)!.Weight);
+            Assert.Equal(0m, dock.FindSlot(1)!.Weight);
+            Assert.Equal(0m, dock.FindSlot(3)!.Weight);
+            Assert.True(dock.FindSlot(0)!.HasDraft);
+            Assert.True(dock.FindSlot(1)!.HasDraft);
+            Assert.True(dock.FindSlot(3)!.HasDraft);
+            Assert.Equal(1.25f, Assert.Single(shell.Animation.SnapshotDrafts(), draft => draft.BoneIndex == 0).Translation.X, 5);
+            Assert.Contains(12, shell.Animation.DraftFrames);
+
+            // Single-step Undo restores slot 0's prior draft (0.35m) and removes draft slots for curve-only morphs 1 and 3.
+            Assert.True(shell.Workspace.Undo());
+            Assert.Equal(1, dock.MorphDraftCount);
+            Assert.Equal(0.35m, dock.FindSlot(0)!.Weight);
+            Assert.True(dock.FindSlot(0)!.HasDraft);
+            Assert.Equal(0.4m, dock.FindSlot(1)!.Weight);
+            Assert.False(dock.FindSlot(1)!.HasDraft);
+            Assert.Equal(0.6m, dock.FindSlot(3)!.Weight);
+            Assert.False(dock.FindSlot(3)!.HasDraft);
+
+            // Single-step Redo re-applies 0m drafts on slots 0, 1, 3.
+            Assert.True(shell.Workspace.Redo());
+            Assert.Equal(3, dock.MorphDraftCount);
+            Assert.Equal(0m, dock.FindSlot(0)!.Weight);
+            Assert.Equal(0m, dock.FindSlot(1)!.Weight);
+            Assert.Equal(0m, dock.FindSlot(3)!.Weight);
+            return true;
+        }
+        finally { shell.Dispose(); }
+    }, Token);
+
+    [Fact]
+    public async Task RegisterMorphAsyncReturnsAccurateCommitResultForSuccessAndFailurePaths() => await session.Dispatch(async () =>
+    {
+        var (shell, actor) = CreateShellWithFixture();
+        using var dock = new EditorMorphDockViewModel();
+        try
+        {
+            dock.Attach(shell);
+            shell.CurrentFrame = 4;
+
+            shell.Browser.HierarchyTab = 0;
+            shell.Browser.SelectedBoneIndex = 0;
+            shell.Animation.PositionZ = 0.75m;
+
+            dock.FindSlot(0)!.Weight = 0.55m;
+            dock.FindSlot(2)!.Weight = 0.80m;
+
+            // Success path: returns true, commits only slot 0, preserves slot 2 and bone 0 drafts.
+            Assert.True(await dock.RegisterMorphAsync(0));
+            var frame4Keys = shell.Workspace.Motions.Single(item => item.ObjectId == actor).Motion.MorphKeyframes
+                .Where(key => key.Frame == 4).ToArray();
+            var committedKey = Assert.Single(frame4Keys);
+            Assert.Equal("まゆ上げ", committedKey.MorphName);
+            Assert.Equal(0.55f, committedKey.Weight, 5);
+            Assert.False(dock.FindSlot(0)!.HasDraft);
+            Assert.True(dock.FindSlot(0)!.HasKeyframeAtCurrentFrame);
+            Assert.True(dock.FindSlot(2)!.HasDraft);
+            Assert.Equal(0.75f, Assert.Single(shell.Animation.SnapshotDrafts(), draft => draft.BoneIndex == 0).Translation.Z, 5);
+
+            // Failure path 1: overwrite confirmation canceled -> MUST return false.
+            dock.FindSlot(0)!.Weight = 0.90m;
+            shell.Animation.ConfirmOverwriteAsync = _ => Task.FromResult(false);
+            Assert.False(await dock.RegisterMorphAsync(0));
+            Assert.Equal(0.55f, shell.Workspace.Motions.Single(item => item.ObjectId == actor).Motion.MorphKeyframes
+                .Single(key => key.Frame == 4 && key.MorphName == "まゆ上げ").Weight, 5);
+            Assert.Equal(0.90m, dock.FindSlot(0)!.Weight);
+            Assert.True(dock.FindSlot(0)!.HasDraft);
+
+            // Failure path 2: ValidateInput returns false -> MUST return false.
+            shell.Animation.ConfirmOverwriteAsync = _ => Task.FromResult(true);
+            shell.Animation.ValidateInput = () => false;
+            Assert.False(await dock.RegisterMorphAsync(2));
+            shell.Animation.ValidateInput = null;
+            dock.Refresh();
+
+            // Failure path 3: CommitMotion throws -> MUST return false and reset IsBusy.
+            var originalCommit = shell.Animation.CommitMotion;
+            shell.Animation.CommitMotion = (_, _) => throw new InvalidOperationException("commit error");
+            Assert.False(await dock.RegisterMorphAsync(2));
+            Assert.False(shell.Animation.IsBusy);
+            shell.Animation.CommitMotion = originalCommit;
+
+            // Failure path 4: SceneSelectionIndex >= 0 -> MUST return false.
+            shell.SceneSelectionIndex = 0;
+            Assert.False(await dock.RegisterMorphAsync(2));
+            return true;
+        }
+        finally { shell.Dispose(); }
+    }, Token);
+
+    [Fact]
+    public async Task CrossSlotWeightEditAvoidsIntermediateBounceAndRejectedEditsStaySyncedWithSourceOfTruth() => await session.Dispatch(() =>
+    {
+        var (shell, _) = CreateShellWithFixture();
+        using var dock = new EditorMorphDockViewModel();
+        try
+        {
+            dock.Attach(shell);
+            shell.CurrentFrame = 4;
+
+            // Start with slot 0 selected.
+            dock.FindSlot(0)!.Weight = 0.20m;
+            Assert.Equal(0, shell.Animation.SelectedMorphIndex);
+
+            var slot2 = dock.FindSlot(2)!;
+            var eyeGroup = dock.Groups[1];
+            var observedSlot2Weights = new List<decimal?>();
+            var observedEyeGroupWeights = new List<decimal?>();
+            slot2.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorMorphSlotViewModel.Weight))
+                    observedSlot2Weights.Add(slot2.Weight);
+            };
+            eyeGroup.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorMorphCategoryGroupViewModel.Weight))
+                    observedEyeGroupWeights.Add(eyeGroup.Weight);
+            };
+
+            // Cross-slot edit from slot 0 -> slot 2 must transition directly 0 -> 0.75 with zero bounce.
+            slot2.Weight = 0.75m;
+            Assert.Equal([0.75m], observedSlot2Weights);
+            Assert.Equal([0.75m], observedEyeGroupWeights);
+            Assert.Equal(2, shell.Animation.SelectedMorphIndex);
+            Assert.True(slot2.HasDraft);
+
+            // Cross-group edit via group.Weight must also avoid bounce.
+            var mouthGroup = dock.Groups[2];
+            var slot3 = dock.FindSlot(3)!;
+            var observedSlot3Weights = new List<decimal?>();
+            slot3.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorMorphSlotViewModel.Weight))
+                    observedSlot3Weights.Add(slot3.Weight);
+            };
+            mouthGroup.Weight = 0.85m;
+            Assert.Equal([0.85m], observedSlot3Weights);
+            Assert.Equal(0.85m, mouthGroup.Weight);
+            Assert.Equal(0.85m, slot3.Weight);
+
+            // Rejected edit under scene selection must keep slot/group weight synced to source of truth.
+            shell.SceneSelectionIndex = 0;
+            Assert.False(slot2.CanEdit);
+            slot2.Weight = 0.11m;
+            eyeGroup.Weight = 0.11m;
+            Assert.Equal(0.75m, slot2.Weight);
+            Assert.Equal(0.75m, eyeGroup.Weight);
+
+            // Rejected edit when animation loses its actor must refresh CanEdit to false and never retain dirty weight.
+            shell.SceneSelectionIndex = -1;
+            Assert.True(slot2.CanEdit);
+            shell.Animation.SetActor(null, null, null);
+            slot2.Weight = 0.22m;
+            Assert.False(slot2.CanEdit);
+            Assert.NotEqual(0.22m, slot2.Weight);
+            return true;
+        }
+        finally { shell.Dispose(); }
+    }, Token);
+
+    [Fact]
+    public async Task InspectorBusyInvalidDraftEmptyModelAndDisposeLifecycleStaySynchronized() => await session.Dispatch(async () =>
+    {
+        var (shell, actor) = CreateShellWithFixture();
+        using var dock = new EditorMorphDockViewModel();
+        try
+        {
+            dock.Attach(shell);
+            shell.CurrentFrame = 4;
+
+            var slot1 = dock.FindSlot(1)!;
+            Assert.True(dock.CanRegisterNonZeroMorphs);
+            Assert.True(dock.RegisterNonZeroMorphsCommand.CanExecute(null));
+            Assert.True(slot1.CanRegister);
+
+            // 1. IsAnimationInspector toggle (SceneSelectionIndex) synchronizes batch & slot registration states.
+            shell.SceneSelectionIndex = 2;
+            Assert.False(shell.IsAnimationInspector);
+            Assert.False(dock.CanRegisterNonZeroMorphs);
+            Assert.False(dock.CanZeroNonZeroMorphs);
+            Assert.False(dock.RegisterNonZeroMorphsCommand.CanExecute(null));
+            Assert.False(slot1.CanEdit);
+            Assert.False(slot1.CanRegister);
+
+            shell.SceneSelectionIndex = -1;
+            Assert.True(shell.IsAnimationInspector);
+            Assert.True(dock.CanRegisterNonZeroMorphs);
+            Assert.True(slot1.CanEdit);
+            Assert.True(slot1.CanRegister);
+
+            // 2. Animation.HasInvalidDrafts synchronization (null incomplete morph draft blocks batch registration).
+            shell.Browser.HierarchyTab = 1;
+            shell.Browser.SelectedMorphIndex = 0;
+            shell.Animation.MorphWeight = null;
+            Assert.True(shell.Animation.HasInvalidDrafts);
+            Assert.False(dock.CanRegisterNonZeroMorphs);
+            Assert.False(dock.FindSlot(0)!.CanRegister);
+
+            shell.Animation.MorphWeight = 0.45m;
+            Assert.False(shell.Animation.HasInvalidDrafts);
+            Assert.True(dock.CanRegisterNonZeroMorphs);
+            Assert.True(dock.FindSlot(0)!.CanRegister);
+
+            // 3. Animation.IsBusy synchronization while awaiting overwrite confirmation.
+            shell.CurrentFrame = 0; // frame 0 has existing "まばたき" key -> triggers ConfirmOverwriteAsync
+            var busyGate = new TaskCompletionSource<bool>();
+            shell.Animation.ConfirmOverwriteAsync = _ => busyGate.Task;
+            var pendingReg = shell.Animation.RegisterMorphBatchAsync([(1, 0.5f)]);
+            Assert.True(shell.Animation.IsBusy);
+            Assert.False(dock.CanRegisterNonZeroMorphs);
+            Assert.False(dock.FindSlot(1)!.CanEdit);
+            busyGate.SetResult(false);
+            await pendingReg;
+            Assert.False(shell.Animation.IsBusy);
+            Assert.True(dock.CanRegisterNonZeroMorphs);
+            Assert.True(dock.FindSlot(1)!.CanEdit);
+
+            // 4. Empty actor and zero-morph model transitions.
+            shell.Workspace.RemoveModel(actor);
+            shell.RefreshWorkspace();
+            Assert.False(dock.HasActiveModel);
+            Assert.Null(dock.ActiveActorId);
+            Assert.Equal(string.Empty, dock.ActiveModelName);
+            Assert.Empty(dock.Catalog);
+            Assert.Empty(dock.FilteredSlots);
+            Assert.False(dock.CanRegisterNonZeroMorphs);
+            Assert.False(dock.CanClearMorphDrafts);
+
+            var zeroMorphModel = CreateModel();
+            var zeroMorphId = shell.Workspace.AddModel(
+                "no-morphs.pmx",
+                EditorProjectWorkspace.CreateModelAsset(zeroMorphModel, "no-morphs.pmx", Token),
+                ModelRole.Character);
+            shell.RefreshWorkspace(zeroMorphId);
+            Assert.True(dock.HasActiveModel);
+            Assert.Equal(zeroMorphId, dock.ActiveActorId);
+            Assert.Empty(dock.Catalog);
+            Assert.False(dock.CanRegisterNonZeroMorphs);
+
+            // 5. Detach & Dispose prevent ghost notifications and reject re-Attach with ObjectDisposedException.
+            int dockEventsAfterDetach = 0;
+            dock.PropertyChanged += (_, _) => dockEventsAfterDetach++;
+            dock.Detach();
+            dockEventsAfterDetach = 0;
+
+            shell.CurrentFrame = 9;
+            shell.SceneSelectionIndex = 1;
+            shell.Browser.SelectedModel = null;
+            Assert.Equal(0, dockEventsAfterDetach);
+
+            dock.Dispose();
+            dock.Dispose(); // idempotent
+            Assert.Throws<ObjectDisposedException>(() => dock.Attach(shell));
+            return true;
+        }
+        finally { shell.Dispose(); }
     }, Token);
 
     private static (EditorShellViewModel Shell, Guid ActorId) CreateShellWithFixture()
