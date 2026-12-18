@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Yukiori.Application;
@@ -53,7 +52,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
     ];
 
     private readonly SemaphoreSlim gate = new(1, 1);
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> pluginUnloadTokens = new(StringComparer.Ordinal);
+    private readonly object unloadTokenSync = new();
+    private readonly Dictionary<string, CancellationTokenSource> pluginUnloadTokens = new(StringComparer.Ordinal);
     private readonly object notifySync = new();
     private readonly object catalogLock = new();
     private readonly object workspaceSync = new();
@@ -102,6 +102,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
     {
         get
         {
+            if (Volatile.Read(ref disposed))
+                return D3D12ViewStyleCatalog.Empty;
             string language = CurrentLanguage;
             lock (catalogLock)
             {
@@ -116,6 +118,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
     {
         get
         {
+            if (Volatile.Read(ref disposed))
+                return D3D12ViewPostProcessCatalog.Empty;
             string language = CurrentLanguage;
             lock (catalogLock)
             {
@@ -130,6 +134,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
     {
         get
         {
+            if (Volatile.Read(ref disposed))
+                return D3D12ViewSkyCatalog.Empty;
             string language = CurrentLanguage;
             lock (catalogLock)
             {
@@ -449,6 +455,19 @@ internal sealed class EditorPluginService : IAsyncDisposable
         BuildActiveSkyCatalog();
     }
 
+    private void ClearCachedCatalogs()
+    {
+        lock (catalogLock)
+        {
+            cachedStyleCatalog = D3D12ViewStyleCatalog.Empty;
+            cachedCatalogLanguage = null;
+            cachedPostProcessCatalog = D3D12ViewPostProcessCatalog.Empty;
+            cachedPostProcessCatalogLanguage = null;
+            cachedSkyCatalog = D3D12ViewSkyCatalog.Empty;
+            cachedSkyCatalogLanguage = null;
+        }
+    }
+
     public PluginInfo? FindPluginForStyle(string styleId)
     {
         if (string.IsNullOrWhiteSpace(styleId) || string.Equals(styleId, ViewStyleConstants.DefaultStyleId, StringComparison.Ordinal))
@@ -559,7 +578,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
         {
             if (plugin.State != PluginState.Disabled || !MayStart(plugin)) continue;
             token.ThrowIfCancellationRequested();
-            ResetPluginUnloadToken(plugin.Id);
+            EnsureActivePluginUnloadToken(plugin.Id);
             var result = await Task.Run(() => Manager.EnableApprovedAsync(plugin.Id, MayStart, token), token);
             if (!result.Succeeded) Diagnostic = result.Diagnostic;
         }
@@ -599,13 +618,36 @@ internal sealed class EditorPluginService : IAsyncDisposable
             var installed = await Task.Run(() => PluginPackageInstaller.InstallAsync(
                 archivePath, InstallationDirectory, reservedIds, token), token);
             if (!installed.Succeeded) return new(false, installed.Diagnostic);
-            var discovery = await Task.Run(() => Manager.RefreshAsync(roots, preserveActive: true, token), token);
-            if (!discovery.Succeeded) return discovery;
-            var plugin = Manager.Plugins.SingleOrDefault(value => value.Id == installed.PluginId);
-            if (plugin?.State == PluginState.Incompatible)
-                return new(false, plugin.Diagnostic);
-            BuildAllActiveCatalogs();
-            return new(true);
+
+            bool committed = false;
+            try
+            {
+                var discovery = await Task.Run(() => Manager.RefreshAsync(roots, preserveActive: true, token), token);
+                if (!discovery.Succeeded)
+                {
+                    var rollbackDiagnostic = await RollbackImportAndRefreshAsync(installed.Directory);
+                    return new(false, CombineDiagnostics(discovery.Diagnostic, rollbackDiagnostic));
+                }
+
+                var plugin = Manager.Plugins.SingleOrDefault(value => value.Id == installed.PluginId);
+                if (plugin is null || plugin.State == PluginState.Incompatible)
+                {
+                    var reason = plugin?.Diagnostic
+                        ?? $"Imported plugin '{installed.PluginId}' could not be discovered after installation.";
+                    var rollbackDiagnostic = await RollbackImportAndRefreshAsync(installed.Directory);
+                    return new(false, CombineDiagnostics(reason, rollbackDiagnostic));
+                }
+
+                committed = true;
+                BuildAllActiveCatalogs();
+                return new(true);
+            }
+            catch
+            {
+                if (!committed)
+                    await RollbackImportAndRefreshAsync(installed.Directory);
+                throw;
+            }
         }
         finally
         {
@@ -613,6 +655,55 @@ internal sealed class EditorPluginService : IAsyncDisposable
             ExitGateScopeAndDispatch();
         }
     }
+
+    private async Task<string?> RollbackImportAndRefreshAsync(string? installedDirectory)
+    {
+        var cleanupDiagnostic = TryRollbackImportedDirectory(installedDirectory);
+        var refresh = await Task.Run(() => Manager.RefreshAsync(roots, preserveActive: true, CancellationToken.None));
+        SyncPluginUnloadTokensAfterChange();
+        BuildAllActiveCatalogs();
+        return CombineDiagnostics(cleanupDiagnostic, refresh.Succeeded ? null : refresh.Diagnostic);
+    }
+
+    private string? TryRollbackImportedDirectory(string? installedDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(installedDirectory))
+            return null;
+        try
+        {
+            var verified = PluginPaths.RequireContainedFile(InstallationDirectory, installedDirectory);
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(InstallationDirectory));
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!string.Equals(Path.GetDirectoryName(verified), root, comparison))
+                throw new InvalidDataException("Imported plugin cleanup path must be a direct child of the installation directory.");
+            if (!Directory.Exists(verified))
+                return null;
+
+            var pending = new Stack<string>();
+            pending.Push(verified);
+            while (pending.TryPop(out var current))
+            {
+                foreach (var child in Directory.EnumerateFileSystemEntries(current))
+                {
+                    var checkedChild = PluginPaths.RequireContainedFile(verified, child);
+                    if ((File.GetAttributes(checkedChild) & FileAttributes.Directory) != 0)
+                        pending.Push(checkedChild);
+                }
+            }
+
+            Directory.Delete(verified, recursive: true);
+            return null;
+        }
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return $"Import rollback cleanup failed: {error.Message}";
+        }
+    }
+
+    private static string? CombineDiagnostics(string? first, string? second) =>
+        string.IsNullOrWhiteSpace(first) ? second
+        : string.IsNullOrWhiteSpace(second) ? first
+        : $"{first} {second}";
 
     internal async Task<PluginOperationResult> SetEnabledAsync(string id, bool enabled, CancellationToken token = default)
     {
@@ -622,9 +713,9 @@ internal sealed class EditorPluginService : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (enabled)
-                ResetPluginUnloadToken(id);
-            else
-                CancelPluginUnloadToken(id);
+                EnsureActivePluginUnloadToken(id);
+            // Defer unload token cancellation until Manager.DisableAsync completes so an
+            // active-dependent rejection never cancels in-flight tokens of a still-active plugin.
             var result = await Task.Run(() => enabled ? Manager.EnableAsync(id, token) : Manager.DisableAsync(id, token), token);
             // Explicit enablement includes dependencies. Only reconcile defaults after the
             // entire activation succeeds, so rollback cannot erase a user's opt-out.
@@ -643,9 +734,19 @@ internal sealed class EditorPluginService : IAsyncDisposable
             BuildAllActiveCatalogs();
             // Even a failed Stop can withdraw registrations. Persist the actual remaining
             // active set, so a failed plugin is not silently reactivated at next startup.
-            try { SaveEnabled(); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { Diagnostic = error.Message; return new(false, error.Message); }
+            bool wasBlocked = preferencesBlocked;
+            try
+            {
+                SaveEnabled();
+                if (wasBlocked && result.Succeeded)
+                    Diagnostic = null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                var combined = CombineDiagnostics(result.Succeeded ? null : result.Diagnostic, error.Message);
+                Diagnostic = combined;
+                return new(false, combined);
+            }
             return result;
         }
         finally
@@ -683,23 +784,44 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     internal CancellationToken GetPluginUnloadToken(string pluginId)
     {
-        if (disposed || string.IsNullOrWhiteSpace(pluginId))
+        if (string.IsNullOrWhiteSpace(pluginId))
             return new CancellationToken(canceled: true);
-        return pluginUnloadTokens.GetOrAdd(pluginId, static _ => new CancellationTokenSource()).Token;
+        lock (unloadTokenSync)
+        {
+            if (Volatile.Read(ref disposed))
+                return new CancellationToken(canceled: true);
+            if (!pluginUnloadTokens.TryGetValue(pluginId, out var cts))
+            {
+                cts = new CancellationTokenSource();
+                pluginUnloadTokens[pluginId] = cts;
+            }
+            return cts.Token;
+        }
     }
 
-    private void ResetPluginUnloadToken(string pluginId)
-    {
-        if (!string.IsNullOrWhiteSpace(pluginId))
-            pluginUnloadTokens[pluginId] = new CancellationTokenSource();
-    }
-
-    private void CancelPluginUnloadToken(string pluginId)
+    private void EnsureActivePluginUnloadToken(string pluginId)
     {
         if (string.IsNullOrWhiteSpace(pluginId))
             return;
-        var cts = pluginUnloadTokens.GetOrAdd(pluginId, static _ => new CancellationTokenSource());
-        try { cts.Cancel(); } catch { }
+        CancellationTokenSource? replaced = null;
+        lock (unloadTokenSync)
+        {
+            if (Volatile.Read(ref disposed))
+                return;
+            if (!pluginUnloadTokens.TryGetValue(pluginId, out var existing))
+            {
+                pluginUnloadTokens[pluginId] = new CancellationTokenSource();
+            }
+            else if (existing.IsCancellationRequested)
+            {
+                pluginUnloadTokens[pluginId] = new CancellationTokenSource();
+                replaced = existing;
+            }
+        }
+        if (replaced is not null)
+        {
+            try { replaced.Dispose(); } catch { }
+        }
     }
 
     private void SyncPluginUnloadTokensAfterChange()
@@ -708,14 +830,60 @@ internal sealed class EditorPluginService : IAsyncDisposable
         foreach (var plugin in Manager.Plugins)
         {
             if (plugin.State == PluginState.Active)
-            {
                 activeIds.Add(plugin.Id);
-                if (pluginUnloadTokens.TryGetValue(plugin.Id, out var existing) && existing.IsCancellationRequested)
-                    pluginUnloadTokens.TryUpdate(plugin.Id, new CancellationTokenSource(), existing);
-            }
-            else if (pluginUnloadTokens.TryGetValue(plugin.Id, out var stale) && !stale.IsCancellationRequested)
+        }
+
+        List<CancellationTokenSource>? toCancelAndDispose = null;
+        List<CancellationTokenSource>? toDisposeOnly = null;
+        lock (unloadTokenSync)
+        {
+            if (Volatile.Read(ref disposed))
+                return;
+
+            foreach (var activeId in activeIds)
             {
-                try { stale.Cancel(); } catch { }
+                if (!pluginUnloadTokens.TryGetValue(activeId, out var existing))
+                {
+                    pluginUnloadTokens[activeId] = new CancellationTokenSource();
+                }
+                else if (existing.IsCancellationRequested)
+                {
+                    pluginUnloadTokens[activeId] = new CancellationTokenSource();
+                    (toDisposeOnly ??= []).Add(existing);
+                }
+            }
+
+            List<string>? inactiveKeys = null;
+            foreach (var (pluginId, cts) in pluginUnloadTokens)
+            {
+                if (!activeIds.Contains(pluginId))
+                {
+                    (inactiveKeys ??= []).Add(pluginId);
+                    (toCancelAndDispose ??= []).Add(cts);
+                }
+            }
+
+            if (inactiveKeys is not null)
+            {
+                foreach (var pluginId in inactiveKeys)
+                    pluginUnloadTokens.Remove(pluginId);
+            }
+        }
+
+        if (toCancelAndDispose is not null)
+        {
+            foreach (var cts in toCancelAndDispose)
+            {
+                try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
+            }
+        }
+
+        if (toDisposeOnly is not null)
+        {
+            foreach (var cts in toDisposeOnly)
+            {
+                try { cts.Dispose(); } catch { }
             }
         }
     }
@@ -728,7 +896,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(context);
         PluginExtension<IPluginCommand> command;
-        CancellationToken unloadToken;
+        CancellationTokenSource linkedCts;
         await gate.WaitAsync(token);
         EnterGateScope();
         try
@@ -736,7 +904,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             command = Commands.SingleOrDefault(value => value.PluginId == pluginId && value.RegistrationId == registrationId)
                 ?? throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Plugins.CommandUnavailable"));
-            unloadToken = GetPluginUnloadToken(pluginId);
+            var unloadToken = GetPluginUnloadToken(pluginId);
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(token, unloadToken);
         }
         finally
         {
@@ -744,12 +913,13 @@ internal sealed class EditorPluginService : IAsyncDisposable
             ExitGateScopeAndDispatch();
         }
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(token, unloadToken);
-        return await Task.Run(async () => await command.Value.ExecuteAsync(context, linkedCts.Token), linkedCts.Token);
+        using (linkedCts)
+            return await Task.Run(async () => await command.Value.ExecuteAsync(context, linkedCts.Token), linkedCts.Token);
     }
 
     private void OnManagerPluginsChanged(object? sender, EventArgs e)
     {
+        SyncPluginUnloadTokensAfterChange();
         BuildAllActiveCatalogs();
         CurrentWorkspace?.InvalidateWorkspaceSnapshot();
         lock (notifySync)
@@ -788,6 +958,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     private Enablement ReadPreferences()
     {
+        PluginPaths.RequireNoReparsePoints(preferencesPath);
         if (!File.Exists(preferencesPath)) return new(PreferenceSchema, [], null);
         using var input = File.OpenRead(preferencesPath);
         if (input.Length > MaximumPreferenceBytes) throw new InvalidDataException("Plugin preferences exceed the supported size.");
@@ -814,16 +985,31 @@ internal sealed class EditorPluginService : IAsyncDisposable
                 .OrderBy(plugin => plugin.Id, StringComparer.Ordinal)
                 .Select(plugin => new Grant(plugin.Id, EditorPluginAuthorization.Grant(plugin), IsBundled(plugin))).ToArray(),
             disabled), JsonOptions);
-        string directory = Path.GetDirectoryName(preferencesPath)!;
+        string directory = Path.GetDirectoryName(preferencesPath)
+            ?? throw new InvalidDataException("Plugin preferences path must include a parent directory.");
+        PluginPaths.RequireNoReparsePoints(preferencesPath);
         Directory.CreateDirectory(directory);
-        string temporary = Path.Combine(directory, ".enabled-" + Guid.NewGuid().ToString("N") + ".tmp");
+        PluginPaths.RequireContainedFile(directory, preferencesPath);
+        string? temporary = PluginPaths.RequireContainedFile(
+            directory,
+            Path.Combine(directory, ".enabled-" + Guid.NewGuid().ToString("N") + ".tmp"));
         try
         {
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             { output.Write(bytes); output.Flush(true); }
             File.Move(temporary, preferencesPath, true);
+            temporary = null;
+            preferencesBlocked = false;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally
+        {
+            if (temporary is not null && File.Exists(temporary))
+            {
+                try { File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
     }
 
     private sealed record Enablement(
@@ -840,15 +1026,27 @@ internal sealed class EditorPluginService : IAsyncDisposable
         EnterGateScope();
         try
         {
-            if (disposed) return;
-            disposed = true;
-            foreach (var cts in pluginUnloadTokens.Values)
+            if (Volatile.Read(ref disposed)) return;
+            Volatile.Write(ref disposed, true);
+            List<CancellationTokenSource> toDispose;
+            lock (unloadTokenSync)
+            {
+                toDispose = [.. pluginUnloadTokens.Values];
+                pluginUnloadTokens.Clear();
+            }
+            foreach (var cts in toDispose)
             {
                 try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
             }
             Manager.PluginsChanged -= OnManagerPluginsChanged;
             await Task.Run(async () => await Manager.DisposeAsync());
+            ClearCachedCatalogs();
             await EventBus.DisposeAsync();
+            lock (notifySync)
+            {
+                pendingPluginsChanged = false;
+            }
         }
         finally
         {
@@ -882,11 +1080,11 @@ internal sealed class EditorPluginService : IAsyncDisposable
             => ResolveTarget().SeekAsync(frame, runPhysicsPreRoll, cancellationToken);
     }
 
-    private sealed class HostProjectStorageBackendProxy(EditorPluginService host) : IPluginProjectStorageBackend
+    private sealed class HostProjectStorageBackendProxy(EditorPluginService host) : ITransactionalPluginProjectStorageBackend
     {
         private readonly WorkspacePluginStorageBackend detachedFallback = new();
 
-        private IPluginProjectStorageBackend Current => host.CurrentWorkspace?.PluginStorageBackend ?? detachedFallback;
+        private ITransactionalPluginProjectStorageBackend Current => host.CurrentWorkspace?.PluginStorageBackend ?? detachedFallback;
 
         public Task<string?> ReadOptionalExtensionJsonAsync(string fullKey, CancellationToken cancellationToken = default)
             => Current.ReadOptionalExtensionJsonAsync(fullKey, cancellationToken);
@@ -911,6 +1109,9 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
         public Task<IReadOnlyList<string>> ListAdditionalResourcePathsAsync(CancellationToken cancellationToken = default)
             => Current.ListAdditionalResourcePathsAsync(cancellationToken);
+
+        public Task ApplyBatchAsync(PluginProjectStorageBatch batch, CancellationToken cancellationToken = default)
+            => Current.ApplyBatchAsync(batch, cancellationToken);
     }
 
     private sealed class HeadlessEditorUiService : IEditorUiService

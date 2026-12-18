@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using Yukiori.PluginFixture.PrivateDependency;
 using Yukiori.Plugins.Contracts;
@@ -213,6 +214,71 @@ public sealed class FullServicesProbePlugin : CommandPlugin
             bool allCaps = PluginCapabilities.All.All(services.IsCapabilityGranted);
             return new PluginCommandResult(
                 $"ws={ws is not null}|ui={ui is not null}|bus={bus is not null}|settings={settings is not null}|project={project is not null}|allCaps={allCaps}|json={readSettings}");
+        }
+    }
+}
+
+public sealed class BlockingUiCommandPlugin : CommandPlugin
+{
+    public override ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Mark("started.txt", context.PluginId);
+        context.RegisterExtension(PluginCapabilities.EditorCommands, "blocking-probe", new BlockingCommand());
+        return ValueTask.CompletedTask;
+    }
+
+    private sealed class BlockingCommand : IPluginCommand
+    {
+        public LocalizedText Title { get; } = LocalizedText.From("Blocking UI Probe");
+        public LocalizedText? Description => null;
+
+        public async ValueTask<PluginCommandResult> ExecuteAsync(PluginCommandContext context, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            var ui = context.Ui ?? throw new InvalidOperationException("BlockingUiCommandPlugin requires IEditorUiService.");
+            bool catchCancel = context.TargetMetadata is not null &&
+                context.TargetMetadata.TryGetValue("catchCancel", out var flag) &&
+                string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
+            try
+            {
+                await ui.ShowFormAsync(new PluginFormRequest(LocalizedText.From("Gate"), []), cancellationToken).ConfigureAwait(false);
+                return new PluginCommandResult($"completed|canceled={cancellationToken.IsCancellationRequested}");
+            }
+            catch (OperationCanceledException) when (catchCancel && cancellationToken.IsCancellationRequested)
+            {
+                return new PluginCommandResult("canceled=True");
+            }
+        }
+    }
+}
+
+public sealed class NativeProbePlugin : CommandPlugin
+{
+    [DllImport("yukiori_native_probe", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int yukiori_probe_add(int a, int b);
+
+    public override ValueTask StartAsync(IPluginContext context, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Mark("started.txt", context.PluginId);
+        context.RegisterExtension(PluginCapabilities.EditorCommands, "native-add", new NativeAddCommand());
+        return ValueTask.CompletedTask;
+    }
+
+    private sealed class NativeAddCommand : IPluginCommand
+    {
+        public LocalizedText Title { get; } = LocalizedText.From("Native Probe Add");
+        public LocalizedText? Description => null;
+
+        public ValueTask<PluginCommandResult> ExecuteAsync(PluginCommandContext context, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            cancellationToken.ThrowIfCancellationRequested();
+            int a = context.TargetMetadata is not null && context.TargetMetadata.TryGetValue("a", out var rawA) && int.TryParse(rawA, out var parsedA) ? parsedA : 19;
+            int b = context.TargetMetadata is not null && context.TargetMetadata.TryGetValue("b", out var rawB) && int.TryParse(rawB, out var parsedB) ? parsedB : 23;
+            int sum = yukiori_probe_add(a, b);
+            return ValueTask.FromResult(new PluginCommandResult(sum.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         }
     }
 }

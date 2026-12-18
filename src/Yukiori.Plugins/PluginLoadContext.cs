@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 
 namespace Yukiori.Plugins;
@@ -22,6 +23,9 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
     private readonly PluginPackage _package;
     private readonly AssemblyDependencyResolver _resolver;
     private readonly IReadOnlyDictionary<string, Assembly> _sharedAssemblies;
+    // AssemblyLoadContext.Unload() suppresses finalization on the context itself; keep native
+    // handle cleanup on a context-owned tracker so handles are freed only after GC collects the ALC.
+    private readonly UnmanagedLibraryTracker _unmanagedLibraries = new();
 
     internal PluginLoadContext(string id, string directory, string entryAssembly,
         IReadOnlyDictionary<string, Assembly> sharedAssemblies, PluginPackage package)
@@ -75,7 +79,45 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
         if (path is null)
             throw new DllNotFoundException($"Native plugin dependency '{unmanagedDllName}' was not resolved inside its plugin directory.");
         using var file = _package.OpenVerified(_directory, path);
-        return LoadUnmanagedDllFromPath(file.Name);
+        var handle = LoadUnmanagedDllFromPath(file.Name);
+        _unmanagedLibraries.Track(handle);
+        return handle;
+    }
+
+    private sealed class UnmanagedLibraryTracker
+    {
+        private readonly object _sync = new();
+        private readonly List<nint> _handles = [];
+
+        public void Track(nint handle)
+        {
+            if (handle == nint.Zero)
+                return;
+            lock (_sync)
+                _handles.Add(handle);
+        }
+
+        ~UnmanagedLibraryTracker()
+        {
+            if (Environment.HasShutdownStarted)
+                return;
+
+            nint[] handles;
+            lock (_sync)
+            {
+                if (_handles.Count == 0)
+                    return;
+                handles = [.. _handles];
+                _handles.Clear();
+            }
+
+            // Release native handles in reverse load order after GC proves the owning ALC is unreachable.
+            for (int index = handles.Length - 1; index >= 0; index--)
+            {
+                try { NativeLibrary.Free(handles[index]); }
+                catch { }
+            }
+        }
     }
 }
 

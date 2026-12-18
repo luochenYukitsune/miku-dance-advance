@@ -6,14 +6,14 @@
 
 namespace Yukiori.Plugins;
 
-internal static class PluginPaths
+public static class PluginPaths
 {
     internal static StringComparer Comparer { get; } = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     private static StringComparison Comparison => OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    internal static string RequireContainedFile(string directory, string file)
+    public static string RequireContainedFile(string directory, string file)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         // AssemblyDependencyResolver can return the extended spelling for long local paths.
@@ -35,6 +35,25 @@ internal static class PluginPaths
             RequireNoReparsePoint(current);
         }
         return path;
+    }
+
+    public static void RequireNoReparsePoints(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (OperatingSystem.IsWindows() && path.StartsWith(@"\\?\", StringComparison.Ordinal) &&
+            path.Length >= 7 && char.IsAsciiLetter(path[4]) && path[5..7] == @":\")
+            path = path[4..];
+        var absolute = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(absolute) ?? string.Empty;
+        var current = root;
+        if (current.Length > 0)
+            RequireNoReparsePoint(current);
+        foreach (var component in absolute[root.Length..].Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, component);
+            RequireNoReparsePoint(current);
+        }
     }
 
     private static void RequireNoReparsePoint(string path)
