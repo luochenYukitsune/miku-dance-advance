@@ -42,7 +42,7 @@ public sealed partial class CharacterAnimationController
             if (sharedPhysicsStatus is not null) throw new NotSupportedException("Soft bodies must be explicitly synchronized after shared rigid steps.");
             frame = Math.Min(frame, DurationFrames);
             var prepared = PrepareMorphs(frame, enableMorphs);
-            if (physics is not null && (physics.IsFaulted || frozenBoneWorlds is not null
+            if (physics is not null && (physics.IsFaulted || frozenReprojector.HasFrozenAnchor
                 || physics.CurrentFrame != frame || sampledFrame != frame
                 || sampledIk != enableIk || sampledMorphs != enableMorphs || sampledPose is null))
                 throw new InvalidOperationException("Sample or reset rigid physics at the requested frame and options before enabling soft bodies.");
