@@ -275,6 +275,9 @@ public sealed partial class SceneAnimationSession : IDisposable
     /// <summary>The first failed evaluation that may have changed the owned solver state.
     /// Retained until an explicit recovery succeeds, so later guards cannot hide the original cause.</summary>
     public Exception? FaultCause { get; private set; }
+    /// <summary>Pure runtime monotonic counter incremented only after a model-changing <see cref="BindMotion"/>
+    /// or a motion-removing <see cref="ClearMotion"/> commits.</summary>
+    internal int ModelBindingGeneration { get; private set; }
 
     private void MarkFault(Exception error) { FaultCause ??= error; IsFaulted = true; }
     private void ClearFault() { IsFaulted = false; FaultCause = null; }
@@ -461,7 +464,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         else
             BindIndependentMotion(index, motion, cancellationToken);
 
-        if (modelChanged) { outsideUndo.Clear(); outsideRedo.Clear(); }
+        if (modelChanged) ModelBindingGeneration++;
     }
 
     private void BindIndependentMotion(int index, SceneActorMotion motion, CancellationToken cancellationToken)
@@ -495,7 +498,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             catch (Exception error) { MarkFault(error); sharedStatus!.IsFaulted=true; throw; }
         }
         entries = next; published = frame; states = nextStates; DurationFrames = Duration(next);
-        outsideUndo.Clear(); outsideRedo.Clear();
+        ModelBindingGeneration++;
         Release(previous);
     }
 
