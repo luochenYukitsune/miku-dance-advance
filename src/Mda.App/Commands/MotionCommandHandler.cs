@@ -45,12 +45,12 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
     {
         ObjectIdPayload payload = HostCommandJson.Deserialize<ObjectIdPayload>(context.CanonicalPayloadJson);
         Guid objectId = HostCommandJson.RequireGuid(payload.ObjectId, "objectId");
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
 
-        IWorkspaceService ws = execution.CreateScopedWorkspace(
-            context.Envelope.CallerId,
-            CommandDomainScopes.ReadOnlyCapabilities);
-
-        ActorMotionSnapshot motion = await ws.GetActorMotionAsync(objectId, cancellationToken).ConfigureAwait(false);
+        ActorMotionSnapshot motion = await execution.Host.CaptureActorMotionAsync(
+            expectedDocId,
+            objectId,
+            cancellationToken).ConfigureAwait(false);
         string resultJson = HostCommandJson.Serialize(new
         {
             objectId = motion.ObjectId,
@@ -311,24 +311,23 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
         if (!payload.IkEnabled.HasValue && !payload.MorphsEnabled.HasValue && !payload.PhysicsEnabled.HasValue)
             throw HostCommandJson.RejectInvalidPayload("At least one of 'ikEnabled', 'morphsEnabled', or 'physicsEnabled' must be provided.");
 
-        ModelSnapshot? priorModel = await execution.ExecuteWorkspaceEditAsync(
+        ModelSnapshot updated = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.MotionWriteCapabilities,
             $"Command: {FlagsSetCommand}",
             tx =>
             {
-                ModelSnapshot? current = tx.Snapshot.Scene.Models.FirstOrDefault(m => m.ObjectId == objectId);
                 tx.SetModelAnimationFlags(objectId, payload.IkEnabled, payload.MorphsEnabled, payload.PhysicsEnabled);
-                return ValueTask.FromResult(current);
+                return ValueTask.FromResult(tx.Snapshot.Scene.Models.Single(m => m.ObjectId == objectId));
             },
             cancellationToken).ConfigureAwait(false);
 
         return new CommandTargetOutcome(HostCommandJson.Serialize(new
         {
             objectId,
-            ikEnabled = payload.IkEnabled ?? priorModel?.IkEnabled,
-            morphsEnabled = payload.MorphsEnabled ?? priorModel?.MorphsEnabled,
-            physicsEnabled = payload.PhysicsEnabled ?? priorModel?.PhysicsEnabled
+            ikEnabled = updated.IkEnabled,
+            morphsEnabled = updated.MorphsEnabled,
+            physicsEnabled = updated.PhysicsEnabled
         }));
     }
 

@@ -39,12 +39,12 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        IWorkspaceService ws = execution.CreateScopedWorkspace(
-            context.Envelope.CallerId,
-            CommandDomainScopes.ReadOnlyCapabilities);
-
-        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        CommandHostHistoryState history = await execution.Host.CaptureHistoryStateAsync(cancellationToken).ConfigureAwait(false);
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
+        CommandHostSceneSnapshot captured = await execution.Host.CaptureSceneSnapshotAsync(
+            expectedDocId,
+            cancellationToken).ConfigureAwait(false);
+        WorkspaceSnapshot snapshot = captured.Snapshot;
+        CommandHostHistoryState history = captured.History;
         string resultJson = HostCommandJson.Serialize(new
         {
             documentId = snapshot.DocumentId,

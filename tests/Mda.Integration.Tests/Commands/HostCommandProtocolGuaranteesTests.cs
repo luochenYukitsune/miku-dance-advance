@@ -1975,6 +1975,397 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.False(workspace.CanRedo);
     }
 
+    [Fact]
+    public async Task ExportRun_CancellationCommitBoundary_PreExportCancelsCleanlyAndPostExportCommitsAtomically()
+    {
+        using var workspace = CreateWorkspace();
+        var runner = new CountingExportRunner();
+        var innerHost = new EditorWorkspaceCommandHostAdapter(workspace, exportRunner: runner);
+        var spyHost = new DocumentSwitchSpyHostAdapter(innerHost);
+        var dispatcher = new HostCommandDispatcher(spyHost);
+        using var coordinator = new UnifiedCommandCoordinator(dispatcher, new ProjectRevisionState(spyHost.DocumentId.ToString("D"), 0));
+
+        _ = await AddModelAsync(coordinator, WriteTestPmx("export-cancel-boundary.pmx"));
+        string docId = coordinator.RevisionState.DocumentId;
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
+
+        // 1) Pre-export cancellation (cancelled after draft validation before RunExportAsync starts)
+        //    MUST cancel cleanly with zero runner invocations, zero emitted events, and no frozen receipt.
+        using (var preCancelCts = new CancellationTokenSource())
+        {
+            bool cancelledBeforeExport = false;
+            workspace.UiThreadMarshaler = async work =>
+            {
+                await work().ConfigureAwait(false);
+                if (!cancelledBeforeExport)
+                {
+                    cancelledBeforeExport = true;
+                    preCancelCts.Cancel();
+                }
+            };
+
+            try
+            {
+                CommandResultEnvelope preCancelled = await coordinator.SubmitAsync(new CommandEnvelope(
+                    CommandProtocolVersion.V1,
+                    "cmd-export-precancel",
+                    ExportCommandHandler.RunCommand,
+                    "caller-a",
+                    CommandDomainScopes.All,
+                    documentId: docId,
+                    payloadJson: JsonSerializer.Serialize(new
+                    {
+                        mediaKind = "PngImage",
+                        destination = Path.Combine(_tempDir, "precancel.png"),
+                        startFrame = 0u
+                    })), preCancelCts.Token);
+
+                Assert.False(preCancelled.Succeeded);
+                Assert.Equal(CommandErrorCode.Cancelled, preCancelled.Error!.Code);
+                Assert.Equal(0, runner.InvocationCount);
+                Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+                Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+            }
+            finally
+            {
+                workspace.UiThreadMarshaler = null;
+            }
+        }
+
+        // 2) Post-export cancellation (arriving AFTER RunExportAsync already completed output
+        //    but BEFORE coordinator commit) MUST commit atomically via IrreversibleCommit so
+        //    frozen receipt, idempotency ledger, and export.run event remain consistent.
+        var observedEvents = new List<CommandEvent>();
+        using IDisposable sub = coordinator.EventStream.Subscribe(observedEvents.Add);
+
+        using var postCancelCts = new CancellationTokenSource();
+        spyHost.OnAfterExport = () =>
+        {
+            postCancelCts.Cancel();
+            return Task.CompletedTask;
+        };
+
+        string outPath = Path.Combine(_tempDir, "post-export-cancel.png");
+        var postExportEnvelope = new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-export-postcancel",
+            ExportCommandHandler.RunCommand,
+            "caller-a",
+            CommandDomainScopes.All,
+            documentId: docId,
+            payloadJson: JsonSerializer.Serialize(new
+            {
+                mediaKind = "PngImage",
+                destination = outPath,
+                startFrame = 0u
+            }));
+
+        CommandResultEnvelope committed = await coordinator.SubmitAsync(postExportEnvelope, postCancelCts.Token);
+
+        Assert.True(committed.Succeeded, committed.Error?.ToString());
+        Assert.Equal(1, runner.InvocationCount);
+        Assert.Equal(new ProjectRevision(docId, revBefore), committed.Revision);
+        Assert.Equal(new ProjectRevision(docId, revBefore), coordinator.RevisionState.Current);
+
+        using (JsonDocument doc = JsonDocument.Parse(committed.ResultJson!))
+        {
+            Assert.Equal(1L, doc.RootElement.GetProperty("completedFrames").GetInt64());
+            Assert.Equal("cpu-stub", doc.RootElement.GetProperty("backendId").GetString());
+            Assert.Equal(outPath, doc.RootElement.GetProperty("destination").GetString());
+        }
+
+        CommandEvent exportEvent = Assert.Single(observedEvents);
+        Assert.Equal(ExportCommandHandler.RunCommand, exportEvent.CommandName);
+        Assert.Equal(committed.Revision, exportEvent.Revision);
+
+        // Idempotent replay MUST return the exact frozen success receipt without re-running export.
+        CommandResultEnvelope replay = await coordinator.SubmitAsync(postExportEnvelope, Ct);
+        Assert.True(replay.Succeeded);
+        Assert.Equal(1, runner.InvocationCount);
+        Assert.Equal(committed.ResultJson, replay.ResultJson);
+        Assert.Equal(committed.Revision, replay.Revision);
+    }
+
+    [Fact]
+    public async Task CameraGet_SingleUiDispatchAtomicCapture_RejectsDocumentSwitchAndEmptyExpectedDocumentId()
+    {
+        using var workspace = CreateWorkspace();
+        var host = new EditorWorkspaceCommandHostAdapter(workspace);
+        using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
+
+        _ = await AddModelAsync(coordinator, WriteTestPmx("cam-atomic-a.pmx"));
+        string docAId = coordinator.RevisionState.DocumentId;
+        await SubmitAndAssertOkAsync(coordinator, docAId, "cam-atomic-set",
+            CameraCommandHandler.SetCommand,
+            JsonSerializer.Serialize(new
+            {
+                lookAt = new[] { 1f, 11f, 2f },
+                angleRadians = new[] { 0.1f, -0.2f, 0f },
+                distance = -42f,
+                fovDegrees = 38f,
+                registerKeyframe = true,
+                frame = 5u
+            }));
+
+        // 1) Normal camera.get MUST execute in exactly 1 UI-owner dispatch (atomic pose + tracks).
+        int normalDispatches = 0;
+        workspace.UiThreadMarshaler = async work =>
+        {
+            Interlocked.Increment(ref normalDispatches);
+            await work().ConfigureAwait(false);
+        };
+
+        CommandResultEnvelope okResult;
+        try
+        {
+            okResult = await coordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-cam-atomic-ok",
+                CameraCommandHandler.GetCommand,
+                "caller-a",
+                CommandScopeSet.Of(CommandDomainScopes.CameraRead),
+                documentId: docAId,
+                payloadJson: "{}"), Ct);
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        Assert.True(okResult.Succeeded, okResult.Error?.ToString());
+        Assert.Equal(1, normalDispatches);
+        using (JsonDocument okDoc = JsonDocument.Parse(okResult.ResultJson!))
+        {
+            Assert.Equal(2, okDoc.RootElement.GetProperty("keyframeCount").GetInt32());
+        }
+
+        // 2) Document switch arriving before camera.get runs on UI owner MUST reject with RevisionConflict
+        //    in 1 UI dispatch without returning Document B camera pose or keyframe count.
+        string docBPmxPath = WriteTestPmx("cam-atomic-b.pmx");
+        int switchDispatches = 0;
+        long revBefore = coordinator.RevisionState.Revision;
+        long seqBefore = coordinator.EventStream.LatestSequence;
+
+        workspace.UiThreadMarshaler = async work =>
+        {
+            if (Interlocked.Increment(ref switchDispatches) == 1)
+            {
+                workspace.New();
+                SceneAnimationModelAsset asset = EditorProjectWorkspace.LoadModelAsset(docBPmxPath, Ct);
+                _ = workspace.AddModel(docBPmxPath, asset, ModelRole.Character);
+            }
+
+            await work().ConfigureAwait(false);
+        };
+
+        CommandResultEnvelope rejected;
+        try
+        {
+            rejected = await coordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-cam-atomic-switch",
+                CameraCommandHandler.GetCommand,
+                "caller-a",
+                CommandScopeSet.Of(CommandDomainScopes.CameraRead),
+                documentId: docAId,
+                payloadJson: "{}"), Ct);
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        Assert.Equal(1, switchDispatches);
+        Assert.False(rejected.Succeeded);
+        Assert.Equal(CommandErrorCode.RevisionConflict, rejected.Error!.Code);
+        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+
+        // 3) Empty expectedDocumentId MUST be rejected with RevisionConflict before any UI dispatch.
+        int emptyDispatches = 0;
+        workspace.UiThreadMarshaler = async work =>
+        {
+            Interlocked.Increment(ref emptyDispatches);
+            await work().ConfigureAwait(false);
+        };
+
+        try
+        {
+            CommandRejectedException directEmpty = await Assert.ThrowsAsync<CommandRejectedException>(
+                () => host.CaptureCameraStateAsync(Guid.Empty, Ct));
+            Assert.Equal(CommandErrorCode.RevisionConflict, directEmpty.Error.Code);
+
+            using var emptyDocCoordinator = new UnifiedCommandCoordinator(
+                new HostCommandDispatcher(host),
+                new ProjectRevisionState(Guid.Empty.ToString("D"), 0));
+            CommandResultEnvelope coordEmpty = await emptyDocCoordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-cam-empty-doc",
+                CameraCommandHandler.GetCommand,
+                "caller-a",
+                CommandScopeSet.Of(CommandDomainScopes.CameraRead),
+                documentId: Guid.Empty.ToString("D"),
+                payloadJson: "{}"), Ct);
+            Assert.False(coordEmpty.Succeeded);
+            Assert.Equal(CommandErrorCode.RevisionConflict, coordEmpty.Error!.Code);
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        Assert.Equal(0, emptyDispatches);
+    }
+
+    [Fact]
+    public async Task AllSixDomainReadQueries_DocumentSwitchedOrEmptyExpectedId_RejectRevisionConflictAtomically()
+    {
+        using var workspace = CreateWorkspace();
+        var host = new EditorWorkspaceCommandHostAdapter(workspace);
+        using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
+
+        Guid docAModelId = await AddModelAsync(coordinator, WriteTestPmx("read-audit-a.pmx"));
+        string docAId = coordinator.RevisionState.DocumentId;
+        await SubmitAndAssertOkAsync(coordinator, docAId, "read-audit-rename",
+            CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = docAModelId, name = "DocAModel" }));
+
+        // 1) scene.snapshot MUST capture snapshot + history (canUndo/canRedo) in exactly 1 UI-owner dispatch.
+        int snapDispatches = 0;
+        workspace.UiThreadMarshaler = async work =>
+        {
+            Interlocked.Increment(ref snapDispatches);
+            await work().ConfigureAwait(false);
+        };
+        CommandResultEnvelope snapOk;
+        try
+        {
+            snapOk = await coordinator.SubmitAsync(new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-scene-snap-atomic-ok",
+                SceneCommandHandler.SnapshotCommand,
+                "caller-a",
+                CommandScopeSet.Of(CommandDomainScopes.SceneRead),
+                documentId: docAId,
+                payloadJson: "{}"), Ct);
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        Assert.True(snapOk.Succeeded, snapOk.Error?.ToString());
+        Assert.Equal(1, snapDispatches);
+        using (JsonDocument snapDoc = JsonDocument.Parse(snapOk.ResultJson!))
+        {
+            Assert.Equal(docAId, snapDoc.RootElement.GetProperty("documentId").GetGuid().ToString("D"));
+            Assert.True(snapDoc.RootElement.GetProperty("canUndo").GetBoolean());
+            Assert.False(snapDoc.RootElement.GetProperty("canRedo").GetBoolean());
+        }
+
+        // 2) Switch workspace to Document B behind the coordinator's back; EVERY read query across all 6 domains
+        //    MUST reject with RevisionConflict in 1 UI dispatch (never leak Doc B or return ExecutionFailed).
+        workspace.New();
+        string docBPmxPath = WriteTestPmx("read-audit-b.pmx");
+        SceneAnimationModelAsset docBAsset = EditorProjectWorkspace.LoadModelAsset(docBPmxPath, Ct);
+        Guid docBModelId = workspace.AddModel(docBPmxPath, docBAsset, ModelRole.Character);
+        workspace.Edit(edit => edit.Composition.SetObjectMetadata(docBModelId, "DocBSecret", ModelRole.Character));
+
+        (string CommandId, string CommandName, string Scope, string PayloadJson)[] readQueries =
+        [
+            ("rq-scene", SceneCommandHandler.SnapshotCommand, CommandDomainScopes.SceneRead, "{}"),
+            ("rq-char", CharacterCommandHandler.ListCommand, CommandDomainScopes.CharacterRead, "{}"),
+            ("rq-motion", MotionCommandHandler.GetCommand, CommandDomainScopes.MotionRead, JsonSerializer.Serialize(new { objectId = docAModelId })),
+            ("rq-camera", CameraCommandHandler.GetCommand, CommandDomainScopes.CameraRead, "{}"),
+            ("rq-lighting", LightingCommandHandler.GetCommand, CommandDomainScopes.LightingRead, "{}"),
+            ("rq-export", ExportCommandHandler.ValidateCommand, CommandDomainScopes.ExportRun, JsonSerializer.Serialize(new
+            {
+                mediaKind = "PngImage",
+                destination = Path.Combine(_tempDir, "validate-doc-switch.png"),
+                startFrame = 0u
+            }))
+        ];
+
+        foreach (var q in readQueries)
+        {
+            int dispatches = 0;
+            workspace.UiThreadMarshaler = async work =>
+            {
+                Interlocked.Increment(ref dispatches);
+                await work().ConfigureAwait(false);
+            };
+
+            CommandResultEnvelope res;
+            try
+            {
+                res = await coordinator.SubmitAsync(new CommandEnvelope(
+                    CommandProtocolVersion.V1,
+                    q.CommandId,
+                    q.CommandName,
+                    "caller-a",
+                    CommandScopeSet.Of(q.Scope),
+                    documentId: docAId,
+                    payloadJson: q.PayloadJson), Ct);
+            }
+            finally
+            {
+                workspace.UiThreadMarshaler = null;
+            }
+
+            Assert.Equal(1, dispatches);
+            Assert.False(res.Succeeded, $"{q.CommandName} unexpectedly succeeded after document switch.");
+            Assert.Equal(CommandErrorCode.RevisionConflict, res.Error!.Code);
+        }
+
+        // 3) Empty expectedDocumentId MUST be rejected with RevisionConflict on all read queries and Undo/Redo
+        //    with zero UI dispatches.
+        int emptyDispatches = 0;
+        workspace.UiThreadMarshaler = async work =>
+        {
+            Interlocked.Increment(ref emptyDispatches);
+            await work().ConfigureAwait(false);
+        };
+
+        try
+        {
+            Assert.Equal(CommandErrorCode.RevisionConflict,
+                (await Assert.ThrowsAsync<CommandRejectedException>(() => host.CaptureSceneSnapshotAsync(Guid.Empty, Ct))).Error.Code);
+            Assert.Equal(CommandErrorCode.RevisionConflict,
+                (await Assert.ThrowsAsync<CommandRejectedException>(() => host.CaptureCameraStateAsync(Guid.Empty, Ct))).Error.Code);
+            Assert.Equal(CommandErrorCode.RevisionConflict,
+                (await Assert.ThrowsAsync<CommandRejectedException>(() => host.CaptureActorMotionAsync(Guid.Empty, docBModelId, Ct))).Error.Code);
+            Assert.Equal(CommandErrorCode.RevisionConflict,
+                (await Assert.ThrowsAsync<CommandRejectedException>(() => host.UndoAsync(Guid.Empty, Ct))).Error.Code);
+            Assert.Equal(CommandErrorCode.RevisionConflict,
+                (await Assert.ThrowsAsync<CommandRejectedException>(() => host.RedoAsync(Guid.Empty, Ct))).Error.Code);
+
+            using var emptyCoordinator = new UnifiedCommandCoordinator(
+                new HostCommandDispatcher(host),
+                new ProjectRevisionState(Guid.Empty.ToString("D"), 0));
+
+            foreach (var q in readQueries)
+            {
+                CommandResultEnvelope res = await emptyCoordinator.SubmitAsync(new CommandEnvelope(
+                    CommandProtocolVersion.V1,
+                    "empty-" + q.CommandId,
+                    q.CommandName,
+                    "caller-a",
+                    CommandScopeSet.Of(q.Scope),
+                    documentId: Guid.Empty.ToString("D"),
+                    payloadJson: q.PayloadJson), Ct);
+                Assert.False(res.Succeeded, $"{q.CommandName} unexpectedly succeeded with Guid.Empty.");
+                Assert.Equal(CommandErrorCode.RevisionConflict, res.Error!.Code);
+            }
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        Assert.Equal(0, emptyDispatches);
+    }
+
     // ==================== Helpers ====================
 
     private EditorProjectWorkspace CreateWorkspace()
@@ -2201,8 +2592,12 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             IWorkspaceTransaction transaction,
             Action<CommandHostHistoryToken>? onCommitted = null)
             => inner.CaptureActiveEditBaseline(transaction, onCommitted);
-        public Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
-            => inner.CaptureHistoryStateAsync(cancellationToken);
+        public Task<CommandHostSceneSnapshot> CaptureSceneSnapshotAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureSceneSnapshotAsync(expectedDocumentId, cancellationToken);
+        public Task<CommandHostCameraState> CaptureCameraStateAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureCameraStateAsync(expectedDocumentId, cancellationToken);
+        public Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid expectedDocumentId, Guid objectId, CancellationToken cancellationToken)
+            => inner.CaptureActorMotionAsync(expectedDocumentId, objectId, cancellationToken);
         public Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.UndoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
@@ -2225,6 +2620,7 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         public Func<Task>? OnAfterUndo { get; set; }
         public Func<Task>? OnAfterRedo { get; set; }
         public Func<Task>? OnAfterSeek { get; set; }
+        public Func<Task>? OnAfterExport { get; set; }
         public int RollbackUndoCalls { get; private set; }
         public int RollbackRedoCalls { get; private set; }
         public Guid? LastRollbackExpectedDocumentId { get; private set; }
@@ -2243,8 +2639,14 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             Action<CommandHostHistoryToken>? onCommitted = null)
             => inner.CaptureActiveEditBaseline(transaction, onCommitted);
 
-        public Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
-            => inner.CaptureHistoryStateAsync(cancellationToken);
+        public Task<CommandHostSceneSnapshot> CaptureSceneSnapshotAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureSceneSnapshotAsync(expectedDocumentId, cancellationToken);
+
+        public Task<CommandHostCameraState> CaptureCameraStateAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureCameraStateAsync(expectedDocumentId, cancellationToken);
+
+        public Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid expectedDocumentId, Guid objectId, CancellationToken cancellationToken)
+            => inner.CaptureActorMotionAsync(expectedDocumentId, objectId, cancellationToken);
 
         public async Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
         {
@@ -2310,8 +2712,18 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             return status;
         }
 
-        public Task<ExportResult> RunExportAsync(Guid expectedDocumentId, OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
-            => inner.RunExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
+        public async Task<ExportResult> RunExportAsync(Guid expectedDocumentId, OutputSettingsDraft draft, string? ffmpegPath, string? ffprobePath, CancellationToken cancellationToken)
+        {
+            ExportResult res = await inner.RunExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken).ConfigureAwait(false);
+            Func<Task>? callback = OnAfterExport;
+            if (callback is not null)
+            {
+                OnAfterExport = null;
+                await callback().ConfigureAwait(false);
+            }
+
+            return res;
+        }
 
         private sealed class InterceptingWorkspaceService(IWorkspaceService innerSvc, DocumentSwitchSpyHostAdapter owner) : IWorkspaceService
         {
@@ -2366,8 +2778,14 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             return new CommandHostEditBaseline(baseline.DocumentId, _syntheticRevision, baseline.HistoryToken);
         }
 
-        public Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
-            => inner.CaptureHistoryStateAsync(cancellationToken);
+        public Task<CommandHostSceneSnapshot> CaptureSceneSnapshotAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureSceneSnapshotAsync(expectedDocumentId, cancellationToken);
+
+        public Task<CommandHostCameraState> CaptureCameraStateAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureCameraStateAsync(expectedDocumentId, cancellationToken);
+
+        public Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid expectedDocumentId, Guid objectId, CancellationToken cancellationToken)
+            => inner.CaptureActorMotionAsync(expectedDocumentId, objectId, cancellationToken);
 
         public async Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
         {
@@ -2452,8 +2870,12 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             IWorkspaceTransaction transaction,
             Action<CommandHostHistoryToken>? onCommitted = null)
             => inner.CaptureActiveEditBaseline(transaction, onCommitted);
-        public Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
-            => inner.CaptureHistoryStateAsync(cancellationToken);
+        public Task<CommandHostSceneSnapshot> CaptureSceneSnapshotAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureSceneSnapshotAsync(expectedDocumentId, cancellationToken);
+        public Task<CommandHostCameraState> CaptureCameraStateAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureCameraStateAsync(expectedDocumentId, cancellationToken);
+        public Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid expectedDocumentId, Guid objectId, CancellationToken cancellationToken)
+            => inner.CaptureActorMotionAsync(expectedDocumentId, objectId, cancellationToken);
         public Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.UndoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
@@ -2505,8 +2927,12 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             IWorkspaceTransaction transaction,
             Action<CommandHostHistoryToken>? onCommitted = null)
             => inner.CaptureActiveEditBaseline(transaction, onCommitted);
-        public Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
-            => inner.CaptureHistoryStateAsync(cancellationToken);
+        public Task<CommandHostSceneSnapshot> CaptureSceneSnapshotAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureSceneSnapshotAsync(expectedDocumentId, cancellationToken);
+        public Task<CommandHostCameraState> CaptureCameraStateAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
+            => inner.CaptureCameraStateAsync(expectedDocumentId, cancellationToken);
+        public Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid expectedDocumentId, Guid objectId, CancellationToken cancellationToken)
+            => inner.CaptureActorMotionAsync(expectedDocumentId, objectId, cancellationToken);
         public Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
             => inner.UndoAsync(expectedDocumentId, cancellationToken);
         public Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)

@@ -42,11 +42,9 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        IWorkspaceService ws = execution.CreateScopedWorkspace(
+        WorkspaceSnapshot snapshot = await execution.CaptureVerifiedSnapshotAsync(
             context.Envelope.CallerId,
-            CommandDomainScopes.ReadOnlyCapabilities);
-
-        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
         var models = snapshot.Scene.Models.Select(static m => new
         {
             objectId = m.ObjectId,
@@ -150,30 +148,33 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
         TransformCharacterPayload payload = HostCommandJson.Deserialize<TransformCharacterPayload>(context.CanonicalPayloadJson);
         Guid objectId = HostCommandJson.RequireGuid(payload.ObjectId, "objectId");
         Vector3 position = HostCommandJson.RequireVector3(payload.Position, "position");
-        Quaternion rotation = payload.Rotation is null
-            ? Quaternion.Identity
+        Quaternion? requestedRotation = payload.Rotation is null
+            ? null
             : HostCommandJson.RequireNormalizedQuaternion(payload.Rotation, "rotation");
-        float scale = payload.Scale.HasValue
+        float? requestedScale = payload.Scale.HasValue
             ? HostCommandJson.RequirePositiveFiniteFloat(payload.Scale, "scale")
-            : 1f;
+            : null;
 
-        await execution.ExecuteWorkspaceEditAsync(
+        ModelSnapshot updated = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.CharacterWriteCapabilities,
             $"Command: {TransformCommand}",
             tx =>
             {
-                tx.SetModelTransform(objectId, position, rotation, scale);
-                return ValueTask.FromResult(true);
+                ModelSnapshot? existing = tx.Snapshot.Scene.Models.FirstOrDefault(m => m.ObjectId == objectId);
+                Quaternion effectiveRotation = requestedRotation ?? existing?.Rotation ?? Quaternion.Identity;
+                float effectiveScale = requestedScale ?? existing?.Scale ?? 1f;
+                tx.SetModelTransform(objectId, position, effectiveRotation, effectiveScale);
+                return ValueTask.FromResult(tx.Snapshot.Scene.Models.Single(m => m.ObjectId == objectId));
             },
             cancellationToken).ConfigureAwait(false);
 
         return new CommandTargetOutcome(HostCommandJson.Serialize(new
         {
             objectId,
-            position = HostCommandJson.ToArray(position),
-            rotation = HostCommandJson.ToArray(rotation),
-            scale
+            position = HostCommandJson.ToArray(updated.Position),
+            rotation = HostCommandJson.ToArray(updated.Rotation),
+            scale = updated.Scale
         }));
     }
 
@@ -235,24 +236,29 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
         if (!payload.Role.HasValue || !Enum.IsDefined(payload.Role.Value))
             throw HostCommandJson.RejectInvalidPayload("Field 'role' must be a valid WorkspaceModelRole.");
         WorkspaceModelRole role = payload.Role.Value;
+        if (payload.EnvironmentIndoor.HasValue && role != WorkspaceModelRole.Environment)
+            throw HostCommandJson.RejectInvalidPayload("Field 'environmentIndoor' is only valid when 'role' is 'Environment'.");
 
-        bool? effectiveIndoor = await execution.ExecuteWorkspaceEditAsync(
+        ModelSnapshot updated = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.CharacterWriteCapabilities,
             $"Command: {PurposeCommand}",
             tx =>
             {
                 bool? priorIndoor = tx.Snapshot.Scene.Models.FirstOrDefault(m => m.ObjectId == objectId)?.EnvironmentIndoor;
-                tx.SetModelPurpose(objectId, role, payload.EnvironmentIndoor);
-                return ValueTask.FromResult(payload.EnvironmentIndoor ?? priorIndoor);
+                bool? effectiveIndoor = role == WorkspaceModelRole.Environment
+                    ? (payload.EnvironmentIndoor ?? priorIndoor)
+                    : null;
+                tx.SetModelPurpose(objectId, role, effectiveIndoor);
+                return ValueTask.FromResult(tx.Snapshot.Scene.Models.Single(m => m.ObjectId == objectId));
             },
             cancellationToken).ConfigureAwait(false);
 
         return new CommandTargetOutcome(HostCommandJson.Serialize(new
         {
             objectId,
-            role,
-            environmentIndoor = effectiveIndoor
+            role = updated.Role,
+            environmentIndoor = updated.EnvironmentIndoor
         }));
     }
 

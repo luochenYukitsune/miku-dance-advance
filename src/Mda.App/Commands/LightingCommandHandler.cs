@@ -48,11 +48,9 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        IWorkspaceService ws = execution.CreateScopedWorkspace(
+        WorkspaceSnapshot snapshot = await execution.CaptureVerifiedSnapshotAsync(
             context.Envelope.CallerId,
-            CommandDomainScopes.ReadOnlyCapabilities);
-
-        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
         SceneSnapshot scene = snapshot.Scene;
 
         string resultJson = HostCommandJson.Serialize(new
@@ -120,14 +118,17 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
         bool registerKeyframe = payload.RegisterKeyframe ?? false;
         var lightPose = new LightSnapshot(color, direction);
 
-        await execution.ExecuteWorkspaceEditAsync(
+        uint? effectiveFrame = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.LightingAnimationCapabilities,
             $"Command: {MainSetCommand}",
             tx =>
             {
-                tx.SetMainLightPose(lightPose, registerKeyframe, payload.Frame);
-                return ValueTask.FromResult(true);
+                uint? resolvedFrame = registerKeyframe
+                    ? (payload.Frame ?? (uint)Math.Max(0, (long)Math.Floor(tx.Snapshot.Playback.CurrentFrame)))
+                    : null;
+                tx.SetMainLightPose(lightPose, registerKeyframe, resolvedFrame);
+                return ValueTask.FromResult(resolvedFrame);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -136,7 +137,7 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
             color = HostCommandJson.ToArray(color),
             direction = HostCommandJson.ToArray(direction),
             registeredKeyframe = registerKeyframe,
-            frame = registerKeyframe ? payload.Frame : null
+            frame = effectiveFrame
         }));
     }
 
@@ -152,14 +153,17 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
         bool registerKeyframe = payload.RegisterKeyframe ?? false;
 
         var pose = new SelfShadowSnapshot(payload.Mode.Value, distance);
-        await execution.ExecuteWorkspaceEditAsync(
+        uint? effectiveFrame = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.LightingAnimationCapabilities,
             $"Command: {SelfShadowSetCommand}",
             tx =>
             {
-                tx.SetSelfShadowPose(pose, registerKeyframe, payload.Frame);
-                return ValueTask.FromResult(true);
+                uint? resolvedFrame = registerKeyframe
+                    ? (payload.Frame ?? (uint)Math.Max(0, (long)Math.Floor(tx.Snapshot.Playback.CurrentFrame)))
+                    : null;
+                tx.SetSelfShadowPose(pose, registerKeyframe, resolvedFrame);
+                return ValueTask.FromResult(resolvedFrame);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -168,7 +172,7 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
             mode = pose.Mode,
             distance = pose.Distance,
             registeredKeyframe = registerKeyframe,
-            frame = registerKeyframe ? payload.Frame : null
+            frame = effectiveFrame
         }));
     }
 
@@ -331,7 +335,7 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
                 };
 
                 tx.UpdateNativeLight(merged);
-                return ValueTask.FromResult(merged);
+                return ValueTask.FromResult(tx.Snapshot.Scene.NativeLights.Single(l => l.Id == lightId));
             },
             cancellationToken).ConfigureAwait(false);
 

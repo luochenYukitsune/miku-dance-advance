@@ -99,6 +99,9 @@ public sealed partial class EditorProjectWorkspace
     internal WorkspaceSnapshot GetOrBuildWorkspaceSnapshot()
         => pluginCoordinator.GetOrBuildWorkspaceSnapshot();
 
+    internal Task<T> CaptureReadOnlyOnUiOwnerAsync<T>(Func<T> capture, CancellationToken cancellationToken = default)
+        => pluginCoordinator.CaptureReadOnlyOnUiOwnerAsync(capture, cancellationToken);
+
     internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(CancellationToken cancellationToken = default)
         => pluginCoordinator.CaptureWorkspaceSnapshotAsync(cancellationToken);
 

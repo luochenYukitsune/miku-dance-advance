@@ -36,10 +36,8 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         ExportPayload payload = HostCommandJson.Deserialize<ExportPayload>(context.CanonicalPayloadJson);
-        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
         OutputSettingsDraft draft = await BuildValidatedDraftAsync(
             context.Envelope.CallerId,
-            expectedDocId,
             execution,
             payload,
             cancellationToken).ConfigureAwait(false);
@@ -72,10 +70,12 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
         Guid expectedDocId = execution.RequireExpectedDocumentGuid();
         OutputSettingsDraft draft = await BuildValidatedDraftAsync(
             context.Envelope.CallerId,
-            expectedDocId,
             execution,
             payload,
             cancellationToken).ConfigureAwait(false);
+
+        // Reject already-cancelled callers before crossing the irreversible offline file-write boundary.
+        cancellationToken.ThrowIfCancellationRequested();
 
         ExportResult result = await execution.Host.RunExportAsync(
             expectedDocId,
@@ -94,16 +94,18 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
             frameCount = draft.Request.Plan.FrameCount
         });
 
+        // Once offline output has completed, commit the frozen receipt, idempotency entry, and event
+        // atomically even if post-export cancellation arrived before coordinator commit.
         return new CommandTargetOutcome(
             resultJson,
             MutationKind: RevisionMutationKind.Apply,
             AdvancesRevision: false,
-            EmitEvent: true);
+            EmitEvent: true,
+            IrreversibleCommit: true);
     }
 
     private static async ValueTask<OutputSettingsDraft> BuildValidatedDraftAsync(
         string callerId,
-        Guid expectedDocumentId,
         HostCommandExecution execution,
         ExportPayload payload,
         CancellationToken cancellationToken)
@@ -115,14 +117,9 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
         if (payload.Encoder.HasValue && !Enum.IsDefined(payload.Encoder.Value))
             throw HostCommandJson.RejectInvalidPayload($"Field 'encoder' has unsupported value '{payload.Encoder.Value}'.");
 
-        IWorkspaceService ws = execution.CreateScopedWorkspace(callerId, CommandDomainScopes.ReadOnlyCapabilities);
-        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        if (snapshot.DocumentId != expectedDocumentId)
-        {
-            throw new CommandRejectedException(new CommandError(
-                CommandErrorCode.RevisionConflict,
-                $"Active workspace document '{snapshot.DocumentId:D}' no longer matches command target document '{expectedDocumentId:D}'."));
-        }
+        WorkspaceSnapshot snapshot = await execution.CaptureVerifiedSnapshotAsync(
+            callerId,
+            cancellationToken).ConfigureAwait(false);
 
         if (!snapshot.HasProject)
             throw HostCommandJson.RejectInvalidPayload("Cannot export while no project model is loaded.");

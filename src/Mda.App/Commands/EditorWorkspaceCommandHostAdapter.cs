@@ -71,20 +71,76 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
             currentToken);
     }
 
-    public Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken)
-        => _workspace.ExecuteOnUiOwnerAsync(
-            () => Task.FromResult(new CommandHostHistoryState(_workspace.DocumentId, _workspace.CanUndo, _workspace.CanRedo)),
-            cancellationToken);
+    public Task<CommandHostSceneSnapshot> CaptureSceneSnapshotAsync(
+        Guid expectedDocumentId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
+
+        return _workspace.CaptureReadOnlyOnUiOwnerAsync(() =>
+        {
+            Guid activeDocId = _workspace.DocumentId;
+            ThrowIfDocumentMismatch(activeDocId, expectedDocumentId);
+            WorkspaceSnapshot snapshot = _workspace.GetOrBuildWorkspaceSnapshot();
+            var history = new CommandHostHistoryState(activeDocId, _workspace.CanUndo, _workspace.CanRedo);
+            return new CommandHostSceneSnapshot(snapshot, history);
+        }, cancellationToken);
+    }
+
+    public Task<CommandHostCameraState> CaptureCameraStateAsync(
+        Guid expectedDocumentId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
+
+        return _workspace.CaptureReadOnlyOnUiOwnerAsync(() =>
+        {
+            ThrowIfDocumentMismatch(_workspace.DocumentId, expectedDocumentId);
+            WorkspaceSnapshot snapshot = _workspace.GetOrBuildWorkspaceSnapshot();
+            int keyframeCount = 0;
+            if (snapshot.HasProject && _workspace.Session is { } session)
+            {
+                var authored = session.CaptureAuthoredContent();
+                SceneTracksSnapshot tracks = WorkspaceSnapshotBuilder.BuildSceneTracksSnapshot(
+                    authored.SceneMotion?.Motion,
+                    session.PmmControls);
+                keyframeCount = tracks.CameraKeyframes.Count;
+            }
+
+            return new CommandHostCameraState(snapshot.Scene.Camera, keyframeCount);
+        }, cancellationToken);
+    }
+
+    public Task<ActorMotionSnapshot> CaptureActorMotionAsync(
+        Guid expectedDocumentId,
+        Guid objectId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
+
+        return _workspace.CaptureReadOnlyOnUiOwnerAsync(() =>
+        {
+            ThrowIfDocumentMismatch(_workspace.DocumentId, expectedDocumentId);
+            var session = _workspace.Session ?? throw new InvalidOperationException("No project is currently open.");
+            var authored = session.CaptureAuthoredContent();
+            var actor = authored.Motions.FirstOrDefault(m => m.ObjectId == objectId)
+                ?? throw new KeyNotFoundException($"Model '{objectId:D}' was not found in the active project.");
+            return WorkspaceSnapshotBuilder.BuildActorMotionSnapshot(actor);
+        }, cancellationToken);
+    }
 
     public Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
         return _workspace.ExecuteOnUiOwnerAsync(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
             Guid documentIdBefore = _workspace.DocumentId;
-            if (expectedDocumentId != Guid.Empty)
-                ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
+            ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
             bool applied = _workspace.Undo();
             CommandHostHistoryToken token = CaptureCurrentHistoryToken();
@@ -100,12 +156,12 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
     public Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
         return _workspace.ExecuteOnUiOwnerAsync(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
             Guid documentIdBefore = _workspace.DocumentId;
-            if (expectedDocumentId != Guid.Empty)
-                ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
+            ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
             bool applied = _workspace.Redo();
             CommandHostHistoryToken token = CaptureCurrentHistoryToken();

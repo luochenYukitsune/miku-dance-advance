@@ -32,19 +32,12 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
         CancellationToken cancellationToken)
     {
         HostCommandJson.EnsureEmptyObject(context.CanonicalPayloadJson);
-        IWorkspaceService ws = execution.CreateScopedWorkspace(
-            context.Envelope.CallerId,
-            CommandDomainScopes.ReadOnlyCapabilities);
+        Guid expectedDocId = execution.RequireExpectedDocumentGuid();
+        CommandHostCameraState cameraState = await execution.Host.CaptureCameraStateAsync(
+            expectedDocId,
+            cancellationToken).ConfigureAwait(false);
 
-        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        int keyframeCount = 0;
-        if (snapshot.HasProject)
-        {
-            SceneTracksSnapshot tracks = await ws.GetSceneTracksAsync(cancellationToken).ConfigureAwait(false);
-            keyframeCount = tracks.CameraKeyframes.Count;
-        }
-
-        CameraSnapshot cam = snapshot.Scene.Camera;
+        CameraSnapshot cam = cameraState.Camera;
         string resultJson = HostCommandJson.Serialize(new
         {
             lookAt = HostCommandJson.ToArray(cam.LookAt),
@@ -56,7 +49,7 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
             parentBoneIndex = cam.ParentBoneIndex,
             ignoreParentRotation = cam.IgnoreParentRotation,
             viewOffset = HostCommandJson.ToArray(cam.ViewOffset),
-            keyframeCount
+            keyframeCount = cameraState.KeyframeCount
         });
 
         return new CommandTargetOutcome(resultJson, AdvancesRevision: false, EmitEvent: false);
@@ -98,14 +91,17 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
             payload.IgnoreParentRotation ?? false,
             viewOffset);
 
-        await execution.ExecuteWorkspaceEditAsync(
+        uint? effectiveFrame = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.CameraWriteCapabilities,
             $"Command: {SetCommand}",
             tx =>
             {
-                tx.SetCameraPose(pose, registerKeyframe, payload.Frame);
-                return ValueTask.FromResult(true);
+                uint? resolvedFrame = registerKeyframe
+                    ? (payload.Frame ?? (uint)Math.Max(0, (long)Math.Floor(tx.Snapshot.Playback.CurrentFrame)))
+                    : null;
+                tx.SetCameraPose(pose, registerKeyframe, resolvedFrame);
+                return ValueTask.FromResult(resolvedFrame);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -121,7 +117,7 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
             ignoreParentRotation = pose.IgnoreParentRotation,
             viewOffset = HostCommandJson.ToArray(viewOffset),
             registeredKeyframe = registerKeyframe,
-            frame = registerKeyframe ? payload.Frame : null
+            frame = effectiveFrame
         }));
     }
 

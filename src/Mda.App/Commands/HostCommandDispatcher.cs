@@ -47,8 +47,9 @@ public sealed class HostCommandExecution
 
     internal Guid RequireExpectedDocumentGuid()
     {
-        if (!Guid.TryParseExact(ExpectedDocumentId, "D", out Guid parsed)
-            && !Guid.TryParse(ExpectedDocumentId, out parsed))
+        if ((!Guid.TryParseExact(ExpectedDocumentId, "D", out Guid parsed)
+                && !Guid.TryParse(ExpectedDocumentId, out parsed))
+            || parsed == Guid.Empty)
         {
             throw new CommandRejectedException(new CommandError(
                 CommandErrorCode.RevisionConflict,
@@ -56,6 +57,23 @@ public sealed class HostCommandExecution
         }
 
         return parsed;
+    }
+
+    internal async ValueTask<WorkspaceSnapshot> CaptureVerifiedSnapshotAsync(
+        string callerId,
+        CancellationToken cancellationToken)
+    {
+        Guid expectedDocumentId = RequireExpectedDocumentGuid();
+        IWorkspaceService ws = CreateScopedWorkspace(callerId, CommandDomainScopes.ReadOnlyCapabilities);
+        WorkspaceSnapshot snapshot = await ws.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        if (snapshot.DocumentId != expectedDocumentId)
+        {
+            throw new CommandRejectedException(new CommandError(
+                CommandErrorCode.RevisionConflict,
+                $"Active workspace document '{snapshot.DocumentId:D}' no longer matches command target document '{expectedDocumentId:D}'."));
+        }
+
+        return snapshot;
     }
 
     internal void MarkCommittedUndoStep(CommandHostHistoryToken commitToken)
@@ -84,6 +102,7 @@ public sealed class HostCommandExecution
         if (RollbackKind != HostCommandRollbackKind.None)
             throw new InvalidOperationException($"Command '{CommandId}' attempted to record multiple workspace rollback steps.");
 
+        Guid expectedDocumentId = RequireExpectedDocumentGuid();
         IWorkspaceService service = _host.CreateScopedWorkspaceService(callerId, capabilities);
         TResult captured = default!;
         bool actionCompleted = false;
@@ -108,14 +127,11 @@ public sealed class HostCommandExecution
                     });
                     baselineCaptured = true;
 
-                    if (!string.Equals(
-                        baseline.DocumentId.ToString("D"),
-                        ExpectedDocumentId,
-                        StringComparison.OrdinalIgnoreCase))
+                    if (baseline.DocumentId != expectedDocumentId)
                     {
                         throw new CommandRejectedException(new CommandError(
                             CommandErrorCode.RevisionConflict,
-                            $"Active workspace document '{baseline.DocumentId:D}' no longer matches command target document '{ExpectedDocumentId}'."));
+                            $"Active workspace document '{baseline.DocumentId:D}' no longer matches command target document '{expectedDocumentId:D}'."));
                     }
 
                     captured = await action(tx).ConfigureAwait(false);

@@ -132,6 +132,35 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal(0f, model.Rotation.Z, 1e-5f);
         Assert.Equal(0.8f, model.Rotation.W, 1e-5f);
         Assert.Equal(0.75f, model.Scale, 1e-5f);
+
+        // Partial transform update omitting rotation and scale must preserve stored rotation/scale
+        // and return exact persisted values in ResultJson.
+        CommandResultEnvelope posOnlyRes = await harness.SubmitAsync(
+            "cmd-char-xform-pos-only",
+            CharacterCommandHandler.TransformCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                position = new[] { -1f, 3.5f, 2f }
+            }));
+        Assert.True(posOnlyRes.Succeeded, posOnlyRes.Error?.ToString());
+        using (JsonDocument posOnlyDoc = JsonDocument.Parse(posOnlyRes.ResultJson!))
+        {
+            Assert.Equal(-1f, posOnlyDoc.RootElement.GetProperty("position")[0].GetSingle(), 1e-5f);
+            Assert.Equal(3.5f, posOnlyDoc.RootElement.GetProperty("position")[1].GetSingle(), 1e-5f);
+            Assert.Equal(2f, posOnlyDoc.RootElement.GetProperty("position")[2].GetSingle(), 1e-5f);
+            Assert.Equal(0.6f, posOnlyDoc.RootElement.GetProperty("rotation")[1].GetSingle(), 1e-5f);
+            Assert.Equal(0.8f, posOnlyDoc.RootElement.GetProperty("rotation")[3].GetSingle(), 1e-5f);
+            Assert.Equal(0.75f, posOnlyDoc.RootElement.GetProperty("scale").GetSingle(), 1e-5f);
+        }
+
+        ModelSnapshot afterPosOnly = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models);
+        Assert.Equal(new Vector3(-1f, 3.5f, 2f), afterPosOnly.Position);
+        Assert.Equal(0f, afterPosOnly.Rotation.X, 1e-5f);
+        Assert.Equal(0.6f, afterPosOnly.Rotation.Y, 1e-5f);
+        Assert.Equal(0f, afterPosOnly.Rotation.Z, 1e-5f);
+        Assert.Equal(0.8f, afterPosOnly.Rotation.W, 1e-5f);
+        Assert.Equal(0.75f, afterPosOnly.Scale, 1e-5f);
     }
 
     [Fact]
@@ -188,11 +217,78 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             }));
 
         Assert.True(res.Succeeded, res.Error?.ToString());
+        using (JsonDocument resDoc = JsonDocument.Parse(res.ResultJson!))
+        {
+            Assert.Equal("Environment", resDoc.RootElement.GetProperty("role").GetString());
+            Assert.True(resDoc.RootElement.GetProperty("environmentIndoor").GetBoolean());
+        }
+
         ModelSnapshot model = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models);
         Assert.Equal(WorkspaceModelRole.Environment, model.Role);
         Assert.True(model.EnvironmentIndoor);
 
-        // Omitting environmentIndoor preserves and reports the effective boolean value (not null).
+        // Omitting environmentIndoor while keeping role == Environment MUST preserve the stored
+        // environmentIndoor value in both staged workspace state and command receipt.
+        CommandResultEnvelope envKeepRes = await harness.SubmitAsync(
+            "cmd-char-purpose-env-keep-true",
+            CharacterCommandHandler.PurposeCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                role = "Environment"
+            }));
+        Assert.True(envKeepRes.Succeeded, envKeepRes.Error?.ToString());
+        using (JsonDocument envKeepDoc = JsonDocument.Parse(envKeepRes.ResultJson!))
+        {
+            Assert.Equal("Environment", envKeepDoc.RootElement.GetProperty("role").GetString());
+            Assert.True(envKeepDoc.RootElement.GetProperty("environmentIndoor").GetBoolean());
+        }
+
+        ModelSnapshot afterEnvKeep = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models);
+        Assert.Equal(WorkspaceModelRole.Environment, afterEnvKeep.Role);
+        Assert.True(afterEnvKeep.EnvironmentIndoor);
+
+        // Explicitly overriding environmentIndoor to false updates storage and subsequent omitted Environment updates preserve false.
+        CommandResultEnvelope envFalseRes = await harness.SubmitAsync(
+            "cmd-char-purpose-env-false",
+            CharacterCommandHandler.PurposeCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                role = "Environment",
+                environmentIndoor = false
+            }));
+        Assert.True(envFalseRes.Succeeded, envFalseRes.Error?.ToString());
+        using (JsonDocument envFalseDoc = JsonDocument.Parse(envFalseRes.ResultJson!))
+            Assert.False(envFalseDoc.RootElement.GetProperty("environmentIndoor").GetBoolean());
+
+        CommandResultEnvelope envKeepFalseRes = await harness.SubmitAsync(
+            "cmd-char-purpose-env-keep-false",
+            CharacterCommandHandler.PurposeCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                role = "Environment"
+            }));
+        Assert.True(envKeepFalseRes.Succeeded, envKeepFalseRes.Error?.ToString());
+        using (JsonDocument envKeepFalseDoc = JsonDocument.Parse(envKeepFalseRes.ResultJson!))
+            Assert.False(envKeepFalseDoc.RootElement.GetProperty("environmentIndoor").GetBoolean());
+        Assert.False(Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models).EnvironmentIndoor);
+
+        // Reject explicit environmentIndoor on non-Environment roles as InvalidPayload.
+        CommandResultEnvelope invalidPropIndoor = await harness.SubmitAsync(
+            "cmd-char-purpose-invalid-indoor",
+            CharacterCommandHandler.PurposeCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                role = "Prop",
+                environmentIndoor = true
+            }));
+        Assert.False(invalidPropIndoor.Succeeded);
+        Assert.Equal(CommandErrorCode.InvalidPayload, invalidPropIndoor.Error!.Code);
+
+        // Switching to a non-Environment role clears environmentIndoor in storage and reports null (omitted) in receipt.
         CommandResultEnvelope roleOnlyRes = await harness.SubmitAsync(
             "cmd-char-purpose-role-only",
             CharacterCommandHandler.PurposeCommand,
@@ -202,9 +298,15 @@ public sealed class HostCommandSixDomainsTests : IDisposable
                 role = "Prop"
             }));
         Assert.True(roleOnlyRes.Succeeded, roleOnlyRes.Error?.ToString());
-        using JsonDocument roleOnlyDoc = JsonDocument.Parse(roleOnlyRes.ResultJson!);
-        Assert.Equal("Prop", roleOnlyDoc.RootElement.GetProperty("role").GetString());
-        Assert.True(roleOnlyDoc.RootElement.GetProperty("environmentIndoor").GetBoolean());
+        using (JsonDocument roleOnlyDoc = JsonDocument.Parse(roleOnlyRes.ResultJson!))
+        {
+            Assert.Equal("Prop", roleOnlyDoc.RootElement.GetProperty("role").GetString());
+            Assert.False(roleOnlyDoc.RootElement.TryGetProperty("environmentIndoor", out _));
+        }
+
+        ModelSnapshot afterProp = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models);
+        Assert.Equal(WorkspaceModelRole.Prop, afterProp.Role);
+        Assert.Null(afterProp.EnvironmentIndoor);
     }
 
     [Fact]
@@ -532,6 +634,84 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal(0.25f, doc.RootElement.GetProperty("viewOffset")[0].GetSingle(), 1e-4f);
         Assert.Equal(-0.5f, doc.RootElement.GetProperty("viewOffset")[1].GetSingle(), 1e-4f);
         Assert.Equal(1, doc.RootElement.GetProperty("keyframeCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task CameraAndLighting_RegisterKeyframeWithoutExplicitFrame_ReportsEffectiveCurrentFrame()
+    {
+        using var harness = CreateHarness();
+        Guid modelId = await harness.AddModelAsync(WriteRiggedPmx("kf-frame-receipt.pmx"));
+
+        CommandResultEnvelope boneRes = await harness.SubmitAsync(
+            "cmd-kf-dur",
+            MotionCommandHandler.BoneSetCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                keyframes = new[] { new { boneName = "root", frame = 30u, translation = new[] { 0f, 0f, 0f } } }
+            }));
+        Assert.True(boneRes.Succeeded, boneRes.Error?.ToString());
+
+        CommandResultEnvelope seekRes = await harness.SubmitAsync(
+            "cmd-kf-seek-12",
+            MotionCommandHandler.SeekCommand,
+            JsonSerializer.Serialize(new { frame = 12d, runPhysicsPreRoll = false }));
+        Assert.True(seekRes.Succeeded, seekRes.Error?.ToString());
+
+        CommandResultEnvelope camRes = await harness.SubmitAsync(
+            "cmd-kf-cam",
+            CameraCommandHandler.SetCommand,
+            JsonSerializer.Serialize(new
+            {
+                lookAt = new[] { 0f, 10f, 0f },
+                angleRadians = new[] { 0f, 0f, 0f },
+                distance = -35f,
+                fovDegrees = 35f,
+                registerKeyframe = true
+            }));
+        Assert.True(camRes.Succeeded, camRes.Error?.ToString());
+        using (JsonDocument doc = JsonDocument.Parse(camRes.ResultJson!))
+        {
+            Assert.True(doc.RootElement.GetProperty("registeredKeyframe").GetBoolean());
+            Assert.Equal(12u, doc.RootElement.GetProperty("frame").GetUInt32());
+        }
+
+        CommandResultEnvelope mainLightRes = await harness.SubmitAsync(
+            "cmd-kf-light",
+            LightingCommandHandler.MainSetCommand,
+            JsonSerializer.Serialize(new
+            {
+                color = new[] { 0.8f, 0.8f, 0.8f },
+                direction = new[] { -0.5f, -1f, 0.5f },
+                registerKeyframe = true
+            }));
+        Assert.True(mainLightRes.Succeeded, mainLightRes.Error?.ToString());
+        using (JsonDocument doc = JsonDocument.Parse(mainLightRes.ResultJson!))
+        {
+            Assert.True(doc.RootElement.GetProperty("registeredKeyframe").GetBoolean());
+            Assert.Equal(12u, doc.RootElement.GetProperty("frame").GetUInt32());
+        }
+
+        CommandResultEnvelope shadowRes = await harness.SubmitAsync(
+            "cmd-kf-shadow",
+            LightingCommandHandler.SelfShadowSetCommand,
+            JsonSerializer.Serialize(new
+            {
+                mode = (byte)1,
+                distance = 0.01f,
+                registerKeyframe = true
+            }));
+        Assert.True(shadowRes.Succeeded, shadowRes.Error?.ToString());
+        using (JsonDocument doc = JsonDocument.Parse(shadowRes.ResultJson!))
+        {
+            Assert.True(doc.RootElement.GetProperty("registeredKeyframe").GetBoolean());
+            Assert.Equal(12u, doc.RootElement.GetProperty("frame").GetUInt32());
+        }
+
+        SceneTracksSnapshot tracks = await harness.Workspace.CaptureSceneTracksAsync(Ct);
+        Assert.Contains(tracks.CameraKeyframes, k => k.Frame == 12u);
+        Assert.Contains(tracks.LightKeyframes, k => k.Frame == 12u);
+        Assert.Contains(tracks.SelfShadowKeyframes, k => k.Frame == 12u);
     }
 
     // ==================== Domain 4: Lighting ====================

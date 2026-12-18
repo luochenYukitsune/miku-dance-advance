@@ -65,6 +65,18 @@ public readonly record struct CommandHostEditBaseline(
 public readonly record struct CommandHostHistoryState(Guid DocumentId, bool CanUndo, bool CanRedo);
 
 /// <summary>
+/// Read-only workspace snapshot paired atomically with its matching history availability
+/// captured in a single UI-owner read on the verified target document.
+/// </summary>
+public sealed record CommandHostSceneSnapshot(WorkspaceSnapshot Snapshot, CommandHostHistoryState History);
+
+/// <summary>
+/// Read-only camera pose paired atomically with its camera keyframe count
+/// captured in a single UI-owner read on the verified target document.
+/// </summary>
+public sealed record CommandHostCameraState(CameraSnapshot Camera, int KeyframeCount);
+
+/// <summary>
 /// Live timeline playback state captured atomically on the UI owner thread after a seek completes.
 /// </summary>
 public readonly record struct CommandHostPlaybackState(double CurrentFrame, uint DurationFrames, bool IsPlaying);
@@ -107,7 +119,9 @@ public interface ICommandHostAdapter
     CommandHostEditBaseline CaptureActiveEditBaseline(
         IWorkspaceTransaction transaction,
         Action<CommandHostHistoryToken>? onCommitted = null);
-    Task<CommandHostHistoryState> CaptureHistoryStateAsync(CancellationToken cancellationToken);
+    Task<CommandHostSceneSnapshot> CaptureSceneSnapshotAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
+    Task<CommandHostCameraState> CaptureCameraStateAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
+    Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid expectedDocumentId, Guid objectId, CancellationToken cancellationToken);
 
     Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken);
     Task<CommandHostHistoryStepResult> RedoAsync(Guid expectedDocumentId, CancellationToken cancellationToken);

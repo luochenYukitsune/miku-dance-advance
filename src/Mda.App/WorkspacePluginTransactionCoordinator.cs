@@ -374,12 +374,16 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         return built;
     }
 
-    internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(CancellationToken cancellationToken = default)
+    internal Task<T> CaptureReadOnlyOnUiOwnerAsync<T>(
+        Func<T> capture,
+        CancellationToken cancellationToken = default,
+        string? reentrancyErrorMessage = null)
     {
+        ArgumentNullException.ThrowIfNull(capture);
         host.ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
         if (inPluginTransaction.Value)
-            throw new InvalidOperationException("Cannot call GetSnapshotAsync inside an active EditAsync transaction; read tx.Snapshot instead.");
+            throw new InvalidOperationException(reentrancyErrorMessage ?? "Cannot perform a read-only workspace capture inside an active EditAsync transaction.");
 
         return ExecuteOnUiOwnerAsync(async () =>
         {
@@ -387,7 +391,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return GetOrBuildWorkspaceSnapshot();
+                return capture();
             }
             finally
             {
@@ -396,53 +400,35 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         }, cancellationToken);
     }
 
-    internal Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid objectId, CancellationToken cancellationToken = default)
-    {
-        host.ThrowIfDisposed();
-        cancellationToken.ThrowIfCancellationRequested();
-        if (inPluginTransaction.Value)
-            throw new InvalidOperationException("Cannot call GetActorMotionAsync inside an active EditAsync transaction.");
+    internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(CancellationToken cancellationToken = default)
+        => CaptureReadOnlyOnUiOwnerAsync(
+            GetOrBuildWorkspaceSnapshot,
+            cancellationToken,
+            "Cannot call GetSnapshotAsync inside an active EditAsync transaction; read tx.Snapshot instead.");
 
-        return ExecuteOnUiOwnerAsync(async () =>
-        {
-            await editGate.WaitAsync(cancellationToken);
-            try
+    internal Task<ActorMotionSnapshot> CaptureActorMotionAsync(Guid objectId, CancellationToken cancellationToken = default)
+        => CaptureReadOnlyOnUiOwnerAsync(
+            () =>
             {
                 var session = host.Session ?? throw new InvalidOperationException("No project is currently open.");
                 var authored = session.CaptureAuthoredContent();
                 var actor = authored.Motions.FirstOrDefault(m => m.ObjectId == objectId)
                     ?? throw new KeyNotFoundException($"Model '{objectId:D}' was not found in the active project.");
                 return WorkspaceSnapshotBuilder.BuildActorMotionSnapshot(actor);
-            }
-            finally
-            {
-                editGate.Release();
-            }
-        }, cancellationToken);
-    }
+            },
+            cancellationToken,
+            "Cannot call GetActorMotionAsync inside an active EditAsync transaction.");
 
     internal Task<SceneTracksSnapshot> CaptureSceneTracksAsync(CancellationToken cancellationToken = default)
-    {
-        host.ThrowIfDisposed();
-        cancellationToken.ThrowIfCancellationRequested();
-        if (inPluginTransaction.Value)
-            throw new InvalidOperationException("Cannot call GetSceneTracksAsync inside an active EditAsync transaction.");
-
-        return ExecuteOnUiOwnerAsync(async () =>
-        {
-            await editGate.WaitAsync(cancellationToken);
-            try
+        => CaptureReadOnlyOnUiOwnerAsync(
+            () =>
             {
                 var session = host.Session ?? throw new InvalidOperationException("No project is currently open.");
                 var authored = session.CaptureAuthoredContent();
                 return WorkspaceSnapshotBuilder.BuildSceneTracksSnapshot(authored.SceneMotion?.Motion, session.PmmControls);
-            }
-            finally
-            {
-                editGate.Release();
-            }
-        }, cancellationToken);
-    }
+            },
+            cancellationToken,
+            "Cannot call GetSceneTracksAsync inside an active EditAsync transaction.");
 
     internal Task<WorkspaceSeekResult> SeekPlaybackAsync(
         double frame,
