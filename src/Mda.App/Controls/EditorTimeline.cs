@@ -105,6 +105,14 @@ public sealed partial class EditorTimeline : TemplatedControl
     private long _keyDragDelta;
     private readonly List<(double X, double Center, StreamGeometry Geometry)> _diamondGeometries = [];
     private int _drawnDiamondCount;
+    private readonly SelectedKeyframeIndex _selectedKeyframeIndex = new();
+    private readonly List<CachedRulerTick> _rulerTicks = [];
+    private RulerCacheKey _rulerCacheKey;
+    private bool _hasRulerCache;
+    private CachedPen _gridPenCache;
+    private CachedPen _playheadPenCache;
+    private CachedPen _focusPenCache;
+    private StreamGeometry? _playheadMarkerGeometry;
     private readonly PlayheadLayer _playheadLayer;
     private TopLevel? _scalingSource;
 
@@ -152,6 +160,12 @@ public sealed partial class EditorTimeline : TemplatedControl
     /// <summary>Track-layer passes; the playhead layer keeps this unchanged while only the frame moves.</summary>
     internal int TrackLayerRenderCount { get; private set; }
     internal int PlayheadLayerRenderCount { get; private set; }
+    internal int RulerCacheRebuildCount { get; private set; }
+    internal int RulerCacheHitCount { get; private set; }
+    internal int PlayheadMarkerGeometryBuildCount { get; private set; }
+    internal int PlayheadPenRebuildCount => _playheadPenCache.RebuildCount;
+    internal int GridPenRebuildCount => _gridPenCache.RebuildCount;
+    internal int FocusPenRebuildCount => _focusPenCache.RebuildCount;
 
     /// <summary>Nonnegative frontend frame position. Input keeps an existing binding intact.</summary>
     public int CurrentFrame
@@ -261,7 +275,7 @@ public sealed partial class EditorTimeline : TemplatedControl
         var scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
         if (!double.IsFinite(scale) || scale <= 0) scale = 1;
         var hairline = 1 / scale;
-        var gridPen = new Pen(GridBrush, hairline);
+        var gridPen = _gridPenCache.Get(GridBrush, hairline);
         var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
         var fontSize = Math.Clamp(FontSize, 8, 24);
         var header = Math.Min(TrackHeaderWidth, width);
@@ -301,19 +315,23 @@ public sealed partial class EditorTimeline : TemplatedControl
         if (!double.IsFinite(scale) || scale <= 0) scale = 1;
         var hairline = 1 / scale;
         var rulerBottom = Math.Min(RulerHeight, height);
-        var gridPen = new Pen(GridBrush, hairline);
-        var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
+        var gridPen = _gridPenCache.Get(GridBrush, hairline);
         var fontSize = Math.Clamp(FontSize, 8, 24);
         var lastLabelRight = double.NegativeInfinity;
         var header = Math.Min(TrackHeaderWidth, width);
         var playheadX = header + (CurrentFrame - FirstVisibleFrame) * PixelsPerFrame;
+        var foreground = Foreground;
+        var ticks = GetCachedRulerTicks(width, header, FirstVisibleFrame, PixelsPerFrame, fontSize, foreground);
+        bool drawTrackGridLines = (HasTracks || SceneTrack is not null || ActiveTracks.Count != 0) && height > RulerHeight;
 
         using (context.PushClip(new Rect(Bounds.Size)))
         {
-            foreach (var tick in BuildVisibleTicks(width - header, FirstVisibleFrame, PixelsPerFrame))
+            for (int i = 0; i < ticks.Count; i++)
             {
+                var cached = ticks[i];
+                var tick = cached.Tick;
                 var x = SnapStroke(header + tick.X, scale);
-                if ((HasTracks || SceneTrack is not null || ActiveTracks.Count != 0) && tick.IsMajor && height > RulerHeight)
+                if (drawTrackGridLines && tick.IsMajor)
                 {
                     using (context.PushOpacity(.3))
                         context.DrawLine(gridPen, new Point(x, rulerBottom), new Point(x, height));
@@ -321,10 +339,8 @@ public sealed partial class EditorTimeline : TemplatedControl
 
                 context.DrawLine(gridPen, new Point(x, Math.Max(0, rulerBottom - (tick.IsMajor ? 12 : 5))),
                     new Point(x, rulerBottom));
-                if (!tick.IsMajor || Foreground is null) continue;
+                if (cached.Label is not { } label) continue;
 
-                var label = new FormattedText(tick.Frame.ToString(CultureInfo.InvariantCulture),
-                    CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, fontSize, Foreground);
                 var labelLeft = header + tick.X + 4;
                 // Do not overlap adjacent labels or the playhead's small pointer.
                 if (labelLeft < lastLabelRight + 8 || labelLeft + label.Width > width ||
@@ -334,34 +350,89 @@ public sealed partial class EditorTimeline : TemplatedControl
                 lastLabelRight = labelLeft + label.Width;
             }
 
-            context.DrawLine(gridPen, new Point(0, SnapStroke(rulerBottom - hairline, scale)),
-                new Point(width, SnapStroke(rulerBottom - hairline, scale)));
+            var rulerLineY = SnapStroke(rulerBottom - hairline, scale);
+            context.DrawLine(gridPen, new Point(0, rulerLineY), new Point(width, rulerLineY));
 
             if (playheadX >= header && playheadX <= width && PlayheadBrush is { } playhead)
             {
                 var x = SnapStroke(playheadX, scale);
-                context.DrawLine(new Pen(playhead, hairline), new Point(x, 0), new Point(x, height));
-                var marker = new StreamGeometry();
-                using (var geometry = marker.Open())
-                {
-                    geometry.BeginFigure(new Point(playheadX - 5, 0), true);
-                    geometry.LineTo(new Point(playheadX + 5, 0));
-                    geometry.LineTo(new Point(playheadX + 5, 7));
-                    geometry.LineTo(new Point(playheadX, 12));
-                    geometry.LineTo(new Point(playheadX - 5, 7));
-                    geometry.EndFigure(true);
-                }
-                context.DrawGeometry(playhead, null, marker);
+                context.DrawLine(_playheadPenCache.Get(playhead, hairline), new Point(x, 0), new Point(x, height));
+                using (context.PushTransform(Matrix.CreateTranslation(playheadX, 0)))
+                    context.DrawGeometry(playhead, null, GetPlayheadMarkerGeometry());
             }
 
-            if (IsFocused && Foreground is { } focusBrush)
+            if (IsFocused && foreground is { } focusBrush)
             {
                 // Focus belongs to the ruler, so keyboard ownership is visible.
-                context.DrawLine(new Pen(focusBrush, hairline),
-                    new Point(0, SnapStroke(rulerBottom - hairline, scale)),
-                    new Point(width, SnapStroke(rulerBottom - hairline, scale)));
+                context.DrawLine(_focusPenCache.Get(focusBrush, hairline),
+                    new Point(0, rulerLineY),
+                    new Point(width, rulerLineY));
             }
         }
+    }
+
+    private List<CachedRulerTick> GetCachedRulerTicks(
+        double width, double header, double firstVisibleFrame, double pixelsPerFrame, double fontSize, IBrush? foreground)
+    {
+        var key = new RulerCacheKey(
+            width, header, firstVisibleFrame, pixelsPerFrame,
+            FontFamily, FontStyle, FontWeight, FontStretch, fontSize,
+            BrushCacheKey.From(foreground));
+        if (_hasRulerCache && _rulerCacheKey.Equals(key))
+        {
+            RulerCacheHitCount++;
+            return _rulerTicks;
+        }
+
+        _rulerTicks.Clear();
+        var visibleTicks = BuildVisibleTicks(width - header, firstVisibleFrame, pixelsPerFrame);
+        if (_rulerTicks.Capacity < visibleTicks.Count)
+            _rulerTicks.Capacity = visibleTicks.Count;
+        var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
+        for (int i = 0; i < visibleTicks.Count; i++)
+        {
+            var tick = visibleTicks[i];
+            FormattedText? label = tick.IsMajor && foreground is not null
+                ? new FormattedText(tick.Frame.ToString(CultureInfo.InvariantCulture),
+                    CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, fontSize, foreground)
+                : null;
+            _rulerTicks.Add(new CachedRulerTick(tick, label));
+        }
+
+        _rulerCacheKey = key;
+        _hasRulerCache = true;
+        RulerCacheRebuildCount++;
+        return _rulerTicks;
+    }
+
+    private StreamGeometry GetPlayheadMarkerGeometry()
+    {
+        if (_playheadMarkerGeometry is { } cached)
+            return cached;
+        var marker = new StreamGeometry();
+        using (var geometry = marker.Open())
+        {
+            geometry.BeginFigure(new Point(-5, 0), true);
+            geometry.LineTo(new Point(5, 0));
+            geometry.LineTo(new Point(5, 7));
+            geometry.LineTo(new Point(0, 12));
+            geometry.LineTo(new Point(-5, 7));
+            geometry.EndFigure(true);
+        }
+        PlayheadMarkerGeometryBuildCount++;
+        return _playheadMarkerGeometry = marker;
+    }
+
+    private void ClearRenderCaches()
+    {
+        _hasRulerCache = false;
+        _rulerCacheKey = default;
+        _rulerTicks.Clear();
+        _gridPenCache.Reset();
+        _playheadPenCache.Reset();
+        _focusPenCache.Reset();
+        _playheadMarkerGeometry = null;
+        _selectedKeyframeIndex.ClearAll();
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -531,6 +602,7 @@ public sealed partial class EditorTimeline : TemplatedControl
         CancelGesture();
         if (_scalingSource is not null) _scalingSource.ScalingChanged -= OnScalingChanged;
         _scalingSource = null;
+        ClearRenderCaches();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -779,10 +851,11 @@ public sealed partial class EditorTimeline : TemplatedControl
     {
         _drawnDiamondCount = 0;
         var tracks = ActiveTracks;
-        var selected = SelectedKeyframes.ToHashSet();
+        _selectedKeyframeIndex.Rebuild(SelectedKeyframes);
         var keyPen = new Pen(Foreground, 1);
         var activeBrush = PlayheadBrush ?? Foreground;
         var activeKeyPen = new Pen(activeBrush, 2);
+        var caretPen = header > 0 && Foreground is { } caretBrush ? new Pen(caretBrush, 1.3) : null;
         int remainingKeys = MaximumVisibleKeyCount;
         int visible = Math.Min(512, Math.Max(0, (int)Math.Ceiling((height - RulerHeight) / TrackRowHeight)));
         var rows = Math.Min(tracks.Count, (long)FirstVisibleTrack + visible);
@@ -804,7 +877,7 @@ public sealed partial class EditorTimeline : TemplatedControl
                     double left = track.IsChild ? 24 : track.IsGroup ? 20 : 8;
                     if (track.IsGroup)
                     {
-                        var caret = new Pen(textBrush, 1.3);
+                        var caret = caretPen!;
                         if (IsGroupExpanded(track.Group!.Key))
                         {
                             context.DrawLine(caret, new Point(8, center - 2), new Point(11, center + 1));
@@ -828,17 +901,19 @@ public sealed partial class EditorTimeline : TemplatedControl
                 if (_rowDrafts.TryGetValue(track, out var drafts)) DrawDraftMarkers(context, drafts, header, width, center + 7);
                 var first = track.LowerBound(Math.Max(0, FirstVisibleFrame - 6 / PixelsPerFrame));
                 var last = FirstVisibleFrame + (width - header + 6) / PixelsPerFrame;
-                var selectedFrames = selected.Where(track.ContainsChannel).Select(key => key.Frame).ToHashSet();
+                var selectedFrames = first < track.Frames.Count && track.Frames[first] <= last && remainingKeys > 0
+                    ? _selectedKeyframeIndex.GetSelectedFramesForRow(track)
+                    : null;
                 double lastDrawnX = double.NegativeInfinity;
                 for (int k = first; k < track.Frames.Count && track.Frames[k] <= last && remainingKeys > 0; k++)
                 {
                     var frame = track.Frames[k];
-                    bool active = selectedFrames.Contains(frame);
+                    bool active = selectedFrames is not null && selectedFrames.Contains(frame);
                     double x = header + ((long)frame + (active ? PreviewFrameDelta : 0) - FirstVisibleFrame) * PixelsPerFrame;
                     // A category can contain selected and unselected channels at the same frame.
                     // Keep its unmoved marker while previewing only the selected child addresses.
                     if (active && PreviewFrameDelta != 0 && track.IsGroup && remainingKeys > 1 &&
-                        track.AddressesAt(frame).Any(address => !selected.Contains(address)))
+                        _selectedKeyframeIndex.HasUnselectedAddressAt(track, frame))
                     {
                         double sourceX = header + (frame - FirstVisibleFrame) * PixelsPerFrame;
                         DrawDiamond(context, sourceX, center, Background, keyPen);
@@ -1093,6 +1168,170 @@ public sealed partial class EditorTimeline : TemplatedControl
     {
         internal void Arrange(Rect bounds) { if (Bounds != bounds) { Bounds = bounds; InvalidateVisual(); } }
         public override void Render(DrawingContext context) => owner.RenderPlayheadLayer(context);
+    }
+
+    private readonly struct BrushCacheKey : IEquatable<BrushCacheKey>
+    {
+        private readonly IBrush? _brush;
+        private readonly Color _color;
+        private readonly bool _hasColor;
+        private readonly double _opacity;
+
+        private BrushCacheKey(IBrush? brush, Color color, bool hasColor, double opacity)
+        {
+            _brush = brush;
+            _color = color;
+            _hasColor = hasColor;
+            _opacity = opacity;
+        }
+
+        public static BrushCacheKey From(IBrush? brush) => brush is ISolidColorBrush solid
+            ? new(brush, solid.Color, true, brush.Opacity)
+            : new(brush, default, false, brush?.Opacity ?? 1);
+
+        public bool Equals(BrushCacheKey other) =>
+            ReferenceEquals(_brush, other._brush)
+            && _hasColor == other._hasColor
+            && _color == other._color
+            && _opacity.Equals(other._opacity);
+
+        public override bool Equals(object? obj) => obj is BrushCacheKey other && Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(
+            _brush is null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_brush),
+            _hasColor, _color, _opacity);
+    }
+
+    private struct CachedPen
+    {
+        private BrushCacheKey _brushKey;
+        private double _thickness;
+        private Pen? _pen;
+
+        internal int RebuildCount { get; private set; }
+
+        internal Pen Get(IBrush? brush, double thickness)
+        {
+            var key = BrushCacheKey.From(brush);
+            if (_pen is not null && _brushKey.Equals(key) && _thickness == thickness)
+                return _pen;
+            _brushKey = key;
+            _thickness = thickness;
+            RebuildCount++;
+            return _pen = new Pen(brush, thickness);
+        }
+
+        internal void Reset()
+        {
+            _pen = null;
+            _brushKey = default;
+            _thickness = 0;
+        }
+    }
+
+    private readonly record struct RulerCacheKey(
+        double Width,
+        double Header,
+        double FirstVisibleFrame,
+        double PixelsPerFrame,
+        FontFamily FontFamily,
+        FontStyle FontStyle,
+        FontWeight FontWeight,
+        FontStretch FontStretch,
+        double FontSize,
+        BrushCacheKey Foreground);
+
+    private readonly record struct CachedRulerTick(TimelineTick Tick, FormattedText? Label);
+
+    internal sealed class SelectedKeyframeIndex
+    {
+        private const int MaxPooledFrameSets = 256;
+        private const int MaxPooledFrameSetCount = 4096;
+
+        private readonly Dictionary<(KeyframeTrackKind Kind, string Name), HashSet<uint>> _framesByChannel = [];
+        private readonly Stack<HashSet<uint>> _frameSetPool = [];
+        private readonly HashSet<uint> _groupFramesScratch = [];
+
+        internal void Rebuild(IReadOnlyList<KeyframeAddress>? selection)
+        {
+            foreach (var set in _framesByChannel.Values)
+            {
+                bool reusable = set.Count <= MaxPooledFrameSetCount;
+                set.Clear();
+                if (reusable && _frameSetPool.Count < MaxPooledFrameSets)
+                    _frameSetPool.Push(set);
+            }
+            _framesByChannel.Clear();
+            if (selection is null || selection.Count == 0) return;
+
+            for (int i = 0; i < selection.Count; i++)
+            {
+                var key = selection[i];
+                var channel = (key.Kind, key.Name);
+                if (!_framesByChannel.TryGetValue(channel, out var frames))
+                {
+                    frames = _frameSetPool.Count > 0 ? _frameSetPool.Pop() : [];
+                    _framesByChannel.Add(channel, frames);
+                }
+                frames.Add(key.Frame);
+            }
+        }
+
+        internal HashSet<uint>? GetSelectedFramesForRow(EditorTimelineRow row)
+        {
+            if (_framesByChannel.Count == 0) return null;
+            if (row.Track is { } track)
+                return _framesByChannel.TryGetValue((track.Kind, track.Name), out var frames) ? frames : null;
+            if (row.Group is not { } group) return null;
+
+            HashSet<uint>? single = null;
+            bool merged = false;
+            var members = group.Tracks;
+            for (int i = 0; i < members.Count; i++)
+            {
+                var member = members[i];
+                if (!_framesByChannel.TryGetValue((member.Kind, member.Name), out var memberFrames)) continue;
+                if (single is null)
+                {
+                    single = memberFrames;
+                    continue;
+                }
+                if (!merged)
+                {
+                    _groupFramesScratch.Clear();
+                    _groupFramesScratch.UnionWith(single);
+                    merged = true;
+                }
+                _groupFramesScratch.UnionWith(memberFrames);
+            }
+            return merged ? _groupFramesScratch : single;
+        }
+
+        internal bool HasUnselectedAddressAt(EditorTimelineRow row, uint frame)
+        {
+            if (row.Group is not { } group) return false;
+            var members = group.Tracks;
+            for (int i = 0; i < members.Count; i++)
+            {
+                var member = members[i];
+                int index = member.LowerBound(frame);
+                if (index < member.Frames.Count && member.Frames[index] == frame &&
+                    !ContainsAddress(member.Kind, member.Name, frame))
+                    return true;
+            }
+            return false;
+        }
+
+        internal bool ContainsAddress(KeyframeTrackKind kind, string name, uint frame) =>
+            _framesByChannel.TryGetValue((kind, name), out var frames) && frames.Contains(frame);
+
+        internal void ClearAll()
+        {
+            _framesByChannel.Clear();
+            _frameSetPool.Clear();
+            _groupFramesScratch.Clear();
+            _groupFramesScratch.TrimExcess();
+        }
     }
 
     public readonly record struct TimelineTick(int Frame, double X, bool IsMajor);
