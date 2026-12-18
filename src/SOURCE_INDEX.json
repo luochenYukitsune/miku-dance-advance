@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T03:21:18.6415439Z",
+    "generatedAtUtc":  "2026-12-18T03:29:58.8821479Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -25794,8 +25794,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  22801,
-                      "sha256":  "3508c37081d813ce7d8bd46f768da4d51302c284a7bde2ef05b073b506558617",
+                      "bytes":  28103,
+                      "sha256":  "aab1ff96799e0ed56477b5c0233806002ea8b946275da2d35e2679208e95022b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -27121,8 +27121,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  34558,
-                                "sha256":  "9228710e128bb132a0614977a5f3a907f5b4efb2fa9e8402c900bd6f8cc90f98"
+                                "bytes":  28629,
+                                "sha256":  "f9803fca363fb3adcb415df710f936605a6ba0fb00bdc7b999dafb74729cf4b1"
                             },
                             {
                                 "path":  "scripts/stage-editor-crt.ps1",
@@ -27161,8 +27161,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  24730,
-                                "sha256":  "e55bdcab75a7281e0441617b85548d73ff101bbc5739a148789fc1367ccf97f0"
+                                "bytes":  27307,
+                                "sha256":  "a42cd2a6e9a9563adcb0253034d2d245f04f3fde3f25dc139ca1ca01e076d395"
                             },
                             {
                                 "path":  "scripts/update-source-index.ps1",

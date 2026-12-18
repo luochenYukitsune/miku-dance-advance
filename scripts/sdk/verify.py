@@ -21,7 +21,7 @@ SAMPLE = KIT / "sample"
 HELLO = "Mda.HelloPlugin"
 PROVENANCE = "sdk-provenance.json"
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?\Z")
-DEPENDENCY_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.-]*(?:\+[0-9A-Za-z.-]+)?\Z")
+DEPENDENCY_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.-]*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\Z")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 SELECTION_PROFILES = (
     ("bepu", "Bepu"),

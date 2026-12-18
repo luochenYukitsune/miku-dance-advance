@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 from xml.etree import ElementTree as ET
 
-from offline import Dotnet, digest, require
+from offline import Dotnet, digest, read, require
 from test_deployment_isolation import audit_distribution_tree
 import verify
 
@@ -147,7 +147,7 @@ def exercise(tool, root, refs, parts, versions=None):
         package_conflict(tool, root, build, expected, path, formats_ver)
 
     # A valid flat copy must not conceal loss of the link target in the package.
-    package = tool.packages / "yukiori.animation" / anim_ver
+    package = tool.packages / "yukiori.animation" / anim_ver.lower()
     require((package / "notices" / BABYLON.name).read_bytes() == expected[BABYLON], "flat copy")
     (package / BABYLON).rename(package / "absent")
     invoke(tool, root, "publish", "Missing Yukiori notice")
@@ -157,7 +157,7 @@ def exercise(tool, root, refs, parts, versions=None):
 
 def package_conflict(tool, root, build, expected, path, formats_ver="1.0.0"):
     # Make one copy internally consistent but different from the other selected packages.
-    package = tool.packages / "yukiori.formats" / formats_ver
+    package = tool.packages / "yukiori.formats" / formats_ver.lower()
     source = package / path
     manifest = package / "buildTransitive/Yukiori.Formats.targets"
     saved = source.read_bytes()
@@ -292,7 +292,11 @@ def build_hello_plugin(tool, root, versions=None):
     return root / "bin/Release/net10.0/win-x64", example_dir / "mda-plugin.json"
 
 
-def exercise_closed_source_game(feed, cache, work, refs, parts, versions=None):
+def snapshot_tree(root):
+    return {p.relative_to(root).as_posix(): digest(p) for p in root.rglob("*") if p.is_file()}
+
+
+def exercise_closed_source_game(feed, cache, work, refs, parts, versions=None, kit_root=None):
     plugin_tool = Dotnet(cache / "ClosedSourceGame-PluginBuild", feed)
     plugin_out, plugin_manifest = build_hello_plugin(plugin_tool, work / "ClosedSourceGame-PluginBuild", versions)
 
@@ -318,8 +322,15 @@ def exercise_closed_source_game(feed, cache, work, refs, parts, versions=None):
     expected = expected_files(parts)
     invoke(game_tool, game_root, "build", extra_args=("-p:DebugType=none",))
     publish_dir = game_root / "bin/Release/net10.0/win-x64/publish"
-    for _ in range(2):
-        invoke(game_tool, game_root, "publish", extra_args=("-p:DebugType=none",))
+    invoke(game_tool, game_root, "publish", extra_args=("-p:DebugType=none",))
+    first_publish_snapshot = snapshot_tree(publish_dir)
+    require(bool(first_publish_snapshot), "first dotnet publish produced no files")
+    invoke(game_tool, game_root, "publish", extra_args=("-p:DebugType=none",))
+    second_publish_snapshot = snapshot_tree(publish_dir)
+    require(
+        first_publish_snapshot == second_publish_snapshot,
+        "repeated dotnet publish changed published file list or SHA-256 digests",
+    )
 
     dist_dir = work / "ClosedSourceGame-Dist"
     shutil.copytree(publish_dir, dist_dir)
@@ -329,7 +340,6 @@ def exercise_closed_source_game(feed, cache, work, refs, parts, versions=None):
         shutil.copyfile(plugin_out / ("Mda.HelloPlugin" + suffix), plugin_dest / ("Mda.HelloPlugin" + suffix))
     shutil.copyfile(plugin_manifest, plugin_dest / "mda-plugin.json")
 
-    kit_root = feed.parent if (feed.parent / verify.PROVENANCE).is_file() else None
     audit = audit_distribution_tree(
         dist_dir,
         expected_notices=expected,
@@ -344,6 +354,7 @@ def exercise_closed_source_game(feed, cache, work, refs, parts, versions=None):
     empty_feed.mkdir()
     run_tool = Dotnet(cache / "ClosedSourceGame-Run", empty_feed)
     stdout = run_tool.run(dist_dir, "StarlightClosedGame.dll")
+    stdout_lines = stdout.splitlines()
     for marker in (
         "GAME_ASSET_OK",
         "YUKIORI_FPS=30",
@@ -351,7 +362,7 @@ def exercise_closed_source_game(feed, cache, work, refs, parts, versions=None):
         "PLUGIN_ENABLED_API3_COLLECTIBLE",
         "PLUGIN_DISABLED_UNLOADED_IDEMPOTENT",
     ):
-        require(marker in stdout, f"missing runtime marker {marker} in:\n{stdout}")
+        require(marker in stdout_lines, f"missing runtime marker {marker} in:\n{stdout}")
     require(not any(run_tool.packages.iterdir()), "closed-source game runtime touched NuGet package cache")
     print(
         "PASS ClosedSourceGame",
@@ -379,10 +390,20 @@ def main():
     work.mkdir(parents=True)
     cache.mkdir(parents=True)
 
+    provenance_path = feed.parent / verify.PROVENANCE
+    kit_root = None
     versions = None
-    if (feed.parent / verify.PROVENANCE).is_file():
-        feed_packages = {p.name: digest(p) for p in feed.glob("*.nupkg")}
-        versions = verify.load_package_versions(feed.parent, feed_packages=feed_packages)
+    if provenance_path.exists() or provenance_path.is_symlink():
+        kit_root = feed.parent
+        feed_packages = {}
+        for entry in feed.iterdir():
+            require(entry.is_file(), f"unexpected non-file entry in feed: {entry.name}")
+            feed_packages[entry.name] = digest(entry)
+        packages_manifest = kit_root / "packages.json"
+        if packages_manifest.exists() or packages_manifest.is_symlink():
+            require(packages_manifest.is_file(), "invalid packages.json: not a file")
+            require(feed_packages == read(packages_manifest), "feed drift against packages.json")
+        versions = verify.load_package_versions(kit_root, feed_packages=feed_packages)
 
     cases = [("Cpu", [APP], COMPONENTS), ("Direct", ["Yukiori.Formats"], ["Core", "Formats"]),
              ("Multi", [APP, "Yukiori.Physics", "Yukiori.Animation"], COMPONENTS)]
@@ -412,7 +433,7 @@ def main():
         if args.modern:
             game_refs.append(RENDER)
             game_parts.append("Rendering.D3D12")
-        exercise_closed_source_game(feed, cache, work, game_refs, game_parts, versions=versions)
+        exercise_closed_source_game(feed, cache, work, game_refs, game_parts, versions=versions, kit_root=kit_root)
 
 
 if __name__ == "__main__":

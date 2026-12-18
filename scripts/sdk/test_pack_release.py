@@ -505,21 +505,53 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
     def test_release_provenance_normalizes_semver2_dependency_build_metadata(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
-            kit = base / "kit-modern"
-            kit.mkdir()
-            data, feed_packages = make_provenance_data(
+            for idx, valid_meta in enumerate((
+                "1.10.0+db53c4a2b3e931e0bf2489b0e405979421e44b64",
+                "1.10.0+build.2026.1",
+            )):
+                with self.subTest(valid_meta=valid_meta):
+                    kit = base / f"kit-modern-{idx}"
+                    kit.mkdir()
+                    data, feed_packages = make_provenance_data(
+                        "0.9.0-rc.1",
+                        dxc=True,
+                        dep_versions={"PolySharp": valid_meta},
+                    )
+                    (kit / verify.PROVENANCE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                    versions = verify.load_package_versions(kit, feed_packages=feed_packages)
+                    self.assertEqual(versions["PolySharp"], "1.10.0")
+                    self.assertIn("polysharp.1.10.0.nupkg", feed_packages)
+
+            # A .nupkg filename that failed to strip +buildmetadata must be rejected.
+            unstripped_kit = base / "unstripped-filename"
+            unstripped_kit.mkdir()
+            raw_meta = "1.10.0+db53c4a2b3e931e0bf2489b0e405979421e44b64"
+            unstripped_data, unstripped_feed = make_provenance_data(
                 "0.9.0-rc.1",
                 dxc=True,
-                dep_versions={"PolySharp": "1.10.0+db53c4a2b3e931e0bf2489b0e405979421e44b64"},
+                dep_versions={"PolySharp": raw_meta},
             )
-            (kit / verify.PROVENANCE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-            versions = verify.load_package_versions(kit, feed_packages=feed_packages)
-            self.assertEqual(versions["PolySharp"], "1.10.0")
-            self.assertIn("polysharp.1.10.0.nupkg", feed_packages)
+            unstripped_name = f"polysharp.{raw_meta}.nupkg"
+            for entry in unstripped_data["packages"]:
+                if entry["id"] == "PolySharp":
+                    old_name = entry["file"]
+                    entry["file"] = unstripped_name
+                    unstripped_feed[unstripped_name] = unstripped_feed.pop(old_name)
+                    break
+            (unstripped_kit / verify.PROVENANCE).write_text(json.dumps(unstripped_data), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                verify.load_package_versions(unstripped_kit, feed_packages=unstripped_feed)
 
-            for bad_meta in ("1.10.0+", "1.10.0+a+b"):
+            for idx, bad_meta in enumerate((
+                "1.10.0+",
+                "1.10.0+a+b",
+                "1.10.0+.",
+                "1.10.0+.abc",
+                "1.10.0+abc.",
+                "1.10.0+a..b",
+            )):
                 with self.subTest(bad_meta=bad_meta):
-                    bad_kit = base / ("bad-" + bad_meta.replace("+", "plus"))
+                    bad_kit = base / f"bad-meta-{idx}"
                     bad_kit.mkdir()
                     bad_data, bad_feed = make_provenance_data(
                         "0.9.0-rc.1",
