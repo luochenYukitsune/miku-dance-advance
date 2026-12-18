@@ -305,6 +305,8 @@ public sealed class YukioriThreeEBoundaryTests
         ("SceneAnimationSession.cs", "ModelPurpose"),
         ("SceneModelShadingPolicy.cs", "ModelPurpose"),
         ("SceneModelShadingPolicy.cs", "ModelRole"),
+
+        // Runtime -> Timeline VMD/PMM keyframe adapter helper (explicitly tracked separately from pure value DTOs)
         ("VpdMotionAdapter.cs", "PmmMotionAdapter"),
 
         // Runtime -> low-level step parameter structs declared in SceneAnimationSession.Realtime.cs
@@ -314,10 +316,11 @@ public sealed class YukioriThreeEBoundaryTests
         ("PlaybackStepPlan.cs", "RealtimeAdvance"),
         ("SceneAnimationSession.cs", "RealtimeBoundary"),
 
-        // Runtime -> intentional Wave-1 backward-compatible EditableSceneObject/SceneCompositionEditor overloads
+        // Runtime -> intentional Wave-1 backward-compatible EditableSceneObject/SceneCompositionEditor/PMM-control overloads
         // (runtime paths are separately guarded to be 100% editor-free)
         ("SceneAnimationSession.CoupledSoftBodies.cs", "EditableSceneObject"),
         ("SceneAnimationSession.cs", "EditableSceneObject"),
+        ("SceneAnimationSession.cs", "ScenePmmControlState"),
         ("SceneModelShadingPolicy.cs", "EditableSceneObject"),
         ("ValidatedSceneLayout.cs", "EditableSceneObject"),
         ("ValidatedSceneLayout.cs", "SceneCompositionEditor"),
@@ -326,7 +329,7 @@ public sealed class YukioriThreeEBoundaryTests
         ("RealtimeRosterActor.cs", "ModelRole"),
         ("SceneAnimationSession.ActorClocks.cs", "ModelRole"),
 
-        // Timeline -> shared PMM / offline-export value records and PMM path/name resolvers
+        // Timeline -> shared PMM / offline-export value records and PMM path/name/control helpers
         ("OfflineFrameRunner.cs", "OfflineExportModelPose"),
         ("OfflineFrameRunner.cs", "SceneProjectAccessoryFrame"),
         ("OfflineFrameRunner.cs", "SceneProjectDrawItem"),
@@ -341,7 +344,9 @@ public sealed class YukioriThreeEBoundaryTests
         ("PmmProjectPlayback.cs", "PmmAssetPathResolver"),
         ("PmmProjectPlayback.cs", "PmmProjectImportPlan"),
         ("PmmProjectPlayback.cs", "PreparedPmmModel"),
+        ("PmmProjectPlayback.cs", "ScenePmmControlState"),
         ("SceneAnimationSession.PmmControls.cs", "ScenePmmControlSample"),
+        ("SceneAnimationSession.PmmControls.cs", "ScenePmmControlState"),
         ("SceneAnimationSession.PmmControls.cs", "ScenePmmGroundOutsideParent")
     ];
 
@@ -362,6 +367,7 @@ public sealed class YukioriThreeEBoundaryTests
         string[] actualFiles = Directory
             .GetFiles(appDir, "*.cs", SearchOption.AllDirectories)
             .Select(path => Path.GetRelativePath(appDir, path).Replace('\\', '/'))
+            .Where(path => !IsBuildOutputSubdir(path))
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -426,69 +432,36 @@ public sealed class YukioriThreeEBoundaryTests
             }
         }
 
-        // Single-owner top-level types define each module's exclusive type vocabulary.
-        var exclusiveTypesByModule = Enum.GetValues<LogicalModule>()
-            .ToDictionary(m => m, _ => new SortedSet<string>(StringComparer.Ordinal));
-        foreach (var (typeName, ownerModules) in typeToModules)
-        {
-            if (ownerModules.Count == 1)
-                exclusiveTypesByModule[ownerModules.Single()].Add(typeName);
-        }
+        var result = EvaluateFiveModuleDag(fileToModule, scans, typeToModules, FrozenCompatAllowlist, FrozenCompatNamespaceAllowlist);
 
-        var violations = new List<string>();
-        var observedAllowlistHits = new HashSet<(string SourceFile, string TargetType)>();
-        var observedNamespaceAllowlistHits = new HashSet<(string SourceFile, string NamespaceName)>();
+        // Self-check: cross-module partial anchor types must NEVER be dropped from forbidden maps.
+        Assert.Contains("SceneProjectSession", result.ForbiddenTypesBySource[LogicalModule.Runtime].Keys);
+        Assert.Contains("RealtimeRosterSession", result.ForbiddenTypesBySource[LogicalModule.Runtime].Keys);
+        Assert.Contains("SharedReplaySession", result.ForbiddenTypesBySource[LogicalModule.Runtime].Keys);
+        Assert.Contains("OfflineFrameRunner", result.ForbiddenTypesBySource[LogicalModule.Runtime].Keys);
+        Assert.Contains("ScenePmmControlState", result.ForbiddenTypesBySource[LogicalModule.Runtime].Keys);
+        Assert.DoesNotContain("SceneAnimationSession", result.ForbiddenTypesBySource[LogicalModule.Runtime].Keys);
 
-        foreach (var (file, scan) in scans.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
-        {
-            LogicalModule sourceModule = fileToModule[file];
+        Assert.Contains("SceneProjectSession", result.ForbiddenTypesBySource[LogicalModule.Timeline].Keys);
+        Assert.Contains("RealtimeRosterSession", result.ForbiddenTypesBySource[LogicalModule.Timeline].Keys);
+        Assert.Contains("SharedReplaySession", result.ForbiddenTypesBySource[LogicalModule.Timeline].Keys);
+        Assert.DoesNotContain("OfflineFrameRunner", result.ForbiddenTypesBySource[LogicalModule.Timeline].Keys);
 
-            // Lower layers (Runtime / Timeline / Realtime) must never reference upper namespaces.
-            if (sourceModule is LogicalModule.Runtime or LogicalModule.Timeline or LogicalModule.Realtime)
-            {
-                var badNamespaces = scan.FindForbiddenNamespaceReferences(ForbiddenLowerLayerNamespaces);
-                foreach (string ns in badNamespaces)
-                {
-                    var nsEdge = (file, ns);
-                    bool zeroExceptionNamespace =
-                        sourceModule is LogicalModule.Runtime or LogicalModule.Realtime
-                        || ns.Equals("Yukiori.Application.Commands", StringComparison.Ordinal);
-                    if (!zeroExceptionNamespace && FrozenCompatNamespaceAllowlist.Contains(nsEdge))
-                    {
-                        observedNamespaceAllowlistHits.Add(nsEdge);
-                        continue;
-                    }
+        Assert.Contains("SceneProjectSession", result.ForbiddenTypesBySource[LogicalModule.Realtime].Keys);
+        Assert.Contains("OfflineFrameRunner", result.ForbiddenTypesBySource[LogicalModule.Realtime].Keys);
+        Assert.DoesNotContain("RealtimeRosterSession", result.ForbiddenTypesBySource[LogicalModule.Realtime].Keys);
 
-                    violations.Add($"{sourceModule}/{file} -> forbidden namespace {ns}");
-                }
-            }
+        Assert.Contains("RealtimeRosterSession", result.ForbiddenTypesBySource[LogicalModule.Projects].Keys);
+        Assert.Contains("SharedReplaySession", result.ForbiddenTypesBySource[LogicalModule.Projects].Keys);
+        Assert.DoesNotContain("SceneProjectSession", result.ForbiddenTypesBySource[LogicalModule.Projects].Keys);
+        Assert.DoesNotContain("SceneAnimationSession", result.ForbiddenTypesBySource[LogicalModule.Projects].Keys);
+        Assert.Empty(result.ForbiddenTypesBySource[LogicalModule.Editing]);
 
-            foreach (LogicalModule targetModule in ForbiddenTargets(sourceModule))
-            {
-                foreach (string targetType in scan.FindForbiddenIdentifiers(exclusiveTypesByModule[targetModule]))
-                {
-                    bool zeroExceptionEdge =
-                        (sourceModule == LogicalModule.Timeline && targetModule == LogicalModule.Realtime)
-                        || (sourceModule == LogicalModule.Realtime && targetModule == LogicalModule.Timeline)
-                        || (sourceModule == LogicalModule.Projects && targetModule == LogicalModule.Realtime);
-
-                    var edge = (file, targetType);
-                    if (!zeroExceptionEdge && FrozenCompatAllowlist.Contains(edge))
-                    {
-                        observedAllowlistHits.Add(edge);
-                        continue;
-                    }
-
-                    violations.Add($"{sourceModule}/{file} -> {targetModule}.{targetType}");
-                }
-            }
-        }
-
-        Assert.True(violations.Count == 0,
-            $"3E 5-module DAG violation(s):\n  {string.Join("\n  ", violations)}");
+        Assert.True(result.Violations.Count == 0,
+            $"3E 5-module DAG violation(s):\n  {string.Join("\n  ", result.Violations)}");
 
         var staleAllowlist = FrozenCompatAllowlist
-            .Except(observedAllowlistHits)
+            .Except(result.ObservedAllowlistHits)
             .OrderBy(e => e.SourceFile, StringComparer.OrdinalIgnoreCase)
             .ThenBy(e => e.TargetType, StringComparer.Ordinal)
             .Select(e => $"{e.SourceFile} -> {e.TargetType}")
@@ -497,7 +470,7 @@ public sealed class YukioriThreeEBoundaryTests
             $"Stale FrozenCompatAllowlist entry(s) should be removed:\n  {string.Join("\n  ", staleAllowlist)}");
 
         var staleNamespaceAllowlist = FrozenCompatNamespaceAllowlist
-            .Except(observedNamespaceAllowlistHits)
+            .Except(result.ObservedNamespaceAllowlistHits)
             .OrderBy(e => e.SourceFile, StringComparer.OrdinalIgnoreCase)
             .ThenBy(e => e.NamespaceName, StringComparer.Ordinal)
             .Select(e => $"{e.SourceFile} -> {e.NamespaceName}")
@@ -507,10 +480,97 @@ public sealed class YukioriThreeEBoundaryTests
     }
 
     [Fact]
+    public void FiveModuleDagGuard_RejectsCrossModulePartialReverseReferencesAndAllowsDownwardBasePartials()
+    {
+        var files = new (string File, LogicalModule Module, string Source)[]
+        {
+            ("SceneAnimationSession.cs", LogicalModule.Runtime, "namespace Yukiori.Application; public sealed partial class SceneAnimationSession { }"),
+            ("SceneAnimationSession.Timeline.cs", LogicalModule.Timeline, "namespace Yukiori.Application; public sealed partial class SceneAnimationSession { }"),
+            ("SceneAnimationSession.Realtime.cs", LogicalModule.Realtime, "namespace Yukiori.Application; public sealed partial class SceneAnimationSession { }"),
+            ("SceneAnimationSession.Editing.cs", LogicalModule.Editing, "namespace Yukiori.Application; public sealed partial class SceneAnimationSession { }"),
+
+            ("OfflineFrameRunner.cs", LogicalModule.Timeline, "namespace Yukiori.Application; public static partial class OfflineFrameRunner { }"),
+            ("OfflineProjectFrameRunner.cs", LogicalModule.Editing, "namespace Yukiori.Application; public static partial class OfflineFrameRunner { }"),
+
+            ("RealtimeRosterSession.cs", LogicalModule.Realtime, "namespace Yukiori.Application; public sealed partial class RealtimeRosterSession { }"),
+            ("RealtimeRosterSession.EditableCompat.cs", LogicalModule.Editing, "namespace Yukiori.Application; public sealed partial class RealtimeRosterSession { }"),
+            ("SharedReplaySession.cs", LogicalModule.Realtime, "namespace Yukiori.Application; public sealed partial class SharedReplaySession { }"),
+            ("SharedReplaySession.EditableCompat.cs", LogicalModule.Editing, "namespace Yukiori.Application; public sealed partial class SharedReplaySession { }"),
+
+            ("SceneProjectSession.cs", LogicalModule.Editing, "namespace Yukiori.Application; public sealed partial class SceneProjectSession { }"),
+            ("Formats/SceneProjectSession.Pma.cs", LogicalModule.Projects, "namespace Yukiori.Application; public sealed partial class SceneProjectSession { }"),
+
+            // Negative controls: legal downward references to Runtime-anchored partial and permitted peers.
+            ("CleanRuntime.cs", LogicalModule.Runtime, "namespace Yukiori.Application; internal sealed class CleanRuntime { SceneAnimationSession? s; }"),
+            ("CleanProjects.cs", LogicalModule.Projects, "namespace Yukiori.Application; internal sealed class CleanProjects { SceneAnimationSession? s; SceneProjectSession? p; void Run() => _ = typeof(OfflineFrameRunner); }"),
+            ("CleanEditing.cs", LogicalModule.Editing, "namespace Yukiori.Application; internal sealed class CleanEditing { SceneAnimationSession? a; RealtimeRosterSession? r; SharedReplaySession? sr; SceneProjectSession? p; void Run() => _ = typeof(OfflineFrameRunner); }"),
+
+            // Positive violation cases: forbidden reverse references to cross-module partial anchor types and realtime hooks.
+            ("LeakyRuntime.cs", LogicalModule.Runtime, "namespace Yukiori.Application; internal sealed class LeakyRuntime { SceneProjectSession? p; RealtimeRosterSession? r; SharedReplaySession? sr; void Run() => _ = typeof(OfflineFrameRunner); }"),
+            ("LeakyTimeline.cs", LogicalModule.Timeline, "namespace Yukiori.Application; internal sealed class LeakyTimeline { SceneProjectSession? p; SharedReplaySession? sr; }"),
+            ("LeakyRealtime.cs", LogicalModule.Realtime, "namespace Yukiori.Application; internal sealed class LeakyRealtime { SceneProjectSession? p; void Run() => _ = typeof(OfflineFrameRunner); }"),
+            ("LeakyProjects.cs", LogicalModule.Projects, "namespace Yukiori.Application; internal sealed class LeakyProjects { RealtimeRosterSession? r; SharedReplaySession? sr; void Run() => JoinGuest(); }")
+        };
+
+        var fileToModule = new Dictionary<string, LogicalModule>(StringComparer.OrdinalIgnoreCase);
+        var scans = new Dictionary<string, CSharpFileScan>(StringComparer.OrdinalIgnoreCase);
+        var typeToModules = new Dictionary<string, HashSet<LogicalModule>>(StringComparer.Ordinal);
+        foreach (var (file, module, source) in files)
+        {
+            fileToModule[file] = module;
+            var scan = CSharpBoundaryScanner.Parse(source);
+            scans[file] = scan;
+            foreach (string declaredType in scan.DeclaredTopLevelTypes)
+            {
+                if (!typeToModules.TryGetValue(declaredType, out var ownerModules))
+                    typeToModules[declaredType] = ownerModules = [];
+                ownerModules.Add(module);
+            }
+        }
+
+        // Zero-exception edges (Timeline->Realtime, Realtime->Timeline, Projects->Realtime) must reject even if allowlisted.
+        var attemptedBypassAllowlist = new HashSet<(string SourceFile, string TargetType)>
+        {
+            ("LeakyTimeline.cs", "SharedReplaySession"),
+            ("LeakyRealtime.cs", "OfflineFrameRunner"),
+            ("LeakyProjects.cs", "RealtimeRosterSession")
+        };
+
+        var result = EvaluateFiveModuleDag(
+            fileToModule,
+            scans,
+            typeToModules,
+            attemptedBypassAllowlist,
+            new HashSet<(string SourceFile, string NamespaceName)>());
+
+        // Clean files produce zero violations.
+        Assert.DoesNotContain(result.Violations, v => v.Contains("CleanRuntime.cs", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Violations, v => v.Contains("CleanProjects.cs", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Violations, v => v.Contains("CleanEditing.cs", StringComparison.Ordinal));
+
+        // All forbidden cross-module partial reverse references are caught, including zero-exception bypass attempts.
+        Assert.Contains("Runtime/LeakyRuntime.cs -> Editing+Projects.SceneProjectSession", result.Violations);
+        Assert.Contains("Runtime/LeakyRuntime.cs -> Realtime.RealtimeRosterSession", result.Violations);
+        Assert.Contains("Runtime/LeakyRuntime.cs -> Realtime.SharedReplaySession", result.Violations);
+        Assert.Contains("Runtime/LeakyRuntime.cs -> Timeline.OfflineFrameRunner", result.Violations);
+
+        Assert.Contains("Timeline/LeakyTimeline.cs -> Editing+Projects.SceneProjectSession", result.Violations);
+        Assert.Contains("Timeline/LeakyTimeline.cs -> Realtime.SharedReplaySession", result.Violations);
+
+        Assert.Contains("Realtime/LeakyRealtime.cs -> Editing+Projects.SceneProjectSession", result.Violations);
+        Assert.Contains("Realtime/LeakyRealtime.cs -> Timeline.OfflineFrameRunner", result.Violations);
+
+        Assert.Contains("Projects/LeakyProjects.cs -> Realtime.RealtimeRosterSession", result.Violations);
+        Assert.Contains("Projects/LeakyProjects.cs -> Realtime.SharedReplaySession", result.Violations);
+        Assert.Contains("Projects/LeakyProjects.cs -> Realtime.JoinGuest", result.Violations);
+        Assert.Equal(11, result.Violations.Count);
+    }
+
+    [Fact]
     public void C12_ProjectPhysicsSettingsAndRuntimeProviderAreDecoupled()
     {
         string repoRoot = StageCAcceptanceAndDecouplingTests.FindRepoRoot();
-        string appDir = Path.Combine(repoRoot, "src", "Yukiori.Application");
+        string appDir = ApplicationSourceDir();
         string physicsRuntimeDir = Path.Combine(repoRoot, "src", "Yukiori.Physics.Runtime");
 
         // 1. ProjectPhysicsSettings.cs owns only pure physics policy types without editor/project-provider coupling.
@@ -780,6 +840,125 @@ public sealed class YukioriThreeEBoundaryTests
         Assert.NotNull(historyType.GetMethod(nameof(SceneOutsideParentHistory.RemoveOutsideParent), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(historyType.GetMethod(nameof(SceneOutsideParentHistory.Undo), BindingFlags.Public | BindingFlags.Instance));
         Assert.NotNull(historyType.GetMethod(nameof(SceneOutsideParentHistory.Redo), BindingFlags.Public | BindingFlags.Instance));
+    }
+
+    private sealed record DagEvaluationResult(
+        IReadOnlyDictionary<LogicalModule, IReadOnlyDictionary<string, IReadOnlyList<LogicalModule>>> ForbiddenTypesBySource,
+        IReadOnlyList<string> Violations,
+        IReadOnlySet<(string SourceFile, string TargetType)> ObservedAllowlistHits,
+        IReadOnlySet<(string SourceFile, string NamespaceName)> ObservedNamespaceAllowlistHits);
+
+    private static DagEvaluationResult EvaluateFiveModuleDag(
+        IReadOnlyDictionary<string, LogicalModule> fileToModule,
+        IReadOnlyDictionary<string, CSharpFileScan> scans,
+        IReadOnlyDictionary<string, HashSet<LogicalModule>> typeToModules,
+        IReadOnlySet<(string SourceFile, string TargetType)> compatAllowlist,
+        IReadOnlySet<(string SourceFile, string NamespaceName)> compatNamespaceAllowlist)
+    {
+        // For every top-level type (including cross-module partial types), resolve its minimal (lowest-layer)
+        // owning module(s) under the strict DAG order. A type is forbidden for sourceModule whenever every
+        // minimal owner lies inside ForbiddenTargets(sourceModule).
+        // Examples:
+        // - SceneAnimationSession ({Runtime, Timeline, Realtime, Editing}) -> minimal {Runtime}: allowed downward everywhere.
+        // - OfflineFrameRunner ({Timeline, Editing}) -> minimal {Timeline}: forbidden in Runtime and Realtime.
+        // - RealtimeRosterSession / SharedReplaySession ({Realtime, Editing}) -> minimal {Realtime}: forbidden in Runtime, Timeline, and Projects.
+        // - SceneProjectSession / ScenePmmControlState ({Editing, Projects}) -> minimal {Editing, Projects}: forbidden in Runtime, Timeline, and Realtime.
+        var forbiddenTypesBySource = new Dictionary<LogicalModule, IReadOnlyDictionary<string, IReadOnlyList<LogicalModule>>>();
+        foreach (LogicalModule sourceModule in Enum.GetValues<LogicalModule>())
+        {
+            var forbiddenSet = ForbiddenTargets(sourceModule).ToHashSet();
+            var forbiddenForSource = new SortedDictionary<string, IReadOnlyList<LogicalModule>>(StringComparer.Ordinal);
+            foreach (var (typeName, ownerModules) in typeToModules)
+            {
+                var minimalOwners = ResolveMinimalOwners(ownerModules);
+                if (minimalOwners.Count > 0 && minimalOwners.All(forbiddenSet.Contains))
+                    forbiddenForSource[typeName] = minimalOwners;
+            }
+            forbiddenTypesBySource[sourceModule] = forbiddenForSource;
+        }
+
+        var violations = new List<string>();
+        var observedAllowlistHits = new HashSet<(string SourceFile, string TargetType)>();
+        var observedNamespaceAllowlistHits = new HashSet<(string SourceFile, string NamespaceName)>();
+
+        foreach (var (file, scan) in scans.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            LogicalModule sourceModule = fileToModule[file];
+
+            // Lower layers (Runtime / Timeline / Realtime) must never reference upper namespaces.
+            if (sourceModule is LogicalModule.Runtime or LogicalModule.Timeline or LogicalModule.Realtime)
+            {
+                var badNamespaces = scan.FindForbiddenNamespaceReferences(ForbiddenLowerLayerNamespaces);
+                foreach (string ns in badNamespaces)
+                {
+                    var nsEdge = (file, ns);
+                    bool zeroExceptionNamespace =
+                        sourceModule is LogicalModule.Runtime or LogicalModule.Realtime
+                        || ns.Equals("Yukiori.Application.Commands", StringComparison.Ordinal);
+                    if (!zeroExceptionNamespace && compatNamespaceAllowlist.Contains(nsEdge))
+                    {
+                        observedNamespaceAllowlistHits.Add(nsEdge);
+                        continue;
+                    }
+
+                    violations.Add($"{sourceModule}/{file} -> forbidden namespace {ns}");
+                }
+            }
+
+            var forbiddenTypes = forbiddenTypesBySource[sourceModule];
+            foreach (string targetType in scan.FindForbiddenIdentifiers(forbiddenTypes.Keys))
+            {
+                var minimalOwners = forbiddenTypes[targetType];
+                bool zeroExceptionEdge = minimalOwners.Any(targetModule => IsZeroExceptionEdge(sourceModule, targetModule));
+
+                var edge = (file, targetType);
+                if (!zeroExceptionEdge && compatAllowlist.Contains(edge))
+                {
+                    observedAllowlistHits.Add(edge);
+                    continue;
+                }
+
+                string targetLabel = string.Join("+", minimalOwners);
+                violations.Add($"{sourceModule}/{file} -> {targetLabel}.{targetType}");
+            }
+
+            // Projects -> Realtime is strictly zero-exception, including method-level realtime hooks on SceneAnimationSession.
+            if (sourceModule == LogicalModule.Projects)
+            {
+                var extraRealtimeHooks = RealtimeIdentifiers.Where(id => !forbiddenTypes.ContainsKey(id));
+                foreach (string hook in scan.FindForbiddenIdentifiers(extraRealtimeHooks))
+                    violations.Add($"{sourceModule}/{file} -> {LogicalModule.Realtime}.{hook}");
+            }
+        }
+
+        return new DagEvaluationResult(
+            forbiddenTypesBySource,
+            violations,
+            observedAllowlistHits,
+            observedNamespaceAllowlistHits);
+    }
+
+    private static bool IsStrictlyLowerLayer(LogicalModule lower, LogicalModule upper)
+        => ForbiddenTargets(lower).Contains(upper) && !ForbiddenTargets(upper).Contains(lower);
+
+    private static IReadOnlyList<LogicalModule> ResolveMinimalOwners(IReadOnlySet<LogicalModule> ownerModules)
+        => ownerModules
+            .Where(candidate => !ownerModules.Any(other => other != candidate && IsStrictlyLowerLayer(other, candidate)))
+            .OrderBy(m => m)
+            .ToArray();
+
+    private static bool IsZeroExceptionEdge(LogicalModule sourceModule, LogicalModule targetModule)
+        => (sourceModule == LogicalModule.Timeline && targetModule == LogicalModule.Realtime)
+            || (sourceModule == LogicalModule.Realtime && targetModule == LogicalModule.Timeline)
+            || (sourceModule == LogicalModule.Projects && targetModule == LogicalModule.Realtime);
+
+    private static bool IsBuildOutputSubdir(string relativePath)
+    {
+        int slash = relativePath.IndexOf('/');
+        if (slash <= 0) return false;
+        string firstSegment = relativePath[..slash];
+        return firstSegment.Equals("obj", StringComparison.OrdinalIgnoreCase)
+            || firstSegment.Equals("bin", StringComparison.OrdinalIgnoreCase);
     }
 
     private static IReadOnlyList<LogicalModule> ForbiddenTargets(LogicalModule source) => source switch

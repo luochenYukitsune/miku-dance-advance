@@ -166,4 +166,123 @@ public sealed class CSharpBoundaryScannerTests
         Assert.Empty(CSharpBoundaryScanner.Parse(cleanBlock).FindForbiddenIdentifiers(["EditableSceneObject"]));
         Assert.Equal(["EditableSceneObject"], CSharpBoundaryScanner.Parse(leakyBlock).FindForbiddenIdentifiers(["EditableSceneObject"]));
     }
+
+    [Fact]
+    public void B2_InterpolatedAliasQualifiersPreserveExpressionsWhileFormatSpecifiersStayStripped()
+    {
+        string source = """
+            namespace Yukiori.Application;
+
+            internal sealed class InterpolatedQualifierHost
+            {
+                public string FromGlobal() => $"{global::Yukiori.Application.Commands.CommandEnvelope.Id}";
+                public string FromGlobalWithFormat() => $"{global::EditableSceneObject.Name:SceneLightingEditor}";
+                public string FromExternAlias() => $"{ext::Yukiori.Application.MotionEditing.MotionEditor.Tag}";
+                public string FromRawGlobal() => $$___
+                    literal {SceneProjectSession} ignored, code {{global::Yukiori.Application.Commands.ProjectRevisionState.Current}} detected
+                    ___;
+                public string FromAtDollarAndNested(int count)
+                    => @$"at-dollar {nameof(SceneCompositionEditor)} nested {$"inner {nameof(PmaProjectStore)}"} fmt={count:SceneTrackEditor}";
+            }
+            """.Replace("___", "\"\"\"", StringComparison.Ordinal);
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+
+        Assert.Equal(
+            ["CommandEnvelope", "EditableSceneObject", "MotionEditor", "PmaProjectStore", "ProjectRevisionState", "SceneCompositionEditor"],
+            scan.FindForbiddenIdentifiers([
+                "CommandEnvelope",
+                "EditableSceneObject",
+                "MotionEditor",
+                "PmaProjectStore",
+                "ProjectRevisionState",
+                "SceneCompositionEditor",
+                "SceneLightingEditor",
+                "SceneProjectSession",
+                "SceneTrackEditor"
+            ]));
+
+        Assert.Equal(
+            ["Yukiori.Application.Commands", "Yukiori.Application.MotionEditing"],
+            scan.FindForbiddenNamespaceReferences([
+                "Yukiori.Application.Commands",
+                "Yukiori.Application.MotionEditing"
+            ]));
+    }
+
+    [Fact]
+    public void B3_ExtractTopLevelTypesHandlesMultilineNestedAttributesDelegatesAndExcludesFileLocalTypes()
+    {
+        const string source = """
+            [assembly: System.CLSCompliant(false)]
+            using	@Commands . Sub;
+            global
+            using	static	global::Yukiori.Application . @SceneLightingEditor;
+
+            namespace Yukiori.Application
+            {
+                [System.Text.Json.Serialization.JsonDerivedType(
+                    typeof(string),
+                    "bar")]
+                public sealed class MultiLineAttributedType
+                {
+                    private sealed class NestedInside { }
+                }
+
+                [System.Diagnostics.CodeAnalysis.SuppressMessage(
+                    "Category",
+                    "Rule",
+                    Justification = "nested [brackets] in string")]
+                [CustomAttr(
+                    new[] { 1, 2 },
+                    Items = [typeof(int)])]
+                public sealed record class NestedBracketRecord(int Value);
+
+                public readonly record struct SampleRecordStruct(int X);
+                public interface ISampleInterface { }
+                public enum SampleEnum { A, B }
+                public delegate (int A, string B)[]? SampleTupleDelegate<T>(T value) where T : notnull;
+                file sealed class FileLocalOnlyHelper { }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+
+        Assert.Contains("Commands.Sub", scan.UsingNamespaces);
+        Assert.Contains("Yukiori.Application.SceneLightingEditor", scan.UsingStaticTypes);
+        Assert.Equal(
+            ["ISampleInterface", "MultiLineAttributedType", "NestedBracketRecord", "SampleEnum", "SampleRecordStruct", "SampleTupleDelegate"],
+            scan.DeclaredTopLevelTypes.OrderBy(t => t, StringComparer.Ordinal).ToArray());
+        Assert.DoesNotContain("NestedInside", scan.DeclaredTopLevelTypes);
+        Assert.DoesNotContain("FileLocalOnlyHelper", scan.DeclaredTopLevelTypes);
+    }
+
+    [Fact]
+    public void ExtractMethodBlock_SkipsPriorCallSitesAndMemberInvocations()
+    {
+        const string source = """
+            internal static class Helper
+            {
+                internal static void Caller(int x)
+                {
+                    if (x > 0)
+                    {
+                        TargetMethod(x);
+                        other.TargetMethod(x);
+                        _ = typeof(EditableSceneObject);
+                    }
+                }
+
+                private static void TargetMethod(int x)
+                {
+                    _ = x;
+                }
+            }
+            """;
+
+        string stripped = CSharpBoundaryScanner.StripCommentsAndStrings(source);
+        string targetBlock = CSharpBoundaryScanner.ExtractMethodBlock(stripped, "TargetMethod");
+
+        CSharpBoundaryScanner.AssertNoForbiddenIdentifiers("Helper.TargetMethod", targetBlock, ["EditableSceneObject"]);
+    }
 }

@@ -8,9 +8,9 @@ using Yukiori.Application;
 
 namespace Yukiori.Physics.Runtime;
 
-/// <summary>Project-provider adapter bridge isolating <see cref="IProjectPhysicsBackendProvider"/>
-/// from neutral solver creation in <see cref="CharacterPhysicsProvider"/> and
-/// <see cref="ProjectPhysicsRuntime.ResolveProvider(ProjectPhysicsSettings)"/>.</summary>
+// Project-provider adapter bridge isolating IProjectPhysicsBackendProvider
+// from neutral solver creation in CharacterPhysicsProvider and
+// ProjectPhysicsRuntime.ResolveProvider(ProjectPhysicsSettings).
 public static partial class ProjectPhysicsRuntime
 {
     /// <summary>Creates a provider whose backend calls each return a fresh owner. Pose initialization

@@ -127,7 +127,7 @@
 
 1. [CharacterPhysicsProvider.cs](../../src/Yukiori.Physics.Runtime/CharacterPhysicsProvider.cs)：完全独立于 `Yukiori.Application` 的无界面物理工厂（支持 `BepuMmd`、`Bullet`、旧 `Bepu`）。
 2. [ProjectPhysicsRuntime.cs](../../src/Yukiori.Physics.Runtime/ProjectPhysicsRuntime.cs)：将已校验的 `ProjectPhysicsSettings` / `ProjectPhysicsBackend` 解析为 `CharacterPhysicsProvider` 或独立刚体后端，零引用 `IProjectPhysicsBackendProvider` 与 `EditableSceneObject`。
-3. [ProjectPhysicsRuntime.ProjectProvider.cs](../../src/Yukiori.Physics.Runtime/ProjectPhysicsRuntime.ProjectProvider.cs)：唯一承载 `CreateProjectProvider`（`IProjectPhysicsBackendProvider` / `ProjectSettingsBackendProvider`）的薄桥接分部，复用 `ResolveProvider` 零重复求解器分支；若后续获准将工程层物理拆包为独立 `.csproj`，仅需迁出此文件。
+3. [ProjectPhysicsRuntime.ProjectProvider.cs](../../src/Yukiori.Physics.Runtime/ProjectPhysicsRuntime.ProjectProvider.cs)：唯一承载 `CreateProjectProvider`（`IProjectPhysicsBackendProvider` / `ProjectSettingsBackendProvider`）的薄桥接分部，复用 `ResolveProvider` 零重复求解器分支；若后续获准将工程层物理拆包为独立 `.csproj`，可将此桥接文件迁出并重命名为独立静态入口类型（C# `partial class` 不可跨程序集），无需改动中立求解器路由逻辑。
 
 ## 自动回归
 

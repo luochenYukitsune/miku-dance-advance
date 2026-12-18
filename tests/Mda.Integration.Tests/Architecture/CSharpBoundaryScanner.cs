@@ -80,17 +80,28 @@ internal static class CSharpBoundaryScanner
         new(@"(?:global::)?@?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*@?[A-Za-z_][A-Za-z0-9_]*)+", RegexOptions.CultureInvariant);
 
     private static readonly Regex UsingStaticPattern =
-        new(@"^(?:global\s+)?using\s+static\s+(?:global::)?([A-Za-z_][A-Za-z0-9_.]*)\s*$", RegexOptions.CultureInvariant);
+        new(@"^(?:global\s+)?using\s+static\s+(?:global::)?(@?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*@?[A-Za-z_][A-Za-z0-9_]*)*)\s*$",
+            RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     private static readonly Regex UsingAliasPattern =
-        new(@"^(?:global\s+)?using\s+@?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$", RegexOptions.CultureInvariant);
+        new(@"^(?:global\s+)?using\s+@?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$",
+            RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     private static readonly Regex UsingNamespacePattern =
-        new(@"^(?:global\s+)?using\s+(?:global::)?([A-Za-z_][A-Za-z0-9_.]*)\s*$", RegexOptions.CultureInvariant);
+        new(@"^(?:global\s+)?using\s+(?:global::)?(@?[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*@?[A-Za-z_][A-Za-z0-9_]*)*)\s*$",
+            RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
+    private static readonly Regex NamespaceDeclPattern =
+        new(@"^namespace\s+", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    // Intentionally excludes 'file' modifier because file-local types cannot be referenced across files.
     private static readonly Regex TopLevelTypeDeclPattern =
-        new(@"^(?:(?:public|internal|private|protected|file)\s+)*(?:(?:sealed|static|abstract|readonly|ref|unsafe|new|partial)\s+)*(?:class|record\s+struct|record\s+class|record|struct|interface|enum)\s+@?([A-Za-z_][A-Za-z0-9_]*)",
-            RegexOptions.CultureInvariant);
+        new(@"^(?:(?:public|internal|private|protected|sealed|static|abstract|readonly|ref|unsafe|new|partial)\s+)*(?:class|record\s+struct|record\s+class|record|struct|interface|enum)\s+@?([A-Za-z_][A-Za-z0-9_]*)",
+            RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    private static readonly Regex TopLevelDelegateDeclPattern =
+        new(@"^(?:(?:public|internal|private|protected|unsafe|new)\s+)*delegate\s+(.+)$",
+            RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     public static CSharpFileScan ParseFile(string filePath)
         => Parse(File.ReadAllText(filePath));
@@ -122,23 +133,98 @@ internal static class CSharpBoundaryScanner
         return output.ToString();
     }
 
+    /// <summary>Extracts a block-bodied method declaration and its body from comment/string-stripped C# code.
+    /// Skips call sites (e.g. <c>Method(...);</c> or <c>obj.Method(...)</c>) and supports optional generic parameters.</summary>
     public static string ExtractMethodBlock(string strippedCode, string methodName)
     {
-        int nameIndex = strippedCode.IndexOf(methodName + "(", StringComparison.Ordinal);
-        Assert.True(nameIndex >= 0, $"Method '{methodName}' not found.");
-        int braceStart = strippedCode.IndexOf('{', nameIndex);
-        Assert.True(braceStart >= 0, $"Opening brace for '{methodName}' not found.");
-        int depth = 0;
-        for (int i = braceStart; i < strippedCode.Length; i++)
+        ArgumentNullException.ThrowIfNull(strippedCode);
+        ArgumentException.ThrowIfNullOrEmpty(methodName);
+
+        int searchFrom = 0;
+        while (searchFrom < strippedCode.Length)
         {
-            if (strippedCode[i] == '{') depth++;
-            else if (strippedCode[i] == '}')
+            int nameIndex = strippedCode.IndexOf(methodName, searchFrom, StringComparison.Ordinal);
+            if (nameIndex < 0)
+                break;
+
+            searchFrom = nameIndex + methodName.Length;
+
+            if (nameIndex > 0)
             {
-                depth--;
-                if (depth == 0) return strippedCode[nameIndex..(i + 1)];
+                char prev = strippedCode[nameIndex - 1];
+                if (char.IsLetterOrDigit(prev) || prev == '_' || prev == '.')
+                    continue;
             }
+
+            int pos = nameIndex + methodName.Length;
+            while (pos < strippedCode.Length && char.IsWhiteSpace(strippedCode[pos])) pos++;
+
+            if (pos < strippedCode.Length && strippedCode[pos] == '<')
+            {
+                int angleDepth = 0;
+                while (pos < strippedCode.Length)
+                {
+                    if (strippedCode[pos] == '<') angleDepth++;
+                    else if (strippedCode[pos] == '>')
+                    {
+                        angleDepth--;
+                        pos++;
+                        if (angleDepth == 0) break;
+                        continue;
+                    }
+                    pos++;
+                }
+                if (angleDepth != 0) continue;
+                while (pos < strippedCode.Length && char.IsWhiteSpace(strippedCode[pos])) pos++;
+            }
+
+            if (pos >= strippedCode.Length || strippedCode[pos] != '(')
+                continue;
+
+            int parenDepth = 0;
+            while (pos < strippedCode.Length)
+            {
+                if (strippedCode[pos] == '(') parenDepth++;
+                else if (strippedCode[pos] == ')')
+                {
+                    parenDepth--;
+                    pos++;
+                    if (parenDepth == 0) break;
+                    continue;
+                }
+                pos++;
+            }
+            if (parenDepth != 0) continue;
+
+            int braceStart = -1;
+            while (pos < strippedCode.Length)
+            {
+                char ch = strippedCode[pos];
+                if (ch == '{') { braceStart = pos; break; }
+                if (ch == ';' || ch == ')' || ch == '}') break;
+                if (ch == '=' && pos + 1 < strippedCode.Length && strippedCode[pos + 1] == '>') break;
+                pos++;
+            }
+
+            if (braceStart < 0)
+                continue;
+
+            int depth = 0;
+            for (int i = braceStart; i < strippedCode.Length; i++)
+            {
+                if (strippedCode[i] == '{') depth++;
+                else if (strippedCode[i] == '}')
+                {
+                    depth--;
+                    if (depth == 0) return strippedCode[nameIndex..(i + 1)];
+                }
+            }
+
+            throw new InvalidOperationException($"Unbalanced braces in '{methodName}'.");
         }
-        throw new InvalidOperationException($"Unbalanced braces in '{methodName}'.");
+
+        Assert.Fail($"Method '{methodName}' with block body not found.");
+        return string.Empty;
     }
 
     public static void AssertNoForbiddenIdentifiers(string scope, CSharpFileScan scan, IEnumerable<string> forbidden)
@@ -149,7 +235,16 @@ internal static class CSharpBoundaryScanner
     }
 
     public static void AssertNoForbiddenIdentifiers(string scope, string strippedCode, IEnumerable<string> forbidden)
-        => AssertNoForbiddenIdentifiers(scope, Parse(strippedCode), forbidden);
+    {
+        var ids = ExtractIdentifiers(strippedCode);
+        var matches = forbidden
+            .Where(id => ids.Contains(id))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .ToArray();
+        if (matches.Length > 0)
+            Assert.Fail($"3E boundary violation in {scope}: forbidden reference(s): {string.Join(", ", matches)}.");
+    }
 
     public static void AssertNoForbiddenNamespaces(string scope, CSharpFileScan scan, IEnumerable<string> forbiddenNamespaces)
     {
@@ -176,8 +271,18 @@ internal static class CSharpBoundaryScanner
 
             if (stopAtInterpolationClose > 0 && braceDepth == 0 && parenDepth == 0 && bracketDepth == 0)
             {
-                // Format specifier inside an interpolation hole (outside parens/brackets/braces, excluding '::').
-                if (c == ':' && next != ':')
+                // Alias qualifier (global:: / alias::) inside an interpolation hole is NOT a format specifier;
+                // consume both colons together so the second ':' cannot trigger the format-specifier branch.
+                if (c == ':' && next == ':')
+                {
+                    output.Append("::");
+                    i += 2;
+                    atLineStart = false;
+                    continue;
+                }
+
+                // Format specifier inside an interpolation hole (outside parens/brackets/braces).
+                if (c == ':')
                 {
                     i++;
                     while (i < length && !HasConsecutive(source, i, '}', stopAtInterpolationClose))
@@ -434,36 +539,56 @@ internal static class CSharpBoundaryScanner
         // Using directives only appear outside type bodies (brace depth 0, or depth 1 inside block namespaces).
         int depth = 0;
         var statement = new StringBuilder();
-        for (int i = 0; i < stripped.Length; i++)
+        int i = 0;
+        while (i < stripped.Length)
         {
             char c = stripped[i];
             if (c == '{')
             {
                 depth++;
                 statement.Clear();
+                i++;
                 continue;
             }
             if (c == '}')
             {
                 if (depth > 0) depth--;
                 statement.Clear();
+                i++;
                 continue;
             }
 
-            if (depth > 1) continue;
+            if (depth > 1)
+            {
+                i++;
+                continue;
+            }
+
+            if (statement.Length == 0)
+            {
+                if (char.IsWhiteSpace(c))
+                {
+                    i++;
+                    continue;
+                }
+
+                if (c == '[')
+                {
+                    SkipAttributeBlock(stripped, ref i);
+                    continue;
+                }
+            }
 
             if (c == ';')
             {
                 string trimmed = statement.ToString().Trim();
                 statement.Clear();
-                if (!trimmed.StartsWith("using ", StringComparison.Ordinal)
-                    && !trimmed.StartsWith("global using ", StringComparison.Ordinal))
-                    continue;
 
                 var staticMatch = UsingStaticPattern.Match(trimmed);
                 if (staticMatch.Success)
                 {
-                    staticTypes.Add(staticMatch.Groups[1].Value);
+                    staticTypes.Add(NormalizeTarget(staticMatch.Groups[1].Value));
+                    i++;
                     continue;
                 }
 
@@ -474,16 +599,19 @@ internal static class CSharpBoundaryScanner
                     string target = NormalizeTarget(aliasMatch.Groups[2].Value);
                     if (!alias.Equals("var", StringComparison.Ordinal))
                         aliases[alias] = target;
+                    i++;
                     continue;
                 }
 
                 var nsMatch = UsingNamespacePattern.Match(trimmed);
                 if (nsMatch.Success)
-                    namespaces.Add(nsMatch.Groups[1].Value);
+                    namespaces.Add(NormalizeTarget(nsMatch.Groups[1].Value));
+                i++;
                 continue;
             }
 
             statement.Append(c);
+            i++;
         }
 
         return (namespaces, staticTypes, aliases);
@@ -526,73 +654,246 @@ internal static class CSharpBoundaryScanner
     private static IReadOnlyList<string> ExtractTopLevelTypes(string stripped)
     {
         var types = new List<string>();
-        int depth = 0;
-        bool blockNamespace = false;
+        int braceDepth = 0;
+        int namespaceDepth = 0;
         var pending = new StringBuilder();
+        int i = 0;
 
-        foreach (string rawLine in stripped.Split('\n'))
+        while (i < stripped.Length)
         {
-            string line = rawLine.Trim();
-            if (line.Length == 0)
-                continue;
+            char c = stripped[i];
 
-            if (line.StartsWith("namespace ", StringComparison.Ordinal) && !line.Contains(';'))
-                blockNamespace = true;
-
-            int targetDepth = blockNamespace ? 1 : 0;
-            if (depth == targetDepth)
+            if (braceDepth == namespaceDepth)
             {
-                string withoutLeadingAttrs = StripLeadingAttributes(line);
-                if (withoutLeadingAttrs.Length > 0)
+                if (pending.Length == 0)
                 {
-                    if (pending.Length > 0) pending.Append(' ');
-                    pending.Append(withoutLeadingAttrs);
-                    string candidate = pending.ToString().Trim();
-                    var match = TopLevelTypeDeclPattern.Match(candidate);
-                    if (match.Success)
+                    if (char.IsWhiteSpace(c))
                     {
-                        types.Add(match.Groups[1].Value);
-                        pending.Clear();
+                        i++;
+                        continue;
                     }
-                    else if (line.Contains('{') || line.Contains(';'))
+
+                    // Skip single-line or multi-line attribute lists (including nested brackets/braces).
+                    if (c == '[')
                     {
-                        pending.Clear();
+                        SkipAttributeBlock(stripped, ref i);
+                        continue;
                     }
                 }
-            }
-            else
-            {
-                pending.Clear();
+
+                if (c == '{')
+                {
+                    string candidate = pending.ToString().Trim();
+                    pending.Clear();
+                    braceDepth++;
+                    if (NamespaceDeclPattern.IsMatch(candidate))
+                    {
+                        namespaceDepth = braceDepth;
+                    }
+                    else if (TryMatchTopLevelType(candidate, out string typeName))
+                    {
+                        types.Add(typeName);
+                    }
+                    i++;
+                    continue;
+                }
+
+                if (c == ';')
+                {
+                    string candidate = pending.ToString().Trim();
+                    pending.Clear();
+                    if (TryMatchTopLevelType(candidate, out string typeName))
+                        types.Add(typeName);
+                    i++;
+                    continue;
+                }
+
+                if (c == '}')
+                {
+                    pending.Clear();
+                    if (braceDepth > 0) braceDepth--;
+                    if (braceDepth < namespaceDepth) namespaceDepth = braceDepth;
+                    i++;
+                    continue;
+                }
+
+                pending.Append(c);
+                i++;
+                continue;
             }
 
-            foreach (char ch in line)
+            if (c == '{')
             {
-                if (ch == '{') depth++;
-                else if (ch == '}' && depth > 0) depth--;
+                braceDepth++;
             }
+            else if (c == '}')
+            {
+                if (braceDepth > 0) braceDepth--;
+                if (braceDepth < namespaceDepth) namespaceDepth = braceDepth;
+            }
+            i++;
         }
 
         return types.Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    private static string StripLeadingAttributes(string line)
+    private static bool TryMatchTopLevelType(string candidate, out string typeName)
     {
-        int i = 0;
-        while (i < line.Length && line[i] == '[')
+        var typeMatch = TopLevelTypeDeclPattern.Match(candidate);
+        if (typeMatch.Success)
         {
-            int bracketDepth = 0;
-            while (i < line.Length)
+            typeName = typeMatch.Groups[1].Value;
+            return true;
+        }
+
+        var delegateMatch = TopLevelDelegateDeclPattern.Match(candidate);
+        if (delegateMatch.Success && TryExtractDelegateName(delegateMatch.Groups[1].Value, out typeName))
+            return true;
+
+        typeName = string.Empty;
+        return false;
+    }
+
+    private static bool TryExtractDelegateName(string afterDelegate, out string delegateName)
+    {
+        delegateName = string.Empty;
+        int i = 0;
+        int length = afterDelegate.Length;
+
+        static void SkipWhitespace(string s, ref int pos)
+        {
+            while (pos < s.Length && char.IsWhiteSpace(s[pos])) pos++;
+        }
+
+        static bool TryReadWord(string s, ref int pos, out string word)
+        {
+            int start = pos;
+            if (pos < s.Length && s[pos] == '@') pos++;
+            if (pos < s.Length && (char.IsLetter(s[pos]) || s[pos] == '_'))
             {
-                if (line[i] == '[') bracketDepth++;
-                else if (line[i] == ']')
+                pos++;
+                while (pos < s.Length && (char.IsLetterOrDigit(s[pos]) || s[pos] == '_')) pos++;
+                word = s[start..pos];
+                return true;
+            }
+            pos = start;
+            word = string.Empty;
+            return false;
+        }
+
+        static bool SkipBalanced(string s, ref int pos, char open, char close)
+        {
+            if (pos >= s.Length || s[pos] != open) return false;
+            int depth = 0;
+            while (pos < s.Length)
+            {
+                if (s[pos] == open) depth++;
+                else if (s[pos] == close)
                 {
-                    bracketDepth--;
-                    if (bracketDepth == 0) { i++; break; }
+                    depth--;
+                    pos++;
+                    if (depth == 0) return true;
+                    continue;
                 }
+                pos++;
+            }
+            return false;
+        }
+
+        while (true)
+        {
+            SkipWhitespace(afterDelegate, ref i);
+            int saved = i;
+            if (TryReadWord(afterDelegate, ref i, out string kw)
+                && (kw.Equals("ref", StringComparison.Ordinal) || kw.Equals("readonly", StringComparison.Ordinal)))
+                continue;
+            i = saved;
+            break;
+        }
+
+        SkipWhitespace(afterDelegate, ref i);
+        if (i >= length) return false;
+
+        if (afterDelegate[i] == '(')
+        {
+            if (!SkipBalanced(afterDelegate, ref i, '(', ')')) return false;
+        }
+        else
+        {
+            if (!TryReadWord(afterDelegate, ref i, out _)) return false;
+            while (true)
+            {
+                SkipWhitespace(afterDelegate, ref i);
+                if (i + 1 < length && afterDelegate[i] == ':' && afterDelegate[i + 1] == ':')
+                {
+                    i += 2;
+                    SkipWhitespace(afterDelegate, ref i);
+                    if (!TryReadWord(afterDelegate, ref i, out _)) return false;
+                }
+                else if (i < length && afterDelegate[i] == '.')
+                {
+                    i++;
+                    SkipWhitespace(afterDelegate, ref i);
+                    if (!TryReadWord(afterDelegate, ref i, out _)) return false;
+                }
+                else if (i < length && afterDelegate[i] == '<')
+                {
+                    if (!SkipBalanced(afterDelegate, ref i, '<', '>')) return false;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+
+        while (true)
+        {
+            SkipWhitespace(afterDelegate, ref i);
+            if (i < length && (afterDelegate[i] == '?' || afterDelegate[i] == '*'))
+            {
                 i++;
             }
-            while (i < line.Length && char.IsWhiteSpace(line[i])) i++;
+            else if (i < length && afterDelegate[i] == '[')
+            {
+                if (!SkipBalanced(afterDelegate, ref i, '[', ']')) return false;
+            }
+            else
+            {
+                break;
+            }
         }
-        return line[i..];
+
+        SkipWhitespace(afterDelegate, ref i);
+        if (!TryReadWord(afterDelegate, ref i, out string rawName)) return false;
+        string cleanName = rawName.StartsWith('@') ? rawName[1..] : rawName;
+
+        SkipWhitespace(afterDelegate, ref i);
+        if (i < length && (afterDelegate[i] == '<' || afterDelegate[i] == '('))
+        {
+            delegateName = cleanName;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void SkipAttributeBlock(string text, ref int i)
+    {
+        int bracketDepth = 0;
+        while (i < text.Length)
+        {
+            if (text[i] == '[') bracketDepth++;
+            else if (text[i] == ']')
+            {
+                bracketDepth--;
+                if (bracketDepth == 0)
+                {
+                    i++;
+                    return;
+                }
+            }
+            i++;
+        }
     }
 }
