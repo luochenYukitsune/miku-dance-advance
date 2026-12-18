@@ -288,6 +288,8 @@ const
   CheckShell = 0;
   ApplyShell = 1;
   RemoveShell = 2;
+  CP_UTF8 = 65001;
+  MB_ERR_INVALID_CHARS = $00000008;
 
 var
   UserDataPage: TInputDirWizardPage;
@@ -320,14 +322,14 @@ begin
   if (Length(Value) >= 3) and (Ord(Value[1]) = $EF) and (Ord(Value[2]) = $BB) and (Ord(Value[3]) = $BF) then
     Value := Copy(Value, 4, Length(Value) - 3);
   if Length(Value) = 0 then Exit;
-  Len := MultiByteToWideChar(65001, 0, Value, Length(Value), '', 0);
+  Len := MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Value, Length(Value), '', 0);
   if Len <= 0 then
   begin
     Result := String(Value);
     Exit;
   end;
   SetLength(Result, Len);
-  if MultiByteToWideChar(65001, 0, Value, Length(Value), Result, Len) <= 0 then
+  if MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Value, Length(Value), Result, Len) <= 0 then
     Result := String(Value);
 end;
 
@@ -341,12 +343,13 @@ begin
   if not LoadStringFromFile(ExpandConstant('{tmp}\' + TempFileName), LicenseText) then
     RaiseException(LoadError);
   Result := CreateOutputMsgMemoPage(AfterID, Title, Description, Prompt, DecodeUtf8(LicenseText));
-  Result.RichEditViewer.Height := Result.SurfaceHeight - Result.RichEditViewer.Top - ScaleY(36);
+  Result.RichEditViewer.Height := Result.SurfaceHeight - Result.RichEditViewer.Top - ScaleY(44);
   AcceptCheckBox := TNewCheckBox.Create(Result);
   AcceptCheckBox.Parent := Result.Surface;
-  AcceptCheckBox.Top := Result.SurfaceHeight - ScaleY(28);
+  AcceptCheckBox.Top := Result.SurfaceHeight - ScaleY(36);
   AcceptCheckBox.Width := Result.SurfaceWidth;
-  AcceptCheckBox.Height := ScaleY(20);
+  AcceptCheckBox.Height := ScaleY(32);
+  AcceptCheckBox.WordWrap := True;
   AcceptCheckBox.Caption := AcceptCaption;
 end;
 

@@ -74,8 +74,10 @@ if (-not (Test-Path -LiteralPath $rejectLog -PathType Leaf) -or
     -not (Select-String -LiteralPath $rejectLog -SimpleMatch '/ACCEPTTHIRDPARTYLICENSES=yes' -Quiet)) {
     throw '第三方专有运行库条款拒绝日志缺少 /ACCEPTTHIRDPARTYLICENSES=yes 提示。'
 }
-if (Test-Path -LiteralPath (Join-Path $app 'Mda.App.exe')) {
-    throw '第三方专有运行库条款被拒绝后不应写入任何安装文件。'
+if (Test-Path -LiteralPath $app) {
+    $leaked = @(Get-ChildItem -LiteralPath $app -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty FullName)
+    $detail = if ($leaked.Count -gt 0) { "（发现：$($leaked -join ', ')）" } else { '' }
+    throw "第三方专有运行库条款被拒绝后不应创建安装目录或写入任何文件：$app$detail"
 }
 
 $argsList = @('/VERYSILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=chinesesimplified',
