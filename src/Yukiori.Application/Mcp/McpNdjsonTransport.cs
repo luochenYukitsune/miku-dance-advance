@@ -41,7 +41,6 @@ public sealed class McpNdjsonTransportOptions
 public sealed class McpNdjsonTransport : IAsyncDisposable, IDisposable
 {
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-    private static readonly byte[] NewLineBytes = [(byte)'\n'];
 
     private readonly Stream _input;
     private readonly Stream _output;
@@ -54,6 +53,7 @@ public sealed class McpNdjsonTransport : IAsyncDisposable, IDisposable
     private int _readOffset;
     private int _readCount;
     private int _disposed;
+    private int _writeGateRefCount = 1;
 
     public McpNdjsonTransport(
         Stream input,
@@ -78,7 +78,8 @@ public sealed class McpNdjsonTransport : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// Reads and dispatches at most one non-empty NDJSON line.
-    /// Returns false when EOF is reached or the transport is disposed.
+    /// Returns <see langword="false"/> when EOF is reached. Throws <see cref="ObjectDisposedException"/>
+    /// if the transport has already been disposed. Callers must serialize reads (single-reader contract).
     /// </summary>
     public async Task<bool> PumpNextMessageAsync(CancellationToken cancellationToken = default)
     {
@@ -117,13 +118,17 @@ public sealed class McpNdjsonTransport : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// Continuously pumps NDJSON frames until EOF or cancellation.
+    /// Throws <see cref="OperationCanceledException"/> when <paramref name="cancellationToken"/> is cancelled.
+    /// Callers must not invoke <see cref="RunAsync"/> concurrently with <see cref="PumpNextMessageAsync"/>.
     /// </summary>
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        while (!cancellationToken.IsCancellationRequested)
+        while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             bool progressed = await PumpNextMessageAsync(cancellationToken).ConfigureAwait(false);
             if (!progressed)
                 break;
@@ -135,12 +140,18 @@ public sealed class McpNdjsonTransport : IAsyncDisposable, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        _session.Close();
-        _writeGate.Dispose();
-        if (!_leaveOpen)
+        try
         {
-            _input.Dispose();
-            _output.Dispose();
+            _session.Close();
+            if (!_leaveOpen)
+            {
+                _input.Dispose();
+                _output.Dispose();
+            }
+        }
+        finally
+        {
+            ReleaseWriteGateRef();
         }
     }
 
@@ -149,12 +160,18 @@ public sealed class McpNdjsonTransport : IAsyncDisposable, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        _session.Close();
-        _writeGate.Dispose();
-        if (!_leaveOpen)
+        try
         {
-            await _input.DisposeAsync().ConfigureAwait(false);
-            await _output.DisposeAsync().ConfigureAwait(false);
+            _session.Close();
+            if (!_leaveOpen)
+            {
+                await _input.DisposeAsync().ConfigureAwait(false);
+                await _output.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            ReleaseWriteGateRef();
         }
     }
 
@@ -191,7 +208,7 @@ public sealed class McpNdjsonTransport : IAsyncDisposable, IDisposable
 
             if (!exceeded && chunkLength > 0)
             {
-                if (lineBuffer.Length + chunkLength > _options.MaxLineBytes + 1)
+                if (lineBuffer.Length + chunkLength > (long)_options.MaxLineBytes + 1L)
                 {
                     exceeded = true;
                 }
@@ -217,20 +234,64 @@ public sealed class McpNdjsonTransport : IAsyncDisposable, IDisposable
         }
     }
 
-    private async Task WriteLineAsync(string singleLineJson, CancellationToken cancellationToken)
+    /// <summary>
+    /// Writes a single-line UTF-8 JSON frame terminated by LF (<c>'\n'</c>) in one atomic write.
+    /// Rejects payloads containing raw CR or LF characters to prevent NDJSON frame splitting/injection.
+    /// </summary>
+    public async Task WriteLineAsync(string singleLineJson, CancellationToken cancellationToken = default)
     {
-        byte[] payload = StrictUtf8.GetBytes(singleLineJson);
-        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(singleLineJson);
+        if (singleLineJson.AsSpan().IndexOfAny('\r', '\n') >= 0)
+        {
+            throw new InvalidOperationException(
+                "NDJSON transport frame must be a single line and must not contain CR ('\\r') or LF ('\\n') characters.");
+        }
+
+        if (!TryAcquireWriteGateRef())
+            throw new ObjectDisposedException(nameof(McpNdjsonTransport));
+
         try
         {
-            await _output.WriteAsync(payload.AsMemory(), cancellationToken).ConfigureAwait(false);
-            await _output.WriteAsync(NewLineBytes.AsMemory(), cancellationToken).ConfigureAwait(false);
-            await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+            int payloadByteCount = StrictUtf8.GetByteCount(singleLineJson);
+            byte[] frame = new byte[payloadByteCount + 1];
+            StrictUtf8.GetBytes(singleLineJson, frame.AsSpan(0, payloadByteCount));
+            frame[payloadByteCount] = (byte)'\n';
+
+            await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                await _output.WriteAsync(frame.AsMemory(), cancellationToken).ConfigureAwait(false);
+                await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _writeGate.Release();
+            }
         }
         finally
         {
-            _writeGate.Release();
+            ReleaseWriteGateRef();
         }
+    }
+
+    private bool TryAcquireWriteGateRef()
+    {
+        while (true)
+        {
+            int current = Volatile.Read(ref _writeGateRefCount);
+            if (current <= 0 || Volatile.Read(ref _disposed) != 0)
+                return false;
+
+            if (Interlocked.CompareExchange(ref _writeGateRefCount, current + 1, current) == current)
+                return true;
+        }
+    }
+
+    private void ReleaseWriteGateRef()
+    {
+        if (Interlocked.Decrement(ref _writeGateRefCount) == 0)
+            _writeGate.Dispose();
     }
 
     private static ReadOnlyMemory<byte> TrimTrailingCarriageReturn(MemoryStream buffer)

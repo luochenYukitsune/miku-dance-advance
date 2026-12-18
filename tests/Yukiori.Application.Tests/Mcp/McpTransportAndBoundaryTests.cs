@@ -107,7 +107,9 @@ public sealed class McpTransportAndBoundaryTests
             {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scene.delete_model","arguments":{"modelId":"miku","force":true}}}
             """,
             ct);
-        string challengeId = JsonDocument.Parse(chResp!).RootElement.GetProperty("error").GetProperty("data").GetProperty("challengeId").GetString()!;
+        string challengeId;
+        using (JsonDocument chDoc = JsonDocument.Parse(chResp!))
+            challengeId = chDoc.RootElement.GetProperty("error").GetProperty("data").GetProperty("challengeId").GetString()!;
 
         using var input = new MemoryStream();
         using var output = new MemoryStream();
@@ -120,6 +122,86 @@ public sealed class McpTransportAndBoundaryTests
         Assert.Equal(McpSessionState.Closed, harness.Session.State);
         Assert.True(harness.ConfirmationStore.TryGetChallenge(challengeId, out McpConfirmationChallenge? afterDispose));
         Assert.Equal(McpConfirmationState.Cancelled, afterDispose!.State);
+    }
+
+    [Fact]
+    public async Task McpErrorNormalizesMultilineDataJsonAndTransportRejectsNewlineFrames()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string indentedData = "{\r\n  \"reason\": \"line1\\nline2\",\r\n  \"nested\": {\n    \"code\": 42\n  }\r\n}";
+        var multilineErr = new McpError(McpErrorCode.InvalidParams, "Bad input", indentedData);
+        var compactErr = new McpError(McpErrorCode.InvalidParams, "Bad input", "{\"reason\":\"line1\\nline2\",\"nested\":{\"code\":42}}");
+
+        Assert.NotNull(multilineErr.DataJson);
+        Assert.DoesNotContain('\r', multilineErr.DataJson!);
+        Assert.DoesNotContain('\n', multilineErr.DataJson!);
+        Assert.Equal(compactErr, multilineErr);
+        Assert.Equal(compactErr.GetHashCode(), multilineErr.GetHashCode());
+
+        // Serialized JSON-RPC error object contains zero raw CR/LF bytes.
+        using var errBuf = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(errBuf, new JsonWriterOptions { Indented = false }))
+            multilineErr.WriteJsonRpcErrorObject(writer);
+        string serializedErr = Encoding.UTF8.GetString(errBuf.ToArray());
+        Assert.DoesNotContain('\r', serializedErr);
+        Assert.DoesNotContain('\n', serializedErr);
+
+        // McpNdjsonTransport.WriteLineAsync enforces single-line NDJSON framing and rejects raw CR/LF.
+        using var harness = new McpJsonRpcDispatcherTests.DispatcherHarness(McpAuthorizationPolicy.ReadOnly);
+        using var input = new MemoryStream();
+        using var output = new MemoryStream();
+        await using var transport = new McpNdjsonTransport(input, output, harness.Dispatcher, harness.Session, leaveOpen: true);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => transport.WriteLineAsync("{\"a\":1}\n{\"b\":2}", ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => transport.WriteLineAsync("{\"a\":1}\r{\"b\":2}", ct));
+        Assert.Equal(0, output.Length);
+
+        // Writing a valid single-line JSON error frame emits exactly one LF-terminated NDJSON line.
+        await transport.WriteLineAsync(serializedErr, ct);
+        string written = Encoding.UTF8.GetString(output.ToArray());
+        Assert.EndsWith("\n", written, StringComparison.Ordinal);
+        string[] lines = written.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Single(lines);
+        Assert.DoesNotContain('\r', lines[0]);
+    }
+
+    [Fact]
+    public async Task NdjsonTransportHandlesIntMaxLineBytesCancellationAndSessionStateMachineBoundaries()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var harness = new McpJsonRpcDispatcherTests.DispatcherHarness(McpAuthorizationPolicy.ReadOnly);
+
+        // MaxLineBytes == int.MaxValue must not overflow MaxLineBytes + 1 into negative.
+        byte[] pingBytes = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n");
+        using var input = new MemoryStream(pingBytes);
+        using var output = new MemoryStream();
+        var maxOptions = new McpNdjsonTransportOptions(maxLineBytes: int.MaxValue, closeSessionOnEof: false);
+        await using (var transport = new McpNdjsonTransport(input, output, harness.Dispatcher, harness.Session, maxOptions, leaveOpen: true))
+        {
+            await transport.RunAsync(ct);
+
+            // Already-cancelled token throws OperationCanceledException instead of silently returning.
+            using var cancelledCts = new CancellationTokenSource();
+            cancelledCts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => transport.RunAsync(cancelledCts.Token));
+        }
+
+        string[] lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Single(lines);
+        using (JsonDocument okDoc = JsonDocument.Parse(lines[0]))
+            Assert.True(okDoc.RootElement.TryGetProperty("result", out _));
+
+        // Standalone McpSession state machine: overly long unsupported protocolVersion is truncated, and closed session returns SessionClosed first.
+        using var standaloneSession = new McpSession("caller-boundary");
+        string veryLongVersion = new('9', 200);
+        Assert.False(standaloneSession.TryBeginInitialize(veryLongVersion, clientInfo: null, out McpError? versionErr));
+        Assert.Equal(McpErrorCode.UnsupportedProtocolVersion, versionErr!.Code);
+        Assert.True(versionErr.Message.Length < 180, $"Expected truncated protocolVersion error message, got length {versionErr.Message.Length}.");
+        Assert.Contains("...", versionErr.Message, StringComparison.Ordinal);
+
+        Assert.True(standaloneSession.Close());
+        Assert.False(standaloneSession.TryBeginInitialize("invalid-after-close", clientInfo: null, out McpError? closedErr));
+        Assert.Equal(McpErrorCode.SessionClosed, closedErr!.Code);
     }
 
     [Fact]
@@ -179,6 +261,21 @@ public sealed class McpTransportAndBoundaryTests
         Assert.NotEmpty(mcpTypes);
         foreach (Type type in mcpTypes)
         {
+            if (type.BaseType is not null)
+                AssertAllowedDependencyType(type.BaseType, $"{type.Name} base");
+
+            foreach (Type iface in type.GetInterfaces())
+                AssertAllowedDependencyType(iface, $"{type.Name} interface");
+
+            foreach (ConstructorInfo ctor in type.GetConstructors(BindingFlags.Public | BindingFlags.Instance))
+            {
+                foreach (ParameterInfo param in ctor.GetParameters())
+                    AssertAllowedDependencyType(param.ParameterType, $"{type.Name}..ctor({param.Name})");
+            }
+
+            foreach (FieldInfo field in type.GetFields(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static))
+                AssertAllowedDependencyType(field.FieldType, $"{type.Name}.{field.Name}");
+
             foreach (PropertyInfo prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static))
                 AssertAllowedDependencyType(prop.PropertyType, $"{type.Name}.{prop.Name}");
 

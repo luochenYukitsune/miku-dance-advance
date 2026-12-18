@@ -131,6 +131,23 @@ public sealed class McpConfirmationTokenStoreTests
         Assert.False(store.TryConsumeApprovedToken(approvedToDeny.ChallengeId, approval.PlaintextToken!, binding, out _, out McpError? revokedErr));
         Assert.Equal(McpErrorCode.ConfirmationDenied, revokedErr!.Code);
 
+        // Direct single-challenge Cancel on Pending and Approved clears prior approver DecisionBy.
+        McpConfirmationChallenge pendingToCancel = store.CreateChallenge(binding);
+        McpConfirmationDecisionResult cancelPending = store.Cancel(pendingToCancel.ChallengeId, "Manual cancel.");
+        Assert.True(cancelPending.Succeeded);
+        Assert.Equal(McpConfirmationState.Cancelled, cancelPending.Challenge!.State);
+        Assert.Null(cancelPending.Challenge.DecisionBy);
+
+        McpConfirmationChallenge approvedToCancel = store.CreateChallenge(binding);
+        McpConfirmationApprovalResult approvedBeforeCancel = store.Approve(approvedToCancel.ChallengeId, "host-operator");
+        Assert.True(approvedBeforeCancel.Succeeded);
+        McpConfirmationDecisionResult cancelApproved = store.Cancel(approvedToCancel.ChallengeId, "Host aborted.");
+        Assert.True(cancelApproved.Succeeded);
+        Assert.Equal(McpConfirmationState.Cancelled, cancelApproved.Challenge!.State);
+        Assert.Null(cancelApproved.Challenge.DecisionBy);
+        Assert.False(store.TryConsumeApprovedToken(approvedToCancel.ChallengeId, approvedBeforeCancel.PlaintextToken!, binding, out _, out McpError? singleCancelErr));
+        Assert.Equal(McpErrorCode.ConfirmationCancelled, singleCancelErr!.Code);
+
         // CancelForSession cancels all pending and approved unconsumed challenges for that session only.
         McpConfirmationChallenge sess1Challenge = store.CreateChallenge(CreateBinding(sessionId: "sess-a"));
         McpConfirmationApprovalResult sess1Approved = store.Approve(sess1Challenge.ChallengeId, "host-operator");
@@ -139,6 +156,9 @@ public sealed class McpConfirmationTokenStoreTests
 
         int cancelled = store.CancelForSession("sess-a");
         Assert.Equal(1, cancelled);
+
+        Assert.True(store.TryGetChallenge(sess1Challenge.ChallengeId, out McpConfirmationChallenge? sess1Snap));
+        Assert.Null(sess1Snap!.DecisionBy);
 
         Assert.False(store.TryConsumeApprovedToken(sess1Challenge.ChallengeId, sess1Approved.PlaintextToken!, CreateBinding(sessionId: "sess-a"), out _, out McpError? cancelErr));
         Assert.Equal(McpErrorCode.ConfirmationCancelled, cancelErr!.Code);
@@ -169,6 +189,9 @@ public sealed class McpConfirmationTokenStoreTests
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.False(store.TryConsumeApprovedToken(ch2.ChallengeId, okApprove.PlaintextToken!, binding, out _, out McpError? expiredConsume));
         Assert.Equal(McpErrorCode.ConfirmationExpired, expiredConsume!.Code);
+        Assert.True(store.TryGetChallenge(ch2.ChallengeId, out McpConfirmationChallenge? expiredSnap));
+        Assert.Equal(McpConfirmationState.Expired, expiredSnap!.State);
+        Assert.Null(expiredSnap.DecisionBy);
     }
 
     [Fact]
@@ -211,6 +234,9 @@ public sealed class McpConfirmationTokenStoreTests
         Assert.False(store.TryConsumeApprovedToken(challenge.ChallengeId, token, binding with { ExpectedRevision = 4 }, out _, out McpError? e7));
         Assert.Equal(McpErrorCode.ConfirmationInvalid, e7!.Code);
 
+        Assert.False(store.TryConsumeApprovedToken(challenge.ChallengeId, token, binding with { RequiredScopes = CommandScopeSet.Of(McpScopes.SceneWrite) }, out _, out McpError? e8));
+        Assert.Equal(McpErrorCode.ConfirmationInvalid, e8!.Code);
+
         // Original intact binding + token still works once
         Assert.True(store.TryConsumeApprovedToken(challenge.ChallengeId, token, binding, out _, out _));
     }
@@ -236,6 +262,94 @@ public sealed class McpConfirmationTokenStoreTests
         Assert.True(store.TryGetChallenge(t3.ChallengeId, out _));
         Assert.True(store.TryGetChallenge(active.ChallengeId, out McpConfirmationChallenge? stillActive));
         Assert.Equal(McpConfirmationState.Pending, stillActive!.State);
+    }
+
+    [Fact]
+    public void CreateChallengeSweepsUnaccessedExpiredEntriesAndBoundsMemory()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero));
+        var store = new McpConfirmationTokenStore(
+            clock,
+            defaultTtl: TimeSpan.FromSeconds(10),
+            maxTerminalEntries: 3,
+            maxActiveChallenges: 16,
+            maxActiveChallengesPerSession: 16);
+        McpConfirmationRequestBinding binding = CreateBinding();
+
+        var firstWaveIds = new List<string>();
+        for (int i = 0; i < 10; i++)
+            firstWaveIds.Add(store.CreateChallenge(binding).ChallengeId);
+
+        Assert.Equal(10, store.ActiveCount);
+        Assert.Equal(10, store.TrackedEntryCount);
+
+        // Advance past TTL without touching any challenge in the first wave.
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        // Creating one new challenge sweeps all 10 expired challenges into terminal state and evicts down to maxTerminalEntries=3.
+        McpConfirmationChallenge fresh = store.CreateChallenge(binding);
+        Assert.Equal(McpConfirmationState.Pending, fresh.State);
+        Assert.Equal(1, store.ActiveCount);
+        Assert.Equal(4, store.TrackedEntryCount); // 1 active + 3 retained terminal entries.
+
+        // Oldest 7 unaccessed expired entries were evicted from memory.
+        for (int i = 0; i < 7; i++)
+            Assert.False(store.TryGetChallenge(firstWaveIds[i], out _));
+
+        // Most recent 3 expired entries remain queryable as Expired.
+        for (int i = 7; i < 10; i++)
+        {
+            Assert.True(store.TryGetChallenge(firstWaveIds[i], out McpConfirmationChallenge? expired));
+            Assert.Equal(McpConfirmationState.Expired, expired!.State);
+        }
+    }
+
+    [Fact]
+    public void CreateChallengeEnforcesGlobalAndPerSessionActiveLimits()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero));
+        var store = new McpConfirmationTokenStore(
+            clock,
+            defaultTtl: TimeSpan.FromSeconds(30),
+            maxTerminalEntries: 8,
+            maxActiveChallenges: 3,
+            maxActiveChallengesPerSession: 2);
+        IMcpConfirmationChallengeGate clientGate = store.AsClientGate();
+
+        McpConfirmationRequestBinding sessA = CreateBinding(sessionId: "sess-a");
+        McpConfirmationRequestBinding sessB = CreateBinding(sessionId: "sess-b");
+
+        Assert.True(clientGate.TryCreateChallenge(sessA, out McpConfirmationChallenge? a1, out McpError? errA1));
+        Assert.Null(errA1);
+        Assert.True(clientGate.TryCreateChallenge(sessA, out McpConfirmationChallenge? a2, out McpError? errA2));
+        Assert.Null(errA2);
+
+        // Third active challenge in sess-a hits per-session limit (2).
+        Assert.False(clientGate.TryCreateChallenge(sessA, out McpConfirmationChallenge? a3, out McpError? errA3));
+        Assert.Null(a3);
+        Assert.Equal(McpErrorCode.ConfirmationLimitExceeded, errA3!.Code);
+        Assert.Throws<InvalidOperationException>(() => clientGate.CreateChallenge(sessA));
+
+        // Approving a1 keeps it active (still counts toward active cap).
+        Assert.True(store.Approve(a1!.ChallengeId, "host").Succeeded);
+        Assert.False(clientGate.TryCreateChallenge(sessA, out _, out McpError? stillAtLimitErr));
+        Assert.Equal(McpErrorCode.ConfirmationLimitExceeded, stillAtLimitErr!.Code);
+
+        // sess-b can take the 3rd global active slot, then hits global cap (3).
+        Assert.True(clientGate.TryCreateChallenge(sessB, out McpConfirmationChallenge? b1, out _));
+        Assert.Equal(3, store.ActiveCount);
+
+        Assert.False(clientGate.TryCreateChallenge(sessB, out _, out McpError? globalCapErr));
+        Assert.Equal(McpErrorCode.ConfirmationLimitExceeded, globalCapErr!.Code);
+
+        // Cancelling a2 frees a slot for sess-a; advancing past TTL frees all slots automatically.
+        Assert.True(store.Cancel(a2!.ChallengeId).Succeeded);
+        Assert.Equal(2, store.ActiveCount);
+        Assert.True(clientGate.TryCreateChallenge(sessA, out _, out _));
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.True(clientGate.TryCreateChallenge(sessB, out _, out _));
+        Assert.Equal(1, store.ActiveCount);
     }
 
     internal sealed class ManualTimeProvider(DateTimeOffset startUtc) : TimeProvider

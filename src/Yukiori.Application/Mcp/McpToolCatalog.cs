@@ -143,6 +143,8 @@ public sealed class McpToolDescriptor
         bool supportsIdempotency = true)
     {
         ValidateToolName(name, nameof(name));
+        if (version.Major < 1)
+            throw new ArgumentOutOfRangeException(nameof(version), version, "Tool version must have Major >= 1.");
         if (string.IsNullOrWhiteSpace(description))
             throw new ArgumentException("Tool description must not be blank.", nameof(description));
         ArgumentNullException.ThrowIfNull(requiredScopes);
@@ -178,23 +180,35 @@ public sealed class McpToolDescriptor
     {
         ArgumentNullException.ThrowIfNull(canonicalArgumentsJson);
 
-        using JsonDocument schemaDoc = JsonDocument.Parse(InputSchemaJson);
-        using JsonDocument argsDoc = JsonDocument.Parse(canonicalArgumentsJson);
-
-        if (argsDoc.RootElement.ValueKind != JsonValueKind.Object)
+        JsonDocument argsDoc;
+        try
         {
-            error = new McpError(McpErrorCode.InvalidParams, $"Tool '{Name}' arguments must be a JSON object.");
+            argsDoc = JsonDocument.Parse(canonicalArgumentsJson);
+        }
+        catch (JsonException ex)
+        {
+            error = new McpError(McpErrorCode.InvalidParams, $"Arguments for tool '{Name}' are not valid JSON: {ex.Message}");
             return false;
         }
 
-        if (!TryValidateObjectAgainstSchema(argsDoc.RootElement, schemaDoc.RootElement, "$", out string? reason))
+        using (argsDoc)
         {
-            error = new McpError(McpErrorCode.InvalidParams, $"Arguments for tool '{Name}' failed schema validation: {reason}");
-            return false;
-        }
+            if (argsDoc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = new McpError(McpErrorCode.InvalidParams, $"Tool '{Name}' arguments must be a JSON object.");
+                return false;
+            }
 
-        error = null;
-        return true;
+            using JsonDocument schemaDoc = JsonDocument.Parse(InputSchemaJson);
+            if (!TryValidateObjectAgainstSchema(argsDoc.RootElement, schemaDoc.RootElement, "$", out string? reason))
+            {
+                error = new McpError(McpErrorCode.InvalidParams, $"Arguments for tool '{Name}' failed schema validation: {reason}");
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
     }
 
     private static void ValidateToolName(string name, string paramName)
@@ -294,11 +308,10 @@ public sealed class McpToolDescriptor
 
         if (schema.TryGetProperty("enum", out JsonElement enumEl) && enumEl.ValueKind == JsonValueKind.Array)
         {
-            string rawValue = value.GetRawText();
             bool matched = false;
             foreach (JsonElement candidate in enumEl.EnumerateArray())
             {
-                if (string.Equals(candidate.GetRawText(), rawValue, StringComparison.Ordinal))
+                if (JsonElementsEqual(candidate, value))
                 {
                     matched = true;
                     break;
@@ -331,23 +344,10 @@ public sealed class McpToolDescriptor
                 return false;
             }
         }
-        else if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal numeric))
+        else if (value.ValueKind == JsonValueKind.Number)
         {
-            if (schema.TryGetProperty("minimum", out JsonElement minEl) &&
-                minEl.TryGetDecimal(out decimal minVal) &&
-                numeric < minVal)
-            {
-                reason = $"Property '{path}' value ({numeric}) is less than minimum ({minVal}).";
+            if (!TryValidateNumberBounds(value, schema, path, out reason))
                 return false;
-            }
-
-            if (schema.TryGetProperty("maximum", out JsonElement maxEl) &&
-                maxEl.TryGetDecimal(out decimal maxVal) &&
-                numeric > maxVal)
-            {
-                reason = $"Property '{path}' value ({numeric}) exceeds maximum ({maxVal}).";
-                return false;
-            }
         }
         else if (value.ValueKind == JsonValueKind.Object)
         {
@@ -356,6 +356,152 @@ public sealed class McpToolDescriptor
 
         reason = null;
         return true;
+    }
+
+    private static bool TryValidateNumberBounds(
+        JsonElement value,
+        JsonElement schema,
+        string path,
+        out string? reason)
+    {
+        bool hasMin = schema.TryGetProperty("minimum", out JsonElement minEl) && minEl.ValueKind == JsonValueKind.Number;
+        bool hasMax = schema.TryGetProperty("maximum", out JsonElement maxEl) && maxEl.ValueKind == JsonValueKind.Number;
+        if (!hasMin && !hasMax)
+        {
+            reason = null;
+            return true;
+        }
+
+        if (hasMin)
+        {
+            if (!TryCompareJsonNumbers(value, minEl, out int minCmp))
+            {
+                reason = $"Property '{path}' value ({value.GetRawText()}) is outside the representable finite numeric range.";
+                return false;
+            }
+
+            if (minCmp < 0)
+            {
+                reason = $"Property '{path}' value ({value.GetRawText()}) is less than minimum ({minEl.GetRawText()}).";
+                return false;
+            }
+        }
+
+        if (hasMax)
+        {
+            if (!TryCompareJsonNumbers(value, maxEl, out int maxCmp))
+            {
+                reason = $"Property '{path}' value ({value.GetRawText()}) is outside the representable finite numeric range.";
+                return false;
+            }
+
+            if (maxCmp > 0)
+            {
+                reason = $"Property '{path}' value ({value.GetRawText()}) exceeds maximum ({maxEl.GetRawText()}).";
+                return false;
+            }
+        }
+
+        reason = null;
+        return true;
+    }
+
+    private static bool TryCompareJsonNumbers(JsonElement left, JsonElement right, out int comparison)
+    {
+        if (left.TryGetDecimal(out decimal leftDec) && right.TryGetDecimal(out decimal rightDec))
+        {
+            if (leftDec != rightDec)
+            {
+                comparison = leftDec.CompareTo(rightDec);
+                return true;
+            }
+
+            // Guard against sub-decimal tiny non-zero values (e.g. -1e-30 vs 0) rounding to 0m.
+            if (leftDec == 0m &&
+                left.TryGetDouble(out double leftZeroDouble) &&
+                right.TryGetDouble(out double rightZeroDouble) &&
+                double.IsFinite(leftZeroDouble) &&
+                double.IsFinite(rightZeroDouble))
+            {
+                comparison = leftZeroDouble.CompareTo(rightZeroDouble);
+                return true;
+            }
+
+            comparison = 0;
+            return true;
+        }
+
+        if (left.TryGetDouble(out double leftDouble) &&
+            right.TryGetDouble(out double rightDouble) &&
+            double.IsFinite(leftDouble) &&
+            double.IsFinite(rightDouble))
+        {
+            comparison = leftDouble.CompareTo(rightDouble);
+            return true;
+        }
+
+        comparison = 0;
+        return false;
+    }
+
+    private static bool JsonElementsEqual(JsonElement left, JsonElement right)
+    {
+        if (left.ValueKind != right.ValueKind)
+            return false;
+
+        switch (left.ValueKind)
+        {
+            case JsonValueKind.Null:
+            case JsonValueKind.True:
+            case JsonValueKind.False:
+                return true;
+
+            case JsonValueKind.String:
+                return string.Equals(left.GetString(), right.GetString(), StringComparison.Ordinal);
+
+            case JsonValueKind.Number:
+                return TryCompareJsonNumbers(left, right, out int cmp)
+                    ? cmp == 0
+                    : string.Equals(left.GetRawText(), right.GetRawText(), StringComparison.Ordinal);
+
+            case JsonValueKind.Array:
+            {
+                int count = left.GetArrayLength();
+                if (count != right.GetArrayLength())
+                    return false;
+
+                for (int i = 0; i < count; i++)
+                {
+                    if (!JsonElementsEqual(left[i], right[i]))
+                        return false;
+                }
+
+                return true;
+            }
+
+            case JsonValueKind.Object:
+            {
+                int leftCount = 0;
+                foreach (JsonProperty prop in left.EnumerateObject())
+                {
+                    leftCount++;
+                    if (!right.TryGetProperty(prop.Name, out JsonElement rightVal) ||
+                        !JsonElementsEqual(prop.Value, rightVal))
+                    {
+                        return false;
+                    }
+                }
+
+                int rightCount = 0;
+                foreach (JsonProperty _ in right.EnumerateObject())
+                    rightCount++;
+
+                return leftCount == rightCount;
+            }
+
+            default:
+                return string.Equals(left.GetRawText(), right.GetRawText(), StringComparison.Ordinal);
+        }
     }
 
     private static bool MatchesJsonSchemaType(JsonElement value, string expectedType) =>

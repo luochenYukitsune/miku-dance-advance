@@ -6,6 +6,7 @@
 
 using System.Globalization;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Yukiori.Application.Commands;
 
@@ -25,6 +26,11 @@ namespace Yukiori.Application.Mcp;
 public sealed class McpJsonRpcDispatcher
 {
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly JsonWriterOptions CompactRelaxedJsonWriterOptions = new()
+    {
+        Indented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     private readonly UnifiedCommandCoordinator _coordinator;
     private readonly McpToolCatalog _catalog;
@@ -139,17 +145,30 @@ public sealed class McpJsonRpcDispatcher
                 : null;
         }
 
-        return method switch
+        try
         {
-            "initialize" => HandleInitialize(session, hasId, id, hasParams, paramsEl),
-            "notifications/initialized" => HandleInitializedNotification(session, hasId, id),
-            "ping" => HandlePing(session, hasId, id),
-            "tools/list" => HandleToolsList(session, hasId, id),
-            "tools/call" => await HandleToolsCallAsync(session, hasId, id, hasParams, paramsEl, cancellationToken).ConfigureAwait(false),
-            _ => hasId
-                ? FormatErrorResponse(id, new McpError(McpErrorCode.MethodNotFound, $"MCP method '{method}' is not supported."))
-                : null
-        };
+            return method switch
+            {
+                "initialize" => HandleInitialize(session, hasId, id, hasParams, paramsEl),
+                "notifications/initialized" => HandleInitializedNotification(session, hasId, id),
+                "ping" => HandlePing(session, hasId, id),
+                "tools/list" => HandleToolsList(session, hasId, id),
+                "tools/call" => await HandleToolsCallAsync(session, hasId, id, hasParams, paramsEl, cancellationToken).ConfigureAwait(false),
+                _ => hasId
+                    ? FormatErrorResponse(id, new McpError(McpErrorCode.MethodNotFound, $"MCP method '{method}' is not supported."))
+                    : null
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return hasId
+                ? FormatErrorResponse(id, new McpError(McpErrorCode.InternalError, "An internal error occurred while processing the MCP request."))
+                : null;
+        }
     }
 
     private static string? HandleInitialize(
@@ -182,12 +201,16 @@ public sealed class McpJsonRpcDispatcher
                     new McpError(McpErrorCode.InvalidParams, "'initialize' parameter 'clientInfo' must be an object."));
             }
 
-            string clientName = clientInfoEl.TryGetProperty("name", out JsonElement nameEl) && nameEl.ValueKind == JsonValueKind.String
-                ? nameEl.GetString()!
-                : "unknown";
-            string clientVersion = clientInfoEl.TryGetProperty("version", out JsonElement cVerEl) && cVerEl.ValueKind == JsonValueKind.String
-                ? cVerEl.GetString()!
-                : "0.0.0";
+            string? rawClientName = clientInfoEl.TryGetProperty("name", out JsonElement nameEl) && nameEl.ValueKind == JsonValueKind.String
+                ? nameEl.GetString()
+                : null;
+            string clientName = string.IsNullOrWhiteSpace(rawClientName) ? "unknown" : rawClientName.Trim();
+
+            string? rawClientVersion = clientInfoEl.TryGetProperty("version", out JsonElement cVerEl) && cVerEl.ValueKind == JsonValueKind.String
+                ? cVerEl.GetString()
+                : null;
+            string clientVersion = string.IsNullOrWhiteSpace(rawClientVersion) ? "0.0.0" : rawClientVersion.Trim();
+
             clientInfo = new McpPeerInfo(clientName, clientVersion);
         }
 
@@ -384,6 +407,13 @@ public sealed class McpJsonRpcDispatcher
             {
                 writer.WriteString("toolName", tool!.Name);
                 writer.WriteString("policyPreset", session.Policy.Preset.ToString());
+                if (decision.DeniedScopes is { IsEmpty: false })
+                {
+                    writer.WriteStartArray("deniedScopes");
+                    foreach (string scope in decision.DeniedScopes.Scopes)
+                        writer.WriteStringValue(scope);
+                    writer.WriteEndArray();
+                }
                 if (decision.MissingScopes is { IsEmpty: false })
                 {
                     writer.WriteStartArray("missingScopes");
@@ -412,10 +442,12 @@ public sealed class McpJsonRpcDispatcher
 
             if (metadata.Confirmation is null)
             {
-                McpConfirmationChallenge challenge = _confirmationGate.CreateChallenge(binding);
+                if (!_confirmationGate.TryCreateChallenge(binding, out McpConfirmationChallenge? challenge, out McpError? createError))
+                    return FormatErrorResponse(id, createError!);
+
                 string challengeData = McpError.BuildJsonObject(writer =>
                 {
-                    writer.WriteString("challengeId", challenge.ChallengeId);
+                    writer.WriteString("challengeId", challenge!.ChallengeId);
                     writer.WriteString("toolName", challenge.ToolName);
                     writer.WriteString("toolVersion", challenge.ToolVersion.WireFormat);
                     writer.WriteString("riskLevel", tool.RiskLevel.ToString());
@@ -487,8 +519,11 @@ public sealed class McpJsonRpcDispatcher
             return FormatErrorResponse(id, mapped);
         }
 
-        string resultText = string.IsNullOrWhiteSpace(commandResult.ResultJson) ? "{}" : commandResult.ResultJson;
-        bool resultIsValidJson = IsValidJsonDocument(resultText);
+        string rawResultText = string.IsNullOrWhiteSpace(commandResult.ResultJson) ? "{}" : commandResult.ResultJson;
+        using JsonDocument? resultDoc = TryParseJsonDocument(rawResultText);
+        string contentText = resultDoc is not null
+            ? SerializeCompactJson(resultDoc.RootElement)
+            : rawResultText;
 
         return FormatSuccessResponse(id, writer =>
         {
@@ -497,22 +532,30 @@ public sealed class McpJsonRpcDispatcher
             writer.WriteStartArray("content");
             writer.WriteStartObject();
             writer.WriteString("type", "text");
-            writer.WriteString("text", resultText);
+            writer.WriteString("text", contentText);
             writer.WriteEndObject();
             writer.WriteEndArray();
 
             writer.WritePropertyName("structuredContent");
-            if (resultIsValidJson)
+            if (resultDoc is not null && resultDoc.RootElement.ValueKind == JsonValueKind.Object)
             {
-                writer.WriteRawValue(resultText, skipInputValidation: true);
+                resultDoc.RootElement.WriteTo(writer);
+            }
+            else if (resultDoc is not null)
+            {
+                writer.WriteStartObject();
+                writer.WritePropertyName("value");
+                resultDoc.RootElement.WriteTo(writer);
+                writer.WriteEndObject();
             }
             else
             {
                 writer.WriteStartObject();
-                writer.WriteString("text", resultText);
+                writer.WriteString("text", rawResultText);
                 writer.WriteEndObject();
             }
 
+            // Failed command executions are mapped to JSON-RPC error responses above; successful tool responses report isError=false.
             writer.WriteBoolean("isError", false);
 
             writer.WriteStartObject("_meta");
@@ -547,7 +590,7 @@ public sealed class McpJsonRpcDispatcher
         else
         {
             using var buffer = new MemoryStream(128);
-            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = false }))
+            using (var writer = new Utf8JsonWriter(buffer, CompactRelaxedJsonWriterOptions))
             {
                 writer.WriteStartObject();
                 foreach (JsonProperty property in argumentsEl.EnumerateObject())
@@ -751,17 +794,27 @@ public sealed class McpJsonRpcDispatcher
             _ => new McpError(McpErrorCode.ParseError, parseError.Message)
         };
 
-    private static bool IsValidJsonDocument(string text)
+    private static JsonDocument? TryParseJsonDocument(string text)
     {
         try
         {
-            using var _ = JsonDocument.Parse(text);
-            return true;
+            return JsonDocument.Parse(text);
         }
         catch (JsonException)
         {
-            return false;
+            return null;
         }
+    }
+
+    private static string SerializeCompactJson(JsonElement element)
+    {
+        using var stream = new MemoryStream(128);
+        using (var writer = new Utf8JsonWriter(stream, CompactRelaxedJsonWriterOptions))
+        {
+            element.WriteTo(writer);
+        }
+
+        return StrictUtf8.GetString(stream.ToArray());
     }
 
     internal static string FormatErrorResponseJson(McpError error) => FormatErrorResponse(JsonRpcId.Null, error);

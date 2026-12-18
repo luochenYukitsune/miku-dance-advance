@@ -47,7 +47,8 @@ public enum McpAuthorizationDecisionKind
 public sealed record McpAuthorizationDecision(
     McpAuthorizationDecisionKind Kind,
     string Reason,
-    CommandScopeSet? MissingScopes = null);
+    CommandScopeSet? MissingScopes = null,
+    CommandScopeSet? DeniedScopes = null);
 
 /// <summary>
 /// Well-known authorization scopes shared across MCP policies and 5C command envelopes.
@@ -104,6 +105,7 @@ public sealed class McpAuthorizationPolicy
 {
     private static readonly ReadOnlyCollection<string> EmptyToolList = Array.AsReadOnly(Array.Empty<string>());
 
+    private readonly bool _hasAllowedToolFilter;
     private readonly HashSet<string> _allowedTools;
     private readonly HashSet<string> _deniedTools;
     private readonly HashSet<string> _confirmationRequiredTools;
@@ -149,6 +151,7 @@ public sealed class McpAuthorizationPolicy
     public CommandScopeSet DeniedScopes { get; }
     public bool AllowAllScopes { get; }
     public McpToolRiskLevel MaxRiskLevel { get; }
+    public bool HasAllowedToolFilter => _hasAllowedToolFilter;
     public IReadOnlyList<string> AllowedTools { get; }
     public IReadOnlyList<string> DeniedTools { get; }
     public IReadOnlyList<string> ConfirmationRequiredTools { get; }
@@ -175,6 +178,7 @@ public sealed class McpAuthorizationPolicy
         ConfirmationRequiredScopes = confirmationRequiredScopes ?? throw new ArgumentNullException(nameof(confirmationRequiredScopes));
         RequireConfirmationForAuthoring = requireConfirmationForAuthoring;
 
+        _hasAllowedToolFilter = allowedTools is not null;
         _allowedTools = NormalizeToolSet(allowedTools, nameof(allowedTools), out ReadOnlyCollection<string> sortedAllowed);
         _deniedTools = NormalizeToolSet(deniedTools, nameof(deniedTools), out ReadOnlyCollection<string> sortedDenied);
         _confirmationRequiredTools = NormalizeToolSet(confirmationRequiredTools, nameof(confirmationRequiredTools), out ReadOnlyCollection<string> sortedConfirm);
@@ -198,6 +202,8 @@ public sealed class McpAuthorizationPolicy
 
     /// <summary>
     /// Creates a custom authorization policy. Sensitive tools still unconditionally require host confirmation.
+    /// Passing <see langword="null"/> for <paramref name="allowedTools"/> disables allowlist filtering; passing
+    /// an explicit empty collection fails closed and denies all tools.
     /// </summary>
     public static McpAuthorizationPolicy CreateCustom(
         CommandScopeSet? allowedScopes = null,
@@ -256,7 +262,7 @@ public sealed class McpAuthorizationPolicy
                 $"Tool '{tool.Name}' is explicitly denied by authorization policy '{Preset}'.");
         }
 
-        if (_allowedTools.Count > 0 && !_allowedTools.Contains(tool.Name))
+        if (_hasAllowedToolFilter && !_allowedTools.Contains(tool.Name))
         {
             return new McpAuthorizationDecision(
                 McpAuthorizationDecisionKind.Denied,
@@ -270,28 +276,40 @@ public sealed class McpAuthorizationPolicy
                 $"Tool '{tool.Name}' risk level '{tool.RiskLevel}' exceeds policy '{Preset}' maximum '{MaxRiskLevel}'.");
         }
 
-        List<string>? missingOrDenied = null;
+        List<string>? denied = null;
+        List<string>? missing = null;
         foreach (string scope in tool.RequiredScopes.Scopes)
         {
             if (DeniedScopes.Contains(scope))
             {
-                missingOrDenied ??= [];
-                missingOrDenied.Add(scope);
+                denied ??= [];
+                denied.Add(scope);
             }
             else if (!AllowAllScopes && !AllowedScopes.Contains(scope))
             {
-                missingOrDenied ??= [];
-                missingOrDenied.Add(scope);
+                missing ??= [];
+                missing.Add(scope);
             }
         }
 
-        if (missingOrDenied is not null)
+        if (denied is not null)
         {
-            CommandScopeSet missingSet = CommandScopeSet.From(missingOrDenied);
+            CommandScopeSet deniedSet = CommandScopeSet.From(denied);
+            CommandScopeSet? missingSet = missing is not null ? CommandScopeSet.From(missing) : null;
+            return new McpAuthorizationDecision(
+                McpAuthorizationDecisionKind.Denied,
+                $"Policy '{Preset}' explicitly denies required scope(s) '{deniedSet}' for tool '{tool.Name}'.",
+                MissingScopes: missingSet,
+                DeniedScopes: deniedSet);
+        }
+
+        if (missing is not null)
+        {
+            CommandScopeSet missingSet = CommandScopeSet.From(missing);
             return new McpAuthorizationDecision(
                 McpAuthorizationDecisionKind.Denied,
                 $"Policy '{Preset}' lacks required scope(s) '{missingSet}' for tool '{tool.Name}'.",
-                missingSet);
+                MissingScopes: missingSet);
         }
 
         // Security invariant: sensitive actions ALWAYS require explicit host confirmation under every preset.

@@ -157,6 +157,45 @@ public sealed class McpAuthorizationAndCatalogTests
     }
 
     [Fact]
+    public void CustomPolicyWithExplicitEmptyAllowedToolsFailsClosedAndDistinguishesDeniedScopes()
+    {
+        McpToolDescriptor readTool = CreateReadTool("scene.inspect");
+        McpToolDescriptor moveTool = CreateAuthoringTool("scene.move_model");
+
+        // Explicit empty allowlist MUST fail closed and deny every tool even when allowAllScopes=true.
+        McpAuthorizationPolicy emptyAllowlistPolicy = McpAuthorizationPolicy.CreateCustom(
+            allowAllScopes: true,
+            maxRiskLevel: McpToolRiskLevel.Sensitive,
+            allowedTools: Array.Empty<string>());
+
+        Assert.True(emptyAllowlistPolicy.HasAllowedToolFilter);
+        Assert.Empty(emptyAllowlistPolicy.AllowedTools);
+        Assert.Equal(McpAuthorizationDecisionKind.Denied, emptyAllowlistPolicy.Evaluate(readTool).Kind);
+        Assert.Equal(McpAuthorizationDecisionKind.Denied, emptyAllowlistPolicy.Evaluate(moveTool).Kind);
+
+        // Null allowlist disables allowlist filtering.
+        McpAuthorizationPolicy unrestrictedPolicy = McpAuthorizationPolicy.CreateCustom(
+            allowAllScopes: true,
+            maxRiskLevel: McpToolRiskLevel.Sensitive,
+            allowedTools: null);
+
+        Assert.False(unrestrictedPolicy.HasAllowedToolFilter);
+        Assert.Equal(McpAuthorizationDecisionKind.Allowed, unrestrictedPolicy.Evaluate(readTool).Kind);
+
+        // Explicitly denied scopes report DeniedScopes with explicit denial wording rather than "lacks required scope(s)".
+        McpAuthorizationPolicy deniedScopePolicy = McpAuthorizationPolicy.CreateCustom(
+            allowAllScopes: true,
+            deniedScopes: CommandScopeSet.Of(McpScopes.SceneWrite));
+
+        McpAuthorizationDecision deniedDecision = deniedScopePolicy.Evaluate(moveTool);
+        Assert.Equal(McpAuthorizationDecisionKind.Denied, deniedDecision.Kind);
+        Assert.NotNull(deniedDecision.DeniedScopes);
+        Assert.True(deniedDecision.DeniedScopes!.Contains(McpScopes.SceneWrite));
+        Assert.Null(deniedDecision.MissingScopes);
+        Assert.Contains("explicitly denies", deniedDecision.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void ToolVersionParsingAndOrderingEnforceStrictSemanticFormat()
     {
         Assert.True(McpToolVersion.TryParse("1.0.0", out McpToolVersion v100));
@@ -214,6 +253,64 @@ public sealed class McpAuthorizationAndCatalogTests
 
         Assert.False(tool.TryValidateArguments("{\"bone\":\"head\",\"frame\":1,\"extra\":true}", out McpError? extraErr));
         Assert.Equal(McpErrorCode.InvalidParams, extraErr!.Code);
+    }
+
+    [Fact]
+    public void ToolDescriptorEnforcesNumericBoundsBeyondDecimalStringLengthsSemanticEnumsAndRejectsDefaultVersion()
+    {
+        // Default struct McpToolVersion (0.0.0) must be rejected by McpToolDescriptor.
+        Assert.Throws<ArgumentOutOfRangeException>(() => new McpToolDescriptor(
+            "bad.default_version",
+            default,
+            "Invalid default version.",
+            CommandScopeSet.Of(McpScopes.SceneRead),
+            McpToolRiskLevel.ReadOnly));
+
+        McpToolDescriptor tool = new(
+            "scene.bounds_check",
+            McpToolVersion.V1,
+            "Validate numeric, string length, and semantic enum constraints.",
+            CommandScopeSet.Of(McpScopes.SceneWrite),
+            McpToolRiskLevel.Authoring,
+            inputSchemaJson: "{\"type\":\"object\",\"required\":[\"name\",\"x\"],\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":2,\"maxLength\":5},\"x\":{\"type\":\"number\",\"minimum\":-1000,\"maximum\":1000},\"nonNeg\":{\"type\":\"number\",\"minimum\":0},\"level\":{\"type\":\"number\",\"enum\":[1,2]},\"mode\":{\"type\":\"string\",\"enum\":[\"local\",\"world\"]}},\"additionalProperties\":false}");
+
+        // Exact boundary values succeed.
+        Assert.True(tool.TryValidateArguments("{\"name\":\"ab\",\"x\":-1000}", out McpError? okMin));
+        Assert.Null(okMin);
+        Assert.True(tool.TryValidateArguments("{\"name\":\"abcde\",\"x\":1000}", out McpError? okMax));
+        Assert.Null(okMax);
+
+        // String minLength / maxLength violations rejected.
+        Assert.False(tool.TryValidateArguments("{\"name\":\"a\",\"x\":0}", out McpError? shortErr));
+        Assert.Equal(McpErrorCode.InvalidParams, shortErr!.Code);
+        Assert.False(tool.TryValidateArguments("{\"name\":\"abcdef\",\"x\":0}", out McpError? longErr));
+        Assert.Equal(McpErrorCode.InvalidParams, longErr!.Code);
+
+        // Standard numeric out-of-range violations rejected.
+        Assert.False(tool.TryValidateArguments("{\"name\":\"ok\",\"x\":1000.01}", out McpError? highErr));
+        Assert.Equal(McpErrorCode.InvalidParams, highErr!.Code);
+        Assert.False(tool.TryValidateArguments("{\"name\":\"ok\",\"x\":-1000.01}", out McpError? lowErr));
+        Assert.Equal(McpErrorCode.InvalidParams, lowErr!.Code);
+
+        // Adversarial out-of-decimal-range numbers (1e30, -1e30, 1e308, 1e500, -1e500) MUST NOT bypass minimum/maximum.
+        string[] adversarialXValues = ["1e30", "-1e30", "1e308", "-1e308", "1e500", "-1e500"];
+        foreach (string rawX in adversarialXValues)
+        {
+            Assert.False(tool.TryValidateArguments($"{{\"name\":\"ok\",\"x\":{rawX}}}", out McpError? bigErr), $"Expected x={rawX} to fail bounds validation.");
+            Assert.Equal(McpErrorCode.InvalidParams, bigErr!.Code);
+        }
+
+        // Sub-decimal tiny negative value must not round to 0m and bypass minimum: 0.
+        Assert.False(tool.TryValidateArguments("{\"name\":\"ok\",\"x\":0,\"nonNeg\":-1e-30}", out McpError? tinyNegErr));
+        Assert.Equal(McpErrorCode.InvalidParams, tinyNegErr!.Code);
+
+        // Semantic enum comparison accepts equivalent numeric/escaped string representations.
+        Assert.True(tool.TryValidateArguments("{\"name\":\"ok\",\"x\":0,\"level\":1.0,\"mode\":\"\\u006cocal\"}", out McpError? semanticEnumErr));
+        Assert.Null(semanticEnumErr);
+
+        // Malformed JSON passed to TryValidateArguments returns false + InvalidParams instead of throwing JsonException.
+        Assert.False(tool.TryValidateArguments("{not valid json", out McpError? malformedErr));
+        Assert.Equal(McpErrorCode.InvalidParams, malformedErr!.Code);
     }
 
     [Fact]

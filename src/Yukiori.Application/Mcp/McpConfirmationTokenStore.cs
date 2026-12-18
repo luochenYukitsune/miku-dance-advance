@@ -95,6 +95,12 @@ public interface IMcpConfirmationChallengeGate
 {
     McpConfirmationChallenge CreateChallenge(McpConfirmationRequestBinding binding, TimeSpan? ttl = null);
 
+    bool TryCreateChallenge(
+        McpConfirmationRequestBinding binding,
+        out McpConfirmationChallenge? challenge,
+        out McpError? error,
+        TimeSpan? ttl = null);
+
     bool TryConsumeApprovedToken(
         string challengeId,
         string plaintextToken,
@@ -128,22 +134,54 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
     public const int TokenByteLength = 32;
     public const int ChallengeIdByteLength = 16;
     public const int DefaultMaxTerminalEntries = 1024;
+    public const int DefaultMaxActiveChallenges = 256;
+    public const int DefaultMaxActiveChallengesPerSession = 64;
     public static readonly TimeSpan DefaultChallengeTtl = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan MinChallengeTtl = TimeSpan.FromSeconds(1);
     public static readonly TimeSpan MaxChallengeTtl = TimeSpan.FromMinutes(30);
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, ChallengeEntry> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _activeCountBySession = new(StringComparer.Ordinal);
+    private readonly PriorityQueue<string, (long ExpiresAtTicks, long Sequence)> _expirationQueue = new();
     private readonly LinkedList<string> _terminalEvictionOrder = new();
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _defaultTtl;
     private readonly int _maxTerminalEntries;
+    private readonly int _maxActiveChallenges;
+    private readonly int _maxActiveChallengesPerSession;
+    private int _activeCount;
     private int _terminalCount;
+    private long _nextSequence;
+
+    public int ActiveCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _activeCount;
+            }
+        }
+    }
+
+    public int TrackedEntryCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _entries.Count;
+            }
+        }
+    }
 
     public McpConfirmationTokenStore(
         TimeProvider? timeProvider = null,
         TimeSpan? defaultTtl = null,
-        int maxTerminalEntries = DefaultMaxTerminalEntries)
+        int maxTerminalEntries = DefaultMaxTerminalEntries,
+        int maxActiveChallenges = DefaultMaxActiveChallenges,
+        int maxActiveChallengesPerSession = DefaultMaxActiveChallengesPerSession)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
         TimeSpan resolvedTtl = defaultTtl ?? DefaultChallengeTtl;
@@ -157,9 +195,15 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
 
         if (maxTerminalEntries < 1)
             throw new ArgumentOutOfRangeException(nameof(maxTerminalEntries), maxTerminalEntries, "MaxTerminalEntries must be at least 1.");
+        if (maxActiveChallenges < 1)
+            throw new ArgumentOutOfRangeException(nameof(maxActiveChallenges), maxActiveChallenges, "MaxActiveChallenges must be at least 1.");
+        if (maxActiveChallengesPerSession < 1)
+            throw new ArgumentOutOfRangeException(nameof(maxActiveChallengesPerSession), maxActiveChallengesPerSession, "MaxActiveChallengesPerSession must be at least 1.");
 
         _defaultTtl = resolvedTtl;
         _maxTerminalEntries = maxTerminalEntries;
+        _maxActiveChallenges = maxActiveChallenges;
+        _maxActiveChallengesPerSession = maxActiveChallengesPerSession;
     }
 
     /// <summary>
@@ -174,6 +218,18 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
 
     public McpConfirmationChallenge CreateChallenge(McpConfirmationRequestBinding binding, TimeSpan? ttl = null)
     {
+        if (!TryCreateChallenge(binding, out McpConfirmationChallenge? challenge, out McpError? error, ttl))
+            throw new InvalidOperationException(error!.Message);
+
+        return challenge!;
+    }
+
+    public bool TryCreateChallenge(
+        McpConfirmationRequestBinding binding,
+        out McpConfirmationChallenge? challenge,
+        out McpError? error,
+        TimeSpan? ttl = null)
+    {
         ValidateBinding(binding);
 
         TimeSpan effectiveTtl = ttl ?? _defaultTtl;
@@ -187,13 +243,61 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
         DateTimeOffset expiresAt = now + effectiveTtl;
-        string challengeId = GenerateChallengeId();
 
-        var entry = new ChallengeEntry(challengeId, binding, now, expiresAt);
         lock (_gate)
         {
+            SweepExpiredLocked(now);
+
+            _activeCountBySession.TryGetValue(binding.SessionId, out int sessionActive);
+            if (_activeCount >= _maxActiveChallenges)
+            {
+                string data = McpError.BuildJsonObject(writer =>
+                {
+                    writer.WriteString("scope", "global");
+                    writer.WriteNumber("activeChallenges", _activeCount);
+                    writer.WriteNumber("maxActiveChallenges", _maxActiveChallenges);
+                    writer.WriteNumber("sessionActiveChallenges", sessionActive);
+                    writer.WriteNumber("maxActiveChallengesPerSession", _maxActiveChallengesPerSession);
+                });
+                challenge = null;
+                error = new McpError(
+                    McpErrorCode.ConfirmationLimitExceeded,
+                    $"Active confirmation challenge limit ({_maxActiveChallenges}) has been reached.",
+                    data);
+                return false;
+            }
+
+            if (sessionActive >= _maxActiveChallengesPerSession)
+            {
+                string data = McpError.BuildJsonObject(writer =>
+                {
+                    writer.WriteString("scope", "session");
+                    writer.WriteString("sessionId", binding.SessionId);
+                    writer.WriteNumber("activeChallenges", _activeCount);
+                    writer.WriteNumber("maxActiveChallenges", _maxActiveChallenges);
+                    writer.WriteNumber("sessionActiveChallenges", sessionActive);
+                    writer.WriteNumber("maxActiveChallengesPerSession", _maxActiveChallengesPerSession);
+                });
+                challenge = null;
+                error = new McpError(
+                    McpErrorCode.ConfirmationLimitExceeded,
+                    $"Session '{binding.SessionId}' has reached the active confirmation challenge limit ({_maxActiveChallengesPerSession}).",
+                    data);
+                return false;
+            }
+
+            string challengeId = GenerateChallengeId();
+            long sequence = ++_nextSequence;
+            var entry = new ChallengeEntry(challengeId, binding, now, expiresAt, sequence);
             _entries.Add(challengeId, entry);
-            return entry.ToSnapshot();
+            _activeCount++;
+            _activeCountBySession[binding.SessionId] = sessionActive + 1;
+            _expirationQueue.Enqueue(challengeId, (expiresAt.UtcTicks, sequence));
+            CompactExpirationQueueIfNeededLocked();
+
+            challenge = entry.ToSnapshot();
+            error = null;
+            return true;
         }
     }
 
@@ -275,8 +379,7 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
 
             if (entry.State is McpConfirmationState.Pending or McpConfirmationState.Approved)
             {
-                entry.MarkTerminal(McpConfirmationState.Denied, approverId.Trim(), reason ?? "Denied by host.");
-                TrackTerminalEvictionLocked(entry);
+                MarkEntryTerminalLocked(entry, McpConfirmationState.Denied, approverId.Trim(), reason ?? "Denied by host.");
                 return McpConfirmationDecisionResult.Success(entry.ToSnapshot());
             }
 
@@ -312,8 +415,7 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
 
             if (entry.State is McpConfirmationState.Pending or McpConfirmationState.Approved)
             {
-                entry.MarkTerminal(McpConfirmationState.Cancelled, decisionBy: null, reason ?? "Cancelled by host.");
-                TrackTerminalEvictionLocked(entry);
+                MarkEntryTerminalLocked(entry, McpConfirmationState.Cancelled, decisionBy: null, reason ?? "Cancelled by host.");
                 return McpConfirmationDecisionResult.Success(entry.ToSnapshot());
             }
 
@@ -338,16 +440,22 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
                 if (!string.Equals(entry.Binding.SessionId, sessionId, StringComparison.Ordinal))
                     continue;
 
-                if (TransitionIfExpiredLocked(entry, now))
+                if (TransitionIfExpiredLocked(entry, now, evictImmediately: false))
                     continue;
 
                 if (entry.State is McpConfirmationState.Pending or McpConfirmationState.Approved)
                 {
-                    entry.MarkTerminal(McpConfirmationState.Cancelled, decisionBy: null, reason ?? "Session closed or policy changed.");
-                    TrackTerminalEvictionLocked(entry);
+                    MarkEntryTerminalLocked(
+                        entry,
+                        McpConfirmationState.Cancelled,
+                        decisionBy: null,
+                        reason ?? "Session closed or policy changed.",
+                        evictImmediately: false);
                     cancelled++;
                 }
             }
+
+            EvictExcessTerminalEntriesLocked();
         }
 
         return cancelled;
@@ -435,8 +543,7 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
                     return false;
                 }
 
-                entry.MarkTerminal(McpConfirmationState.Consumed, entry.DecisionBy, "Consumed.");
-                TrackTerminalEvictionLocked(entry);
+                MarkEntryTerminalLocked(entry, McpConfirmationState.Consumed, entry.DecisionBy, "Consumed.");
                 consumedChallenge = entry.ToSnapshot();
                 error = null;
                 return true;
@@ -471,20 +578,78 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
         }
     }
 
-    private bool TransitionIfExpiredLocked(ChallengeEntry entry, DateTimeOffset now)
+    private void SweepExpiredLocked(DateTimeOffset now)
+    {
+        long nowTicks = now.UtcTicks;
+        while (_expirationQueue.TryPeek(out string? candidateId, out (long ExpiresAtTicks, long Sequence) priority) &&
+               priority.ExpiresAtTicks <= nowTicks)
+        {
+            _expirationQueue.Dequeue();
+            if (!_entries.TryGetValue(candidateId, out ChallengeEntry? entry))
+                continue;
+
+            TransitionIfExpiredLocked(entry, now, evictImmediately: false);
+        }
+
+        EvictExcessTerminalEntriesLocked();
+    }
+
+    private void CompactExpirationQueueIfNeededLocked()
+    {
+        int threshold = Math.Max(_maxActiveChallenges * 4, 256);
+        if (_expirationQueue.Count <= threshold)
+            return;
+
+        _expirationQueue.Clear();
+        foreach (ChallengeEntry entry in _entries.Values)
+        {
+            if (entry.State is McpConfirmationState.Pending or McpConfirmationState.Approved)
+                _expirationQueue.Enqueue(entry.ChallengeId, (entry.ExpiresAtUtc.UtcTicks, entry.Sequence));
+        }
+    }
+
+    private bool TransitionIfExpiredLocked(ChallengeEntry entry, DateTimeOffset now, bool evictImmediately = true)
     {
         if (entry.State is McpConfirmationState.Pending or McpConfirmationState.Approved &&
             now >= entry.ExpiresAtUtc)
         {
-            entry.MarkTerminal(McpConfirmationState.Expired, decisionBy: null, "Expired.");
-            TrackTerminalEvictionLocked(entry);
+            MarkEntryTerminalLocked(entry, McpConfirmationState.Expired, decisionBy: null, "Expired.", evictImmediately);
             return true;
         }
 
         return entry.State == McpConfirmationState.Expired;
     }
 
-    private void TrackTerminalEvictionLocked(ChallengeEntry entry)
+    private void MarkEntryTerminalLocked(
+        ChallengeEntry entry,
+        McpConfirmationState terminalState,
+        string? decisionBy,
+        string? reason,
+        bool evictImmediately = true)
+    {
+        bool wasActive = entry.State is McpConfirmationState.Pending or McpConfirmationState.Approved;
+        entry.MarkTerminal(terminalState, decisionBy, reason);
+        if (wasActive)
+        {
+            _activeCount--;
+            DecrementSessionActiveCountLocked(entry.Binding.SessionId);
+        }
+
+        TrackTerminalEvictionLocked(entry, evictImmediately);
+    }
+
+    private void DecrementSessionActiveCountLocked(string sessionId)
+    {
+        if (_activeCountBySession.TryGetValue(sessionId, out int count))
+        {
+            if (count <= 1)
+                _activeCountBySession.Remove(sessionId);
+            else
+                _activeCountBySession[sessionId] = count - 1;
+        }
+    }
+
+    private void TrackTerminalEvictionLocked(ChallengeEntry entry, bool evictImmediately = true)
     {
         if (entry.TrackedInTerminalQueue)
             return;
@@ -493,6 +658,12 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
         _terminalEvictionOrder.AddLast(entry.ChallengeId);
         _terminalCount++;
 
+        if (evictImmediately)
+            EvictExcessTerminalEntriesLocked();
+    }
+
+    private void EvictExcessTerminalEntriesLocked()
+    {
         while (_terminalCount > _maxTerminalEntries && _terminalEvictionOrder.First is { } oldestNode)
         {
             string oldestId = oldestNode.Value;
@@ -561,6 +732,7 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
         public McpConfirmationRequestBinding Binding { get; }
         public DateTimeOffset CreatedAtUtc { get; }
         public DateTimeOffset ExpiresAtUtc { get; }
+        public long Sequence { get; }
         public McpConfirmationState State { get; private set; }
         public byte[]? TokenSha256 { get; private set; }
         public string? DecisionBy { get; private set; }
@@ -571,12 +743,14 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
             string challengeId,
             McpConfirmationRequestBinding binding,
             DateTimeOffset createdAtUtc,
-            DateTimeOffset expiresAtUtc)
+            DateTimeOffset expiresAtUtc,
+            long sequence)
         {
             ChallengeId = challengeId;
             Binding = binding;
             CreatedAtUtc = createdAtUtc;
             ExpiresAtUtc = expiresAtUtc;
+            Sequence = sequence;
             State = McpConfirmationState.Pending;
         }
 
@@ -596,8 +770,7 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
                 TokenSha256 = null;
             }
 
-            if (decisionBy is not null)
-                DecisionBy = decisionBy;
+            DecisionBy = decisionBy;
             DecisionReason = reason;
             State = terminalState;
         }
@@ -624,6 +797,13 @@ public sealed class McpConfirmationTokenStore : IMcpConfirmationChallengeGate, I
     {
         public McpConfirmationChallenge CreateChallenge(McpConfirmationRequestBinding binding, TimeSpan? ttl = null) =>
             inner.CreateChallenge(binding, ttl);
+
+        public bool TryCreateChallenge(
+            McpConfirmationRequestBinding binding,
+            out McpConfirmationChallenge? challenge,
+            out McpError? error,
+            TimeSpan? ttl = null) =>
+            inner.TryCreateChallenge(binding, out challenge, out error, ttl);
 
         public bool TryConsumeApprovedToken(
             string challengeId,

@@ -407,7 +407,9 @@ public sealed class McpJsonRpcDispatcherTests
             {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scene.delete_model","arguments":{"modelId":"miku","force":false},"_meta":{"progressToken":"p-1"}}}
             """,
             ct);
-        string ch1Id = JsonDocument.Parse(ch1Resp!).RootElement.GetProperty("error").GetProperty("data").GetProperty("challengeId").GetString()!;
+        string ch1Id;
+        using (JsonDocument ch1Doc = JsonDocument.Parse(ch1Resp!))
+            ch1Id = ch1Doc.RootElement.GetProperty("error").GetProperty("data").GetProperty("challengeId").GetString()!;
 
         string? pendingResp = await harness.Dispatcher.DispatchAsync(
             harness.Session,
@@ -433,7 +435,9 @@ public sealed class McpJsonRpcDispatcherTests
             {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"scene.delete_model","arguments":{"modelId":"miku","force":false}}}
             """,
             ct);
-        string ch2Id = JsonDocument.Parse(ch2Resp!).RootElement.GetProperty("error").GetProperty("data").GetProperty("challengeId").GetString()!;
+        string ch2Id;
+        using (JsonDocument ch2Doc = JsonDocument.Parse(ch2Resp!))
+            ch2Id = ch2Doc.RootElement.GetProperty("error").GetProperty("data").GetProperty("challengeId").GetString()!;
         McpConfirmationApprovalResult ch2Approved = harness.HostAuthority.Approve(ch2Id, "host-operator");
         Assert.True(ch2Approved.Succeeded);
 
@@ -453,7 +457,9 @@ public sealed class McpJsonRpcDispatcherTests
             {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"scene.delete_model","arguments":{"modelId":"miku","force":false},"_meta":{"progressToken":"alpha"}}}
             """,
             ct);
-        string ch3Id = JsonDocument.Parse(ch3Resp!).RootElement.GetProperty("error").GetProperty("data").GetProperty("challengeId").GetString()!;
+        string ch3Id;
+        using (JsonDocument ch3Doc = JsonDocument.Parse(ch3Resp!))
+            ch3Id = ch3Doc.RootElement.GetProperty("error").GetProperty("data").GetProperty("challengeId").GetString()!;
         McpConfirmationApprovalResult ch3Approved = harness.HostAuthority.Approve(ch3Id, "host-operator");
         string token3 = ch3Approved.PlaintextToken!;
         string flippedToken = token3[..^1] + (token3[^1] == '0' ? '1' : '0');
@@ -488,6 +494,199 @@ public sealed class McpJsonRpcDispatcherTests
         AssertErrorCode(afterCoordDispose, McpErrorCode.SessionClosed);
     }
 
+    [Fact]
+    public async Task ToolsCallCompactSerializesMultilineAndNonObjectResultsAndEnforcesStructuredContentObject()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var harness = new DispatcherHarness(McpAuthorizationPolicy.ReadOnly);
+        await harness.HandshakeAsync(ct);
+
+        // 1. Multiline / indented JSON object result -> compact single-line NDJSON frame + exact JSON Object structuredContent.
+        harness.Target.ResultJsonOverride = _ => "{\r\n  \"ok\": true,\n  \"nested\": {\n    \"count\": 3\n  }\r\n}";
+        string? objResp = await harness.Dispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scene.inspect","arguments":{"includeBones":true}}}
+            """,
+            ct);
+        Assert.NotNull(objResp);
+        Assert.DoesNotContain('\r', objResp!);
+        Assert.DoesNotContain('\n', objResp!);
+        using (JsonDocument doc = JsonDocument.Parse(objResp!))
+        {
+            JsonElement res = doc.RootElement.GetProperty("result");
+            JsonElement structured = res.GetProperty("structuredContent");
+            Assert.Equal(JsonValueKind.Object, structured.ValueKind);
+            Assert.True(structured.GetProperty("ok").GetBoolean());
+            Assert.Equal(3, structured.GetProperty("nested").GetProperty("count").GetInt32());
+            Assert.Equal("{\"ok\":true,\"nested\":{\"count\":3}}", res.GetProperty("content")[0].GetProperty("text").GetString());
+        }
+
+        // 2. JSON array result -> single-line NDJSON + wrapped JSON Object structuredContent.
+        harness.Target.ResultJsonOverride = _ => "[\n  1,\n  2,\n  3\n]";
+        string? arrResp = await harness.Dispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scene.inspect","arguments":{}}}
+            """,
+            ct);
+        Assert.DoesNotContain('\r', arrResp!);
+        Assert.DoesNotContain('\n', arrResp!);
+        using (JsonDocument doc = JsonDocument.Parse(arrResp!))
+        {
+            JsonElement res = doc.RootElement.GetProperty("result");
+            JsonElement structured = res.GetProperty("structuredContent");
+            Assert.Equal(JsonValueKind.Object, structured.ValueKind);
+            Assert.Equal(JsonValueKind.Array, structured.GetProperty("value").ValueKind);
+            Assert.Equal(3, structured.GetProperty("value").GetArrayLength());
+            Assert.Equal("[1,2,3]", res.GetProperty("content")[0].GetProperty("text").GetString());
+        }
+
+        // 3. JSON scalar result -> single-line NDJSON + wrapped JSON Object structuredContent.
+        harness.Target.ResultJsonOverride = _ => "42";
+        string? scalarResp = await harness.Dispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"scene.inspect","arguments":{}}}
+            """,
+            ct);
+        Assert.DoesNotContain('\r', scalarResp!);
+        Assert.DoesNotContain('\n', scalarResp!);
+        using (JsonDocument doc = JsonDocument.Parse(scalarResp!))
+        {
+            JsonElement structured = doc.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.Equal(JsonValueKind.Object, structured.ValueKind);
+            Assert.Equal(42, structured.GetProperty("value").GetInt32());
+        }
+
+        // 4. Plain non-JSON multiline text result -> single-line NDJSON + {"text": ...} Object structuredContent.
+        harness.Target.ResultJsonOverride = _ => "line1\r\nline2";
+        string? textResp = await harness.Dispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"scene.inspect","arguments":{}}}
+            """,
+            ct);
+        Assert.DoesNotContain('\r', textResp!);
+        Assert.DoesNotContain('\n', textResp!);
+        using (JsonDocument doc = JsonDocument.Parse(textResp!))
+        {
+            JsonElement structured = doc.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.Equal(JsonValueKind.Object, structured.ValueKind);
+            Assert.Equal("line1\r\nline2", structured.GetProperty("text").GetString());
+        }
+
+        // 5. Null/whitespace result -> empty JSON Object structuredContent and clean NDJSON roundtrip over transport.
+        harness.Target.ResultJsonOverride = _ => "   ";
+        using var inStream = new MemoryStream(Encoding.UTF8.GetBytes(
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"scene.inspect\",\"arguments\":{}}}\n"));
+        using var outStream = new MemoryStream();
+        await using (var transport = new McpNdjsonTransport(inStream, outStream, harness.Dispatcher, harness.Session, new McpNdjsonTransportOptions(closeSessionOnEof: false), leaveOpen: true))
+        {
+            await transport.RunAsync(ct);
+        }
+
+        string[] transportLines = Encoding.UTF8.GetString(outStream.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Single(transportLines);
+        Assert.DoesNotContain('\r', transportLines[0]);
+        using (JsonDocument doc = JsonDocument.Parse(transportLines[0]))
+        {
+            JsonElement structured = doc.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.Equal(JsonValueKind.Object, structured.ValueKind);
+            Assert.Empty(structured.EnumerateObject());
+        }
+    }
+
+    [Fact]
+    public async Task ToolsListReadyPayloadActiveChallengeLimitNonAsciiArgumentsAndExceptionIsolation()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var harness = new DispatcherHarness(
+            McpAuthorizationPolicy.FullControl,
+            jsonOptions: new CanonicalJsonOptions(maxDepth: 16, maxPayloadBytes: 256),
+            maxActiveChallenges: 1,
+            maxActiveChallengesPerSession: 1);
+
+        // Blank clientInfo fields fall back to "unknown" / "0.0.0".
+        string? initResp = await harness.Dispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":"init-blank","method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"   ","version":""}}}
+            """,
+            ct);
+        Assert.NotNull(initResp);
+        Assert.Equal(new McpPeerInfo("unknown", "0.0.0"), harness.Session.ClientInfo);
+        Assert.Null(await harness.Dispatcher.DispatchAsync(harness.Session, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", ct));
+
+        // Ready-state tools/list returns structured catalogVersion, inputSchema, and annotations.
+        string? listResp = await harness.Dispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":"list-1","method":"tools/list"}
+            """,
+            ct);
+        Assert.NotNull(listResp);
+        using (JsonDocument listDoc = JsonDocument.Parse(listResp!))
+        {
+            JsonElement result = listDoc.RootElement.GetProperty("result");
+            Assert.True(result.GetProperty("catalogVersion").GetInt64() >= 3);
+            JsonElement tools = result.GetProperty("tools");
+            Assert.Equal(3, tools.GetArrayLength());
+            JsonElement deleteTool = tools.EnumerateArray().Single(t => t.GetProperty("name").GetString() == "scene.delete_model");
+            Assert.Equal(JsonValueKind.Object, deleteTool.GetProperty("inputSchema").ValueKind);
+            JsonElement annotations = deleteTool.GetProperty("annotations");
+            Assert.True(annotations.GetProperty("destructiveHint").GetBoolean());
+            Assert.True(annotations.GetProperty("requiresConfirmation").GetBoolean());
+            Assert.Equal("1.0.0", annotations.GetProperty("version").GetString());
+        }
+
+        // Non-ASCII CJK payload near maxPayloadBytes (256) must NOT inflate via \uXXXX escaping into PayloadTooLarge.
+        string cjkName = new('雪', 40); // 120 UTF-8 bytes; \uXXXX escaping would inflate to 240 bytes + JSON wrapper > 256 bytes.
+        string cjkReq = $$"""{"jsonrpc":"2.0","id":"cjk-1","method":"tools/call","params":{"name":"scene.move_model","arguments":{"modelId":"{{cjkName}}","x":1} } }""";
+        Assert.True(Encoding.UTF8.GetByteCount(cjkReq) < 256);
+        string? cjkResp = await harness.Dispatcher.DispatchAsync(harness.Session, cjkReq, ct);
+        using (JsonDocument cjkDoc = JsonDocument.Parse(cjkResp!))
+            Assert.False(cjkDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+
+        // Active challenge limit exhaustion returns structured ConfirmationLimitExceeded JSON-RPC error cleanly.
+        string? firstChallenge = await harness.Dispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":"lim-1","method":"tools/call","params":{"name":"scene.delete_model","arguments":{"modelId":"miku","force":true}}}
+            """,
+            ct);
+        AssertErrorCode(firstChallenge, McpErrorCode.ConfirmationRequired);
+
+        string? secondChallenge = await harness.Dispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":"lim-2","method":"tools/call","params":{"name":"scene.delete_model","arguments":{"modelId":"rin","force":true}}}
+            """,
+            ct);
+        AssertErrorCode(secondChallenge, McpErrorCode.ConfirmationLimitExceeded);
+        using (JsonDocument limDoc = JsonDocument.Parse(secondChallenge!))
+            Assert.Equal("lim-2", limDoc.RootElement.GetProperty("id").GetString());
+
+        // Unexpected non-cancellation exception inside a collaborator is isolated and preserves request id.
+        var throwingDispatcher = new McpJsonRpcDispatcher(
+            harness.Coordinator,
+            harness.Catalog,
+            new ThrowingConfirmationGate(),
+            timeProvider: harness.Clock);
+        string? isolatedResp = await throwingDispatcher.DispatchAsync(
+            harness.Session,
+            """
+            {"jsonrpc":"2.0","id":"iso-42","method":"tools/call","params":{"name":"scene.delete_model","arguments":{"modelId":"miku","force":true}}}
+            """,
+            ct);
+        AssertErrorCode(isolatedResp, McpErrorCode.InternalError);
+        using (JsonDocument isoDoc = JsonDocument.Parse(isolatedResp!))
+        {
+            Assert.Equal("iso-42", isoDoc.RootElement.GetProperty("id").GetString());
+            Assert.DoesNotContain("boom-secret", isolatedResp!, StringComparison.Ordinal);
+        }
+    }
+
     private static void AssertErrorCode(string? responseJson, McpErrorCode expected)
     {
         Assert.NotNull(responseJson);
@@ -513,7 +712,9 @@ public sealed class McpJsonRpcDispatcherTests
 
         public DispatcherHarness(
             McpAuthorizationPolicy initialPolicy,
-            CanonicalJsonOptions? jsonOptions = null)
+            CanonicalJsonOptions? jsonOptions = null,
+            int maxActiveChallenges = McpConfirmationTokenStore.DefaultMaxActiveChallenges,
+            int maxActiveChallengesPerSession = McpConfirmationTokenStore.DefaultMaxActiveChallengesPerSession)
         {
             Clock = new McpConfirmationTokenStoreTests.ManualTimeProvider(new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero));
             Target = new RecordingTarget();
@@ -548,7 +749,10 @@ public sealed class McpJsonRpcDispatcherTests
                 McpToolRiskLevel.Sensitive,
                 inputSchemaJson: "{\"type\":\"object\",\"required\":[\"modelId\",\"force\"],\"properties\":{\"modelId\":{\"type\":\"string\"},\"force\":{\"type\":\"boolean\"}},\"additionalProperties\":false}"));
 
-            ConfirmationStore = new McpConfirmationTokenStore(Clock);
+            ConfirmationStore = new McpConfirmationTokenStore(
+                Clock,
+                maxActiveChallenges: maxActiveChallenges,
+                maxActiveChallengesPerSession: maxActiveChallengesPerSession);
             HostAuthority = ConfirmationStore.AsHostAuthority();
             Session = new McpSession(
                 callerId: "mcp-agent-1",
@@ -598,6 +802,7 @@ public sealed class McpJsonRpcDispatcherTests
         public int RollbackCount { get; private set; }
         public string? LastCanonicalPayload { get; private set; }
         public bool FailNextExecution { get; set; }
+        public Func<CommandExecutionContext, string?>? ResultJsonOverride { get; set; }
         public List<CommandEnvelope> RecordedEnvelopes { get; } = [];
 
         public ValueTask<CommandTargetOutcome> ExecuteAsync(CommandExecutionContext context, CancellationToken cancellationToken)
@@ -613,8 +818,9 @@ public sealed class McpJsonRpcDispatcherTests
             }
 
             bool advancesRevision = !string.Equals(context.Envelope.CommandName, "scene.inspect", StringComparison.Ordinal);
+            string? resultJson = ResultJsonOverride is not null ? ResultJsonOverride(context) : context.CanonicalPayloadJson;
             return ValueTask.FromResult(new CommandTargetOutcome(
-                ResultJson: context.CanonicalPayloadJson,
+                ResultJson: resultJson,
                 AdvancesRevision: advancesRevision,
                 EmitEvent: advancesRevision));
         }
@@ -624,5 +830,29 @@ public sealed class McpJsonRpcDispatcherTests
             RollbackCount++;
             return ValueTask.CompletedTask;
         }
+    }
+
+    private sealed class ThrowingConfirmationGate : IMcpConfirmationChallengeGate
+    {
+        public McpConfirmationChallenge CreateChallenge(McpConfirmationRequestBinding binding, TimeSpan? ttl = null) =>
+            throw new InvalidOperationException("boom-secret-detail");
+
+        public bool TryCreateChallenge(
+            McpConfirmationRequestBinding binding,
+            out McpConfirmationChallenge? challenge,
+            out McpError? error,
+            TimeSpan? ttl = null) =>
+            throw new InvalidOperationException("boom-secret-detail");
+
+        public bool TryConsumeApprovedToken(
+            string challengeId,
+            string plaintextToken,
+            McpConfirmationRequestBinding expectedBinding,
+            out McpConfirmationChallenge? consumedChallenge,
+            out McpError? error) =>
+            throw new InvalidOperationException("boom-secret-detail");
+
+        public bool TryGetChallenge(string challengeId, out McpConfirmationChallenge? challenge) =>
+            throw new InvalidOperationException("boom-secret-detail");
     }
 }

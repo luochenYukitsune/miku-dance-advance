@@ -226,14 +226,6 @@ public sealed class McpSession : IDisposable
     /// </summary>
     public bool TryBeginInitialize(string protocolVersion, McpPeerInfo? clientInfo, out McpError? error)
     {
-        if (!McpProtocolVersions.IsSupported(protocolVersion))
-        {
-            error = new McpError(
-                McpErrorCode.UnsupportedProtocolVersion,
-                $"MCP protocol version '{protocolVersion}' is not supported. Supported versions: {string.Join(", ", McpProtocolVersions.Supported)}.");
-            return false;
-        }
-
         lock (_gate)
         {
             if (_state == McpSessionState.Closed)
@@ -245,6 +237,15 @@ public sealed class McpSession : IDisposable
             if (_state != McpSessionState.Created)
             {
                 error = new McpError(McpErrorCode.InvalidRequest, $"MCP session '{SessionId}' is already initialized.");
+                return false;
+            }
+
+            if (!McpProtocolVersions.IsSupported(protocolVersion))
+            {
+                string safeVersion = TruncateForError(protocolVersion, maxLength: 64);
+                error = new McpError(
+                    McpErrorCode.UnsupportedProtocolVersion,
+                    $"MCP protocol version '{safeVersion}' is not supported. Supported versions: {string.Join(", ", McpProtocolVersions.Supported)}.");
                 return false;
             }
 
@@ -342,6 +343,13 @@ public sealed class McpSession : IDisposable
     }
 
     public void Dispose() => Close();
+
+    private static string TruncateForError(string? value, int maxLength)
+    {
+        if (value is null)
+            return "<null>";
+        return value.Length <= maxLength ? value : value[..maxLength] + "...";
+    }
 
     private static string GenerateSessionId()
     {

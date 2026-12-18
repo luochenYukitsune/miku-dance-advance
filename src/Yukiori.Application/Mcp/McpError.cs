@@ -33,6 +33,7 @@ public enum McpErrorCode : int
     ConfirmationAlreadyConsumed = -32015,
     ConfirmationPending = -32016,
     ConfirmationCancelled = -32017,
+    ConfirmationLimitExceeded = -32018,
 
     RevisionConflict = -32020,
     IdempotencyConflict = -32021,
@@ -59,14 +60,13 @@ public sealed class McpError : IEquatable<McpError>
         if (string.IsNullOrWhiteSpace(message))
             throw new ArgumentException("McpError message must not be blank.", nameof(message));
 
-        if (dataJson is not null)
-        {
-            using var _ = JsonDocument.Parse(dataJson);
-        }
+        string? normalizedDataJson = dataJson is not null
+            ? NormalizeCompactJson(dataJson)
+            : null;
 
         Code = code;
         Message = message;
-        DataJson = dataJson;
+        DataJson = normalizedDataJson;
     }
 
     /// <summary>
@@ -138,6 +138,18 @@ public sealed class McpError : IEquatable<McpError>
             writer.WriteStartObject();
             writeProperties(writer);
             writer.WriteEndObject();
+        }
+
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static string NormalizeCompactJson(string json)
+    {
+        using JsonDocument doc = JsonDocument.Parse(json);
+        using var stream = new MemoryStream(Math.Min(json.Length, 4096));
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = false }))
+        {
+            doc.RootElement.WriteTo(writer);
         }
 
         return System.Text.Encoding.UTF8.GetString(stream.ToArray());
