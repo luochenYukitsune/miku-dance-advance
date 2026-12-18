@@ -34,7 +34,12 @@ public sealed record D3D12PathTracingStatistics(
     RayGiDenoiser Denoiser,
     int Width,
     int Height,
-    int DispatchCount);
+    int DispatchCount)
+{
+    public bool CanContinueProgressiveAccumulation =>
+        PathTracingHistoryKey.CanContinueProgressiveAccumulation(
+            Active, ProgressiveAccumulation, AccumulatedFrames, MaxAccumulatedFrames, HistoryResetReason);
+}
 
 /// <summary>Full multi-bounce Monte Carlo path tracer supporting both DXR RayQuery 1.1 hardware
 /// ray tracing and Software BVH Compute fallback, with progressive accumulation, firefly clamping,
@@ -342,7 +347,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 AccumulatedFrames: 1,
                 MaxAccumulatedFrames: options.MaxAccumulatedFrames,
                 HistoryReset: true,
-                HistoryResetReason: "EmptyScene",
+                HistoryResetReason: PathTracingHistoryKey.EmptySceneResetReason,
                 FireflyClamp: options.FireflyClamp,
                 Denoiser: options.Denoiser,
                 Width: width,

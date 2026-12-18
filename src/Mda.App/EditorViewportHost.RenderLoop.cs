@@ -199,11 +199,13 @@ public sealed partial class EditorViewportHost
         long epoch;
         bool ready;
         bool recordAhead;
+        bool playback;
         IReadOnlyList<SceneObjectRenderRequest> requests;
         lock (workerGate)
         {
             if (!accepting || failed) return;
             version = revision; epoch = recordingEpoch; ready = rendererReady; requests = sceneInputRequests;
+            playback = playbackActive;
             recordAhead = ready && !framePermitReady;
             if (recordAhead && (!CanRecordAheadLocked() || width != presentedWidth || height != presentedHeight))
             {
@@ -218,7 +220,8 @@ public sealed partial class EditorViewportHost
             SceneProjectRenderSnapshot? origin = null;
             long diagnosticSession = InteractionDiagnostics.SessionId;
             long captureStartedAt = diagnosticSession == 0 ? 0 : Stopwatch.GetTimestamp();
-            var frame = ready ? CaptureFrame(width, height, requests, out origin) : null;
+            bool interactive = playback || IsInteractiveGestureActive();
+            var frame = ready ? CaptureFrame(width, height, requests, interactive, out origin) : null;
             if (frame is not null && requireCurrentPoseInput)
             {
                 if ((currentPoseInputPending ?? PoseInputPending)?.Invoke() == true) return;
@@ -246,7 +249,7 @@ public sealed partial class EditorViewportHost
     }
 
     private PreviewFrame CaptureFrame(int width, int height, IReadOnlyList<SceneObjectRenderRequest> requests,
-        out SceneProjectRenderSnapshot? origin)
+        bool interactive, out SceneProjectRenderSnapshot? origin)
     {
         origin = null;
         PreviewFrame frame;
@@ -303,7 +306,11 @@ public sealed partial class EditorViewportHost
             overlay = new(guides.Lines.Take(ViewportOverlaySnapshot.MaxLines - existing.Length).Concat(existing));
         }
         scene = new(scene.Surface, scene.Outline, scene.OutlineOptions, options, scene.Materials, scene.Lighting, overlay);
-        frame = frame with { Scene = scene, TemporalState = new() { HistoryGeneration = historyGeneration, CameraCutKey = cameraCutKey } };
+        frame = frame with
+        {
+            Scene = scene,
+            TemporalState = new() { HistoryGeneration = historyGeneration, CameraCutKey = cameraCutKey, Interactive = interactive }
+        };
         frame = CameraController?.Decorate(frame, currentCamera) ?? frame;
         if (cameraGizmoCaptured && CameraController?.IsDragging != true) CancelCameraGizmoDrag();
         frame = FrameDecorator?.Invoke(frame) ?? frame;
@@ -481,7 +488,8 @@ public sealed partial class EditorViewportHost
                     if (work.PreparationToken == preparationToken) SetPreparingFrame(false);
                     FramePresented?.Invoke(statistics);
                     // Playback keeps one demand behind each present; the next frame permit paces it.
-                    if (PlaybackAdvance is not null && IsPacedPlayback()) RequestRender();
+                    // Stationary progressive path tracing also continues frame-by-frame until converged.
+                    if (ShouldRequestNextFrameAfterPresent(frame, statistics)) RequestRender();
                 }, DispatcherPriority.Background);
             }
             catch (OperationCanceledException) when (cancellation?.IsCancellationRequested == true) { }
@@ -597,6 +605,41 @@ public sealed partial class EditorViewportHost
     private bool IsPacedPlayback()
     {
         lock (workerGate) return playbackActive && rendererReady && presentationPaced;
+    }
+
+    private bool IsInteractiveGestureActive() =>
+        interactiveScrubbing
+        || dragButton != 0
+        || CameraController?.IsDragging == true
+        || BoneController?.IsDragging == true
+        || LightController?.IsInteracting == true
+        || MainLightViewport?.IsDragging == true;
+
+    private bool ShouldRequestNextFrameAfterPresent(PreviewFrame presentedFrame, EditorViewportPresentationStatistics statistics)
+    {
+        if (PlaybackAdvance is not null && IsPacedPlayback()) return true;
+        if (IsInteractiveGestureActive()) return false;
+        lock (workerGate)
+        {
+            if (playbackActive) return false;
+        }
+        if (statistics.Frame?.PathTracing is not { Active: true } pathTracing) return false;
+        if (pathTracing.CanContinueProgressiveAccumulation) return true;
+        return presentedFrame.TemporalState.Interactive
+            && pathTracing.EffectiveSamplesPerFrame < pathTracing.RequestedSamplesPerFrame;
+    }
+
+    private void ResumePathTracingAfterInteractionIfNeeded()
+    {
+        if (disposing || disposed || IsSuspended || IsInteractiveGestureActive()) return;
+        lock (workerGate)
+        {
+            if (playbackActive) return;
+        }
+        if (Statistics?.Frame?.PathTracing is not { Active: true } pathTracing) return;
+        if (pathTracing.CanContinueProgressiveAccumulation
+            || pathTracing.EffectiveSamplesPerFrame < pathTracing.RequestedSamplesPerFrame)
+            RequestRender();
     }
 
     private bool IsCurrentRecordingEpoch(long epoch)

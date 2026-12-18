@@ -45,6 +45,22 @@ public sealed record EditorViewportFrameStatistics
     public int UpscalingInputWidth { get; init; }
     public int UpscalingInputHeight { get; init; }
     public EditorViewportTemporalUpscalingStatistics? TemporalUpscaling { get; init; }
+    public EditorViewportPathTracingStatistics? PathTracing { get; init; }
+}
+
+public sealed record EditorViewportPathTracingStatistics(
+    bool Active,
+    bool ProgressiveAccumulation,
+    int AccumulatedFrames,
+    int MaxAccumulatedFrames,
+    int RequestedSamplesPerFrame,
+    int EffectiveSamplesPerFrame,
+    bool HistoryReset,
+    string HistoryResetReason)
+{
+    public bool CanContinueProgressiveAccumulation =>
+        PathTracingHistoryKey.CanContinueProgressiveAccumulation(
+            Active, ProgressiveAccumulation, AccumulatedFrames, MaxAccumulatedFrames, HistoryResetReason);
 }
 
 public sealed record EditorViewportSceneRecordCpuStatistics(EditorViewportCpuStageStatistics SurfaceBoundsBuild,

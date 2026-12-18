@@ -73,6 +73,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
     private EditorModernPluginRenderState? pluginRenderState;
     private long appliedPluginRenderRevision = -1;
     private uint dragButton;
+    private bool interactiveScrubbing;
     private readonly ViewportContextGesture rightClick;
     internal event Action<Avalonia.Point>? ContextClick;
 
@@ -260,6 +261,7 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         if (!enabled && bones.HasPointerGesture && bones.EndDrag(finishClick: false) && childWindow != nint.Zero && GetCapture() == childWindow)
             ReleaseCapture();
         bones.IsEnabled = enabled;
+        if (!enabled) ResumePathTracingAfterInteractionIfNeeded();
     }
     public bool RotateLightHandle { get; set; }
     private EditorMainLightViewport? mainLightViewport;
@@ -331,18 +333,26 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
 
     private void CancelMainLightDrag()
     {
+        bool wasDragging = mainLightCaptured || MainLightViewport?.IsDragging == true;
         MainLightViewport?.Cancel();
-        if (!mainLightCaptured) return;
-        mainLightCaptured = false;
-        if (childWindow != nint.Zero && GetCapture() == childWindow) ReleaseCapture();
+        if (mainLightCaptured)
+        {
+            mainLightCaptured = false;
+            if (childWindow != nint.Zero && GetCapture() == childWindow) ReleaseCapture();
+        }
+        if (wasDragging) ResumePathTracingAfterInteractionIfNeeded();
     }
 
     private void CancelCameraGizmoDrag()
     {
+        bool wasDragging = cameraGizmoCaptured || CameraController?.IsDragging == true;
         CameraController?.CancelDrag();
-        if (!cameraGizmoCaptured) return;
-        cameraGizmoCaptured = false;
-        if (childWindow != nint.Zero && GetCapture() == childWindow) ReleaseCapture();
+        if (cameraGizmoCaptured)
+        {
+            cameraGizmoCaptured = false;
+            if (childWindow != nint.Zero && GetCapture() == childWindow) ReleaseCapture();
+        }
+        if (wasDragging) ResumePathTracingAfterInteractionIfNeeded();
     }
     private bool isSuspended;
     private bool requireCurrentPoseInput;
@@ -456,6 +466,14 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
             requestRender = !active || (PlaybackAdvance is not null && rendererReady && presentationPaced);
         }
         if (requestRender) RequestRender();
+    }
+
+    internal void SetInteractiveScrubbing(bool active)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (interactiveScrubbing == active) return;
+        interactiveScrubbing = active;
+        if (!active) ResumePathTracingAfterInteractionIfNeeded();
     }
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)

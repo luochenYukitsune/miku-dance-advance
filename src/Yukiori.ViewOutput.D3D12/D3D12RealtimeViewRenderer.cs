@@ -90,6 +90,9 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
                 UpscalingInputWidth = frame.UpscalingInputWidth,
                 UpscalingInputHeight = frame.UpscalingInputHeight,
                 TemporalUpscaling = frame.TemporalUpscaling is not { } tu ? null : new ViewTemporalRenderDimensions(tu.RenderWidth, tu.RenderHeight),
+                PathTracing = frame.PathTracing is not { } pt ? null : new ViewPathTracingStatistics(
+                    pt.Active, pt.ProgressiveAccumulation, pt.AccumulatedFrames, pt.MaxAccumulatedFrames,
+                    pt.RequestedSamplesPerFrame, pt.EffectiveSamplesPerFrame, pt.HistoryReset, pt.HistoryResetReason),
             })
         {
             Timing = stats.Timing is not { } t ? null : new ViewPresentationTiming(
@@ -204,7 +207,7 @@ public sealed class D3D12RealtimeViewRenderer : IViewRealtimeViewportRenderer, I
                 try
                 {
                     var prepared = previewSampling.ApplyTo(scene);
-                    if (D3D12ViewQuality.PathTracing(quality, frame.TemporalState, interactive: false, scenePathTracing: prepared.Options?.PathTracing) is { } pathTracing && prepared.Options is not null)
+                    if (D3D12ViewQuality.PathTracing(quality, frame.TemporalState, interactive: frame.TemporalState.Interactive, scenePathTracing: prepared.Options?.PathTracing) is { } pathTracing && prepared.Options is not null)
                         prepared = new(prepared.Surface, prepared.Outline, prepared.OutlineOptions, prepared.Options with { PathTracing = pathTracing },
                             prepared.Materials, prepared.Lighting, prepared.EditorOverlay);
                     var gi = D3D12ViewQuality.Gi(quality, frame.TemporalState, allowPreviewAcceleration: true);

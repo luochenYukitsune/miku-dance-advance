@@ -44,6 +44,7 @@ public sealed partial class EditorViewportHost
                 dragButton = 0;
                 rightClick.Cancel();
                 if (GetCapture() == window) ReleaseCapture();
+                ResumePathTracingAfterInteractionIfNeeded();
             }
             if (MainLightViewport?.IsDragging == true)
             {
@@ -125,17 +126,18 @@ public sealed partial class EditorViewportHost
                 BoneController.MoveDrag(x, y); return nint.Zero;
             }
             if (message == 0x202 && LightController?.IsDragging == true)
-            { LightController.MoveDrag(x, y); LightController.EndDrag(); ReleaseCapture(); return nint.Zero; }
+            { LightController.MoveDrag(x, y); LightController.EndDrag(); ReleaseCapture(); ResumePathTracingAfterInteractionIfNeeded(); return nint.Zero; }
             if (message == 0x202 && BoneController?.HasPointerGesture == true)
-            { EditorInteractionTrace.BeginInput("pointer.release"); BoneController.EndPointerGesture(x, y); ReleaseCapture(); return nint.Zero; }
+            { EditorInteractionTrace.BeginInput("pointer.release"); BoneController.EndPointerGesture(x, y); ReleaseCapture(); ResumePathTracingAfterInteractionIfNeeded(); return nint.Zero; }
             if ((message is 0x8 or 0x1f or 0x215 || message == 0x100 && wParam.ToInt64() == 27) && LightController?.IsDragging == true)
             {
                 LightController.CancelDrag();
                 if (GetCapture() == window) ReleaseCapture();
+                ResumePathTracingAfterInteractionIfNeeded();
                 return nint.Zero;
             }
             if ((message is 0x8 or 0x1f or 0x215 || message == 0x100 && wParam.ToInt64() == 27) && BoneController?.HasPointerGesture == true)
-            { BoneController.CancelDrag(); ReleaseCapture(); return nint.Zero; }
+            { BoneController.CancelDrag(); ReleaseCapture(); ResumePathTracingAfterInteractionIfNeeded(); return nint.Zero; }
             if (message == 0x200 && dragButton != 0)
             {
                 if (dragButton == 0x204) { rightClick.Move(ViewportPoint(x, y)); return nint.Zero; }
@@ -157,10 +159,15 @@ public sealed partial class EditorViewportHost
                     dragButton = 0;
                     ReleaseCapture();
                     if (message == 0x205) rightClick.End(ViewportPoint(x, y), unchecked((uint)GetMessageTime()));
+                    ResumePathTracingAfterInteractionIfNeeded();
                 }
                 return nint.Zero;
             }
-            if (message == 0x215) dragButton = 0;
+            if (message == 0x215 && dragButton != 0)
+            {
+                dragButton = 0;
+                ResumePathTracingAfterInteractionIfNeeded();
+            }
             if (message == 0x100 && wParam.ToInt64() == 27 && dragButton != 0)
             {
                 var button = dragButton;
@@ -168,6 +175,7 @@ public sealed partial class EditorViewportHost
                 ReleaseCapture();
                 if (button == 0x204) rightClick.Revert();
                 else RevertCameraDrag();
+                ResumePathTracingAfterInteractionIfNeeded();
                 return nint.Zero;
             }
             if (message == 0x100 && TryMapEditorKey(wParam, out var key)

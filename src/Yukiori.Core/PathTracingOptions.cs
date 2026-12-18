@@ -163,6 +163,21 @@ public sealed record PathTracingHistoryKey(
 
     internal SceneVertexRevision? VertexRevision { get; init; }
 
+    public const string EmptySceneResetReason = "EmptyScene";
+
+    /// <summary>True when progressive accumulation is active on non-empty geometry and has not yet
+    /// reached <paramref name="maxAccumulatedFrames"/>.</summary>
+    public static bool CanContinueProgressiveAccumulation(
+        bool active,
+        bool progressiveAccumulation,
+        int accumulatedFrames,
+        int maxAccumulatedFrames,
+        string? historyResetReason) =>
+        active
+        && progressiveAccumulation
+        && accumulatedFrames < maxAccumulatedFrames
+        && !string.Equals(historyResetReason, EmptySceneResetReason, StringComparison.Ordinal);
+
     /// <summary>Evaluates whether progressive accumulation must reset and returns the reason,
     /// or <see langword="null"/> when history can safely accumulate another sample.</summary>
     public static string? EvaluateResetReason(
