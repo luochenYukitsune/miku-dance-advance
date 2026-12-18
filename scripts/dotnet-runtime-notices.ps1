@@ -375,3 +375,62 @@ function Assert-DotNetRuntimeNotices {
 
     return $collection
 }
+
+function Assert-PublishedDotNetRuntimePin {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$PublishedDirectory,
+        [string]$RepoRoot
+    )
+
+    $repo = Get-DotNetRuntimeRepoRoot $RepoRoot
+    $manifest = Get-DotNetRuntimeNoticeManifest $repo
+    $resolvedPublished = Resolve-DotNetRuntimePath $PublishedDirectory
+    $depsPath = Join-Path $resolvedPublished 'Mda.App.deps.json'
+    $runtimeCfgPath = Join-Path $resolvedPublished 'Mda.App.runtimeconfig.json'
+    if (-not (Test-Path -LiteralPath $depsPath -PathType Leaf)) {
+        throw "Missing published Mda.App.deps.json: $depsPath"
+    }
+    if (-not (Test-Path -LiteralPath $runtimeCfgPath -PathType Leaf)) {
+        throw "Missing published Mda.App.runtimeconfig.json: $runtimeCfgPath"
+    }
+
+    $deps = Get-Content -LiteralPath $depsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $runtimeCfg = Get-Content -LiteralPath $runtimeCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $runtimePackId = [string]$manifest.runtimePackId
+    $expectedVersion = [string]$manifest.runtimePackVersion
+    $escapedId = [regex]::Escape($runtimePackId)
+
+    $runtimePackEntries = @($deps.libraries.PSObject.Properties | Where-Object {
+        $null -ne $_.Value -and
+        $_.Value.PSObject.Properties.Match('type').Count -gt 0 -and
+        [string]$_.Value.type -ceq 'runtimepack' -and
+        $_.Name -cmatch "^runtimepack\.$escapedId/(.+)$"
+    })
+    if ($runtimePackEntries.Count -ne 1) {
+        throw "Expected exactly one $runtimePackId runtimepack entry in Mda.App.deps.json (found $($runtimePackEntries.Count))."
+    }
+    $null = $runtimePackEntries[0].Name -cmatch "^runtimepack\.$escapedId/(.+)$"
+    $actualVersion = $Matches[1]
+    if ($actualVersion -cne $expectedVersion) {
+        throw "Published .NET runtimepack version mismatch: expected $runtimePackId/$expectedVersion (from tools/dotnet-runtime/manifest.json), actual $actualVersion."
+    }
+
+    $includedFrameworks = @()
+    if ($null -ne $runtimeCfg -and
+        $runtimeCfg.PSObject.Properties.Match('runtimeOptions').Count -gt 0 -and
+        $null -ne $runtimeCfg.runtimeOptions -and
+        $runtimeCfg.runtimeOptions.PSObject.Properties.Match('includedFrameworks').Count -gt 0) {
+        $includedFrameworks = @($runtimeCfg.runtimeOptions.includedFrameworks)
+    }
+    $netCoreFramework = @($includedFrameworks | Where-Object { [string]$_.name -ceq 'Microsoft.NETCore.App' })
+    if ($netCoreFramework.Count -ne 1 -or [string]$netCoreFramework[0].version -cne $expectedVersion) {
+        $foundVer = if ($netCoreFramework.Count -eq 1) { [string]$netCoreFramework[0].version } else { '<missing>' }
+        throw "Published Mda.App.runtimeconfig.json Microsoft.NETCore.App version mismatch: expected $expectedVersion, actual $foundVer."
+    }
+
+    return [pscustomobject]@{
+        RuntimePackId = $runtimePackId
+        RuntimePackVersion = $actualVersion
+    }
+}
