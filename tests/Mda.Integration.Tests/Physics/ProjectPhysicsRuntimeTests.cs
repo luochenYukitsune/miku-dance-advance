@@ -181,6 +181,49 @@ public sealed class ProjectPhysicsRuntimeTests
         Assert.Throws<ObjectDisposedException>(() => backend.Initialize(new([], [], []), []));
     }
 
+    [Fact]
+    public void ResolveProviderReturnsNeutralFreshOwnersWithoutEditableSceneObjects()
+    {
+        Assert.Throws<ArgumentNullException>(() => ProjectPhysicsRuntime.ResolveProvider(null!));
+
+        var defaultProvider = ProjectPhysicsRuntime.ResolveProvider(new ProjectPhysicsSettings());
+        Assert.True(defaultProvider.IsEnabled);
+        using var defaultRigid1 = defaultProvider.CreateRigid();
+        using var defaultRigid2 = defaultProvider.CreateRigid();
+        using var defaultSoft = defaultProvider.CreateSoftBody();
+        Assert.IsType<MmdBepuPhysicsBackend>(defaultRigid1);
+        Assert.IsType<MmdBepuPhysicsBackend>(defaultRigid2);
+        Assert.NotSame(defaultRigid1, defaultRigid2);
+        Assert.IsType<MmdBepuSoftBodyBackend>(defaultSoft);
+
+        var inheritedBullet = ProjectPhysicsRuntime.ResolveProvider(new ProjectPhysicsSettings
+        {
+            Backend = ProjectPhysicsBackend.HostDefault,
+            DefaultRigidBackend = ProjectPhysicsBackend.Bullet,
+            GroundEnabled = false
+        });
+        using var bulletRigid = inheritedBullet.CreateRigid();
+        using var bulletSoft = inheritedBullet.CreateSoftBody();
+        Assert.IsType<BulletCharacterPhysicsBackend>(bulletRigid);
+        Assert.IsType<SoftBodyBulletBackend>(bulletSoft);
+
+        var legacyCoupled = new ProjectPhysicsSettings
+        {
+            Backend = ProjectPhysicsBackend.Bepu,
+            CoupledSoftBodies = true
+        };
+        var capability = Assert.Throws<ProjectPhysicsCapabilityException>(() => ProjectPhysicsRuntime.ResolveProvider(legacyCoupled));
+        Assert.Equal(ProjectPhysicsBackend.Bepu, capability.Backend);
+        Assert.Equal("coupledSoftBodies", capability.Capability);
+
+        var invalidInherited = new ProjectPhysicsSettings
+        {
+            Backend = ProjectPhysicsBackend.HostDefault,
+            DefaultRigidBackend = null
+        };
+        Assert.Throws<ArgumentException>(() => ProjectPhysicsRuntime.ResolveProvider(invalidInherited));
+    }
+
     private static EditableSceneObject SceneObject()
     {
         var frame = new OriginalFrameScene(new(SceneSnapshot.CreateEmpty(), []), OriginalOutlineData.Empty,
