@@ -206,6 +206,91 @@ public sealed class YukioriThreeEBoundaryTests
         AssertNoForbiddenIdentifiers("SharedReplaySession.cs", stripped, ForbiddenEditorAndProjectTypes);
     }
 
+    [Fact]
+    public void C08_SceneAnimationSessionHasNoUndoRedoHistoryState()
+    {
+        string appDir = ApplicationSourceDir();
+        string[] forbiddenHistoryIdentifiers =
+        [
+            "outsideUndo",
+            "outsideRedo",
+            "CanUndoOutsideParent",
+            "CanRedoOutsideParent",
+            "UndoOutsideParent",
+            "RedoOutsideParent",
+            "SceneOutsideParentHistory"
+        ];
+
+        string[] runtimeSessionFiles = Directory
+            .GetFiles(appDir, "SceneAnimationSession*.cs", SearchOption.TopDirectoryOnly)
+            .Select(Path.GetFileName)
+            .Where(name => name is not null)
+            .Select(name => name!)
+            .Append("SceneOutsideParentBinding.cs")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Assert.NotEmpty(runtimeSessionFiles);
+
+        foreach (string file in runtimeSessionFiles)
+        {
+            string stripped = StripCommentsAndStrings(File.ReadAllText(Path.Combine(appDir, file)));
+            AssertNoForbiddenIdentifiers(file, stripped, forbiddenHistoryIdentifiers);
+        }
+
+        // Duplicate SamePreservedWorld helper must stay unified on SceneAnimationSession.SameWorldTransform.
+        string projectOutsidePath = Path.Combine(appDir, "SceneProjectSession.OutsideParents.cs");
+        string projectOutsideStripped = StripCommentsAndStrings(File.ReadAllText(projectOutsidePath));
+        AssertNoForbiddenIdentifiers("SceneProjectSession.OutsideParents.cs", projectOutsideStripped, ["SamePreservedWorld"]);
+        Assert.Matches(@"\bSameWorldTransform\b", projectOutsideStripped);
+
+        // Standalone editing collaborator must exist outside SceneAnimationSession.
+        string historyPath = Path.Combine(appDir, "SceneOutsideParentHistory.cs");
+        Assert.True(File.Exists(historyPath), "Expected standalone src/Yukiori.Application/SceneOutsideParentHistory.cs.");
+        string historyStripped = StripCommentsAndStrings(File.ReadAllText(historyPath));
+        Assert.Matches(@"\bclass\s+SceneOutsideParentHistory\b", historyStripped);
+
+        // Reflection guard: SceneAnimationSession carries no Undo/Redo members or history stacks.
+        const BindingFlags AllMembers = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+        var undoRedoToken = new Regex(@"(?:^|[a-z0-9_])(?:Undo|Redo)(?:$|[A-Z0-9_])|^(?:undo|redo)(?:$|[A-Z0-9_])", RegexOptions.CultureInvariant);
+        var sessionType = typeof(SceneAnimationSession);
+
+        foreach (var field in sessionType.GetFields(AllMembers))
+        {
+            Assert.False(undoRedoToken.IsMatch(field.Name), $"C08 violation: unexpected Undo/Redo field '{field.Name}' on SceneAnimationSession.");
+            Assert.NotEqual(typeof(SceneOutsideParentHistory), field.FieldType);
+            Assert.NotEqual(typeof(Stack<SceneOutsideParentBinding[]>), field.FieldType);
+        }
+
+        foreach (var property in sessionType.GetProperties(AllMembers))
+        {
+            Assert.False(undoRedoToken.IsMatch(property.Name), $"C08 violation: unexpected Undo/Redo property '{property.Name}' on SceneAnimationSession.");
+            Assert.NotEqual(typeof(SceneOutsideParentHistory), property.PropertyType);
+            Assert.NotEqual(typeof(Stack<SceneOutsideParentBinding[]>), property.PropertyType);
+        }
+
+        foreach (var method in sessionType.GetMethods(AllMembers))
+            Assert.False(undoRedoToken.IsMatch(method.Name), $"C08 violation: unexpected Undo/Redo method '{method.Name}' on SceneAnimationSession.");
+
+        // Pure runtime internal hooks used by SceneOutsideParentHistory remain non-public and editor-free.
+        var generation = sessionType.GetProperty("ModelBindingGeneration", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.NotNull(generation);
+        Assert.Equal(typeof(int), generation!.PropertyType);
+        Assert.Null(sessionType.GetProperty("ModelBindingGeneration", BindingFlags.Public | BindingFlags.Instance));
+
+        var replace = sessionType.GetMethod("ReplaceOutsideParents", BindingFlags.NonPublic | BindingFlags.Instance);
+        Assert.NotNull(replace);
+        Assert.Null(sessionType.GetMethod("ReplaceOutsideParents", BindingFlags.Public | BindingFlags.Instance));
+
+        var historyType = typeof(SceneOutsideParentHistory);
+        Assert.NotNull(historyType.GetProperty(nameof(SceneOutsideParentHistory.CanUndo), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(historyType.GetProperty(nameof(SceneOutsideParentHistory.CanRedo), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(historyType.GetMethod(nameof(SceneOutsideParentHistory.SetOutsideParent), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(historyType.GetMethod(nameof(SceneOutsideParentHistory.RemoveOutsideParent), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(historyType.GetMethod(nameof(SceneOutsideParentHistory.Undo), BindingFlags.Public | BindingFlags.Instance));
+        Assert.NotNull(historyType.GetMethod(nameof(SceneOutsideParentHistory.Redo), BindingFlags.Public | BindingFlags.Instance));
+    }
+
     private static string ApplicationSourceDir()
         => Path.Combine(StageCAcceptanceAndDecouplingTests.FindRepoRoot(), "src", "Yukiori.Application");
 
