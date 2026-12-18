@@ -71,7 +71,12 @@ internal static class Host
                 notices.Add(root + "third_party/smaa/LICENSE.txt");
                 notices.Add(root + "third_party/fsr1/LICENSE.txt");
                 notices.Add(root + "third_party/fsr-api/LICENSE.md");
+                notices.Add(root + "third_party/fsr-api/3rdpartynotice.md");
                 notices.Add(root + "third_party/xess-api/LICENSE.txt");
+                notices.Add(root + "third_party/xess-api/third-party-programs.txt");
+                notices.Add(root + "third_party/nuget-notices/UP-10/LICENSE.txt");
+                notices.Add(root + "third_party/nuget-notices/UP-13/LICENSE");
+                notices.Add(root + "third_party/nuget-notices/UP-14/LICENSE");
             }
             foreach (var notice in notices)
             {

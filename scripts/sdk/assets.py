@@ -153,6 +153,9 @@ FSR_API = "third_party/fsr-api/LICENSE.md"
 FSR_API_3P = "third_party/fsr-api/3rdpartynotice.md"
 XESS_API = "third_party/xess-api/LICENSE.txt"
 XESS_API_3P = "third_party/xess-api/third-party-programs.txt"
+SHARPGEN = "third_party/nuget-notices/UP-10/LICENSE.txt"
+VORTICE_WINDOWS = "third_party/nuget-notices/UP-13/LICENSE"
+VORTICE_MATH = "third_party/nuget-notices/UP-14/LICENSE"
 LINK_DIGESTS = {
     **PMM_NOTICES,
     "LICENSING.md": "14ccf76e214b9c6d505c15b30faa19bc17ce64a2832757a4b1b4e156a418616e",
@@ -166,12 +169,30 @@ LINK_DIGESTS = {
     FSR_API_3P: "94401a90486d1b53b528bb7f845a7b8daf7227b60eb7c0fc3b8c5571ba202a27",
     XESS_API: "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
     XESS_API_3P: "e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c",
+    SHARPGEN: "1cc7abd1e97575838535484bef6e4ab14e81681ddf7837672acede5fca1d4e30",
+    VORTICE_WINDOWS: "82bd4e84d144bebbb519ed05899f0ceaeaf2e0f95160ac32fd8cc388710c76d0",
+    VORTICE_MATH: "67b43fad882eac66cca5fda0f331790744e4d36286a52bd64190cb7bf72f4eb0",
 }
 # Formats includes Saba ports even though it has no flat LICENSE.Saba.txt.
 COMPONENT_LINKS = {
     APP: (SABA,), "Yukiori.Formats": (SABA,), "Yukiori.Physics": (SABA,),
     "Yukiori.Animation": (SABA, BABYLON), BULLET: (BULLET_CREDITS, BULLET_GIMPACT),
-    RENDER: (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P),
+    RENDER: (SMAA, FSR1, FSR_API, FSR_API_3P, XESS_API, XESS_API_3P,
+             SHARPGEN, VORTICE_WINDOWS, VORTICE_MATH),
+}
+BUILD_ONLY_PACKAGES = frozenset({"PolySharp"})
+# Every external runtime NuGet package across all SDK profiles must map to a shipped license original.
+EXTERNAL_RUNTIME_NOTICES = {
+    "SharpZipLib": ("Yukiori.Formats", "notices/LICENSE.SharpZipLib.txt"),
+    "BepuPhysics": (BEPU, "notices/LICENSE.Bepu.txt"),
+    "BepuUtilities": (BEPU, "notices/LICENSE.Bepu.txt"),
+    "SharpGen.Runtime": (RENDER, SHARPGEN),
+    "SharpGen.Runtime.COM": (RENDER, SHARPGEN),
+    "Vortice.Direct3D12": (RENDER, VORTICE_WINDOWS),
+    "Vortice.D3DCompiler": (RENDER, VORTICE_WINDOWS),
+    "Vortice.DirectX": (RENDER, VORTICE_WINDOWS),
+    "Vortice.DXGI": (RENDER, VORTICE_WINDOWS),
+    "Vortice.Mathematics": (RENDER, VORTICE_MATH),
 }
 
 
@@ -253,9 +274,21 @@ def collect_notices(feed, packages):
     return expected
 
 
+def check_external_runtime_notices(packages, expected):
+    for key in packages:
+        pkg_id = key.split("/")[0]
+        if pkg_id.startswith("Yukiori.") or pkg_id in BUILD_ONLY_PACKAGES:
+            continue
+        require(pkg_id in EXTERNAL_RUNTIME_NOTICES, "unmapped external runtime package " + pkg_id)
+        owner, notice_path = EXTERNAL_RUNTIME_NOTICES[pkg_id]
+        target = notice_target(notice_path)
+        require(target in expected, f"missing external runtime notice {target} for {pkg_id} (owner {owner})")
+
+
 def check_notices(feed, packages, output):
     # Read only: a missing transitive import must fail here, never be repaired by the sample.
     expected = collect_notices(feed, packages)
+    check_external_runtime_notices(packages, expected)
     root = output / "Licenses/Yukiori"
     for path, data in expected.items():
         file = root / path
