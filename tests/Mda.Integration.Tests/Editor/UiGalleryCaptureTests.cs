@@ -93,25 +93,26 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
         if (Environment.GetEnvironmentVariable("MDA_UI_GALLERY_DIRECTORY") is not { Length: > 0 } output) return true;
         string language = Environment.GetEnvironmentVariable("MDA_UI_GALLERY_LANGUAGE") is { Length: > 0 } value ? value : "zh-CN";
         string before = EditorLocalization.CurrentLanguage;
-        EditorLocalization.SetLanguage(language);
-        Directory.CreateDirectory(output);
         string scratch = Path.Combine(MdaWorkRoot.Path("ui-gallery-scratch"), Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(scratch);
-        var corpus = SyntheticCreatorCorpus.MaterializeCorpus(Path.Combine(scratch, "corpus"));
-        string pluginsDir = Path.Combine(scratch, "plugins");
-        await using var pluginService = new EditorPluginService(
-            pluginsDir,
-            Path.Combine(pluginsDir, "enabled.json"),
-            new(new(0, 1, 29), 3, language),
-            [TestStylePlugins.BundledPluginsRoot],
-            EditorPluginAuthorization.IsBundled,
-            tracksAppLanguage: true);
-        await pluginService.InitializeAsync(Token);
         var failures = new List<string>();
         var shotNames = new List<string>();
         var seenShots = new HashSet<string>(StringComparer.Ordinal);
         try
         {
+            EditorLocalization.SetLanguage(language);
+            Directory.CreateDirectory(output);
+            Directory.CreateDirectory(scratch);
+            var corpus = SyntheticCreatorCorpus.MaterializeCorpus(Path.Combine(scratch, "corpus"));
+            string pluginsDir = Path.Combine(scratch, "plugins");
+            await using var pluginService = new EditorPluginService(
+                pluginsDir,
+                Path.Combine(pluginsDir, "enabled.json"),
+                new(new(0, 1, 29), 3, language),
+                [TestStylePlugins.BundledPluginsRoot],
+                EditorPluginAuthorization.IsBundled,
+                tracksAppLanguage: true);
+            await pluginService.InitializeAsync(Token);
+
             foreach (bool light in new[] { false, true })
             {
                 string theme = light ? "light" : "dark";
@@ -197,12 +198,13 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
                     var playback = ResolvedOutputCameraFixture.Playback();
                     return Task.FromResult<Window>(new EditorPmmImportWindow(playback.Plan));
                 });
-                var workspace = new EditorProjectWorkspace { PackageCacheDirectory = Path.Combine(scratch, theme + "-cache") };
-                Guid modelId = PopulateCreatorProject(workspace, corpus, pluginService);
-                for (int tab = 0; tab < 3; tab++)
-                    await Shot($"12-model-properties-tab{tab}", _ => Task.FromResult<Window>(new EditorModelPropertiesWindow(workspace, modelId, tab)));
-                await Shot("13-rig-settings", _ => Task.FromResult<Window>(new EditorRigSettingsWindow(workspace, modelId)));
-                workspace.Dispose();
+                using (var workspace = new EditorProjectWorkspace { PackageCacheDirectory = Path.Combine(scratch, theme + "-cache") })
+                {
+                    Guid modelId = PopulateCreatorProject(workspace, corpus, pluginService);
+                    for (int tab = 0; tab < 3; tab++)
+                        await Shot($"12-model-properties-tab{tab}", _ => Task.FromResult<Window>(new EditorModelPropertiesWindow(workspace, modelId, tab)));
+                    await Shot("13-rig-settings", _ => Task.FromResult<Window>(new EditorRigSettingsWindow(workspace, modelId)));
+                }
                 await Shot("14-plugins", owner => Task.FromResult<Window>(new EditorPluginsWindow(owner, pluginService)), true);
                 await Shot("15-recovery", owner =>
                 {
@@ -290,11 +292,25 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
         return status;
     }
 
-    private static void WriteGalleryIndexHtml(string outputDirectory, string? baselineDirectory, string language, IReadOnlyList<string> shots)
+    internal static void WriteGalleryIndexHtml(string outputDirectory, string? baselineDirectory, string language, IReadOnlyList<string> shots)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
+        Directory.CreateDirectory(outputDirectory);
+        string outputFull = Path.GetFullPath(outputDirectory);
+        string? baselineFull = null;
+        string? copiedBaselineFull = null;
         bool hasBaseline = !string.IsNullOrWhiteSpace(baselineDirectory) && Directory.Exists(baselineDirectory);
-        string? copiedBaselineDir = hasBaseline ? Path.Combine(outputDirectory, "baseline") : null;
-        if (copiedBaselineDir is not null) Directory.CreateDirectory(copiedBaselineDir);
+        if (hasBaseline)
+        {
+            baselineFull = Path.GetFullPath(baselineDirectory!);
+            if ((File.GetAttributes(baselineFull) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("Baseline directory must not be a reparse point.");
+            copiedBaselineFull = Path.GetFullPath(Path.Combine(outputFull, "baseline"));
+            if (!IsUnderDirectory(copiedBaselineFull, outputFull))
+                throw new InvalidOperationException("Copied baseline directory escapes gallery output directory.");
+            if (!IsSamePath(baselineFull, copiedBaselineFull))
+                Directory.CreateDirectory(copiedBaselineFull);
+        }
 
         var sb = new StringBuilder(4096);
         string lang = WebUtility.HtmlEncode(language);
@@ -313,25 +329,55 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
             foreach (string theme in new[] { "dark", "light" })
             {
                 string fileName = $"{shot}-{theme}.png";
+                ValidateSingleSegmentFileName(fileName);
                 string encodedFile = Uri.EscapeDataString(fileName);
                 if (hasBaseline)
                 {
-                    string baseSource = Path.Combine(baselineDirectory!, fileName);
-                    if (File.Exists(baseSource))
+                    string baseSourceFull = Path.GetFullPath(Path.Combine(baselineFull!, fileName));
+                    string baseDestFull = Path.GetFullPath(Path.Combine(copiedBaselineFull!, fileName));
+                    if (!IsUnderDirectory(baseSourceFull, baselineFull!) || !IsUnderDirectory(baseDestFull, copiedBaselineFull!))
+                        throw new InvalidOperationException($"Gallery baseline file path escapes root: {fileName}");
+                    if (File.Exists(baseSourceFull))
                     {
-                        File.Copy(baseSource, Path.Combine(copiedBaselineDir!, fileName), overwrite: true);
-                        sb.AppendLine($"<figure data-t=\"{theme}\"><figcaption>{theme} · baseline</figcaption><a href=\"baseline/{encodedFile}\" target=\"_blank\"><img loading=\"lazy\" src=\"baseline/{encodedFile}\" alt=\"{safeShot} {theme} baseline\"></a></figure>");
+                        if ((File.GetAttributes(baseSourceFull) & FileAttributes.ReparsePoint) != 0)
+                            throw new InvalidOperationException($"Gallery baseline file must not be a reparse point: {fileName}");
+                        if (!IsSamePath(baseSourceFull, baseDestFull))
+                            File.Copy(baseSourceFull, baseDestFull, overwrite: true);
+                        sb.AppendLine($"<figure data-t=\"{theme}\"><figcaption>{theme} · baseline</figcaption><a href=\"baseline/{encodedFile}\" target=\"_blank\" rel=\"noopener noreferrer\"><img loading=\"lazy\" src=\"baseline/{encodedFile}\" alt=\"{safeShot} {theme} baseline\"></a></figure>");
                     }
                     else
                         sb.AppendLine($"<figure data-t=\"{theme}\"><figcaption>{theme} · baseline (new view)</figcaption></figure>");
                 }
-                sb.AppendLine($"<figure data-t=\"{theme}\"><figcaption>{theme} · current</figcaption><a href=\"{encodedFile}\" target=\"_blank\"><img loading=\"lazy\" src=\"{encodedFile}\" alt=\"{safeShot} {theme} current\"></a></figure>");
+                sb.AppendLine($"<figure data-t=\"{theme}\"><figcaption>{theme} · current</figcaption><a href=\"{encodedFile}\" target=\"_blank\" rel=\"noopener noreferrer\"><img loading=\"lazy\" src=\"{encodedFile}\" alt=\"{safeShot} {theme} current\"></a></figure>");
             }
             sb.AppendLine("</div></section>");
         }
         sb.AppendLine("</main><script>function f(t,b){document.querySelectorAll('header button').forEach(x=>x.classList.remove('on'));b.classList.add('on');document.querySelectorAll('figure[data-t]').forEach(e=>e.classList.toggle('hide',t!=='all'&&e.dataset.t!==t));}</script></body></html>");
-        File.WriteAllText(Path.Combine(outputDirectory, "index.html"), sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        File.WriteAllText(Path.Combine(outputFull, "index.html"), sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
+
+    private static void ValidateSingleSegmentFileName(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)
+            || !string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal)
+            || fileName.Contains(Path.DirectorySeparatorChar)
+            || fileName.Contains(Path.AltDirectorySeparatorChar)
+            || fileName.Contains("..", StringComparison.Ordinal)
+            || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidOperationException($"Invalid single-segment gallery filename: {fileName}");
+    }
+
+    private static bool IsUnderDirectory(string candidateFull, string rootFull)
+    {
+        string prefix = rootFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return candidateFull.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSamePath(string leftFull, string rightFull)
+        => string.Equals(
+            leftFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            rightFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
 
     private static EditorWindow Editor(string language, ThemeVariant variant)
     {

@@ -13,6 +13,7 @@ using System.Text.Json;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using Mda.App;
+using Yukiori.Animation;
 using Yukiori.Application;
 using Yukiori.Core;
 using Yukiori.Formats;
@@ -30,6 +31,125 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
 {
     private readonly HeadlessUnitTestSession session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public void SyntheticCorpusGeometryVmdAndGalleryIndexContractsHold()
+    {
+        string root = CreateTempDirectory("mda-creator-contract-");
+        try
+        {
+            var corpus = SyntheticCreatorCorpus.MaterializeCorpus(Path.Combine(root, "assets"));
+            PmxModel leadDisk = PmxReader.Read(corpus.LeadPmxPath);
+            PmxModel partnerDisk = PmxReader.Read(corpus.PartnerPmxPath);
+            PmxModel stageDisk = PmxReader.Read(corpus.StagePmxPath);
+
+            // [B1] Every triangle on characters and stage must have non-degenerate LH CW outward winding
+            // consistent with outward vertex normals.
+            foreach (PmxModel model in new[] { leadDisk, partnerDisk, stageDisk })
+            {
+                Assert.NotEmpty(model.Faces);
+                foreach (PmxTriangle tri in model.Faces)
+                {
+                    PmxVertex vA = model.Vertices[tri.A];
+                    PmxVertex vB = model.Vertices[tri.B];
+                    PmxVertex vC = model.Vertices[tri.C];
+                    Vector3 cross = Vector3.Cross(vB.Position - vA.Position, vC.Position - vA.Position);
+                    Assert.True(cross.LengthSquared() > 1e-8f, $"Degenerate triangle in {model.Name}.");
+                    Vector3 faceNormal = Vector3.Normalize(cross);
+                    Vector3 avgVertexNormal = Vector3.Normalize(vA.Normal + vB.Normal + vC.Normal);
+                    Assert.True(Vector3.Dot(faceNormal, avgVertexNormal) > 0f,
+                        $"Inverted triangle winding in {model.Name}: faceNormal={faceNormal}, avgVertexNormal={avgVertexNormal}.");
+                    Assert.True(Vector3.Dot(faceNormal, vA.Normal) > 0f
+                        && Vector3.Dot(faceNormal, vB.Normal) > 0f
+                        && Vector3.Dot(faceNormal, vC.Normal) > 0f,
+                        $"Triangle vertex normal opposes face normal in {model.Name}.");
+                }
+            }
+
+            // Back hair ribbon binds mid-chain bone 34 (後髪2) and points outward (+Z).
+            var backHairVerts = leadDisk.Vertices.Where(v => v.BoneIndices.Contains(34)).ToArray();
+            Assert.NotEmpty(backHairVerts);
+            Assert.All(backHairVerts, v => Assert.True(v.Normal.Z > 0f, $"Back hair normal should face +Z, got {v.Normal}."));
+
+            // SoftBody pins and rigid-body anchors must not overlap on the same vertex.
+            PmxSoftBody laceSoftBody = Assert.Single(leadDisk.SoftBodies);
+            Assert.NotEmpty(laceSoftBody.PinVertexIndices);
+            Assert.NotEmpty(laceSoftBody.Anchors);
+            Assert.Empty(laceSoftBody.Anchors.Select(a => a.VertexIndex).Intersect(laceSoftBody.PinVertexIndices));
+
+            // [B2] Bone interpolation follows MMD 4x16 shifted 64B layout, each keyframe owns an independent array,
+            // and VmdSelfShadowKeyframe.Distance uses raw VMD scale S = 0.1 - L / 100000.
+            byte[] expectedSmooth64 = PmmMotionAdapter.ConvertBoneInterpolation(
+            [
+                32, 16, 96, 112,
+                32, 16, 96, 112,
+                32, 16, 96, 112,
+                32, 16, 96, 112,
+            ]);
+            var expectedCurve = new BezierCurve(32f / 127f, 16f / 127f, 96f / 127f, 112f / 127f);
+            var expectedBoneCurves = new BoneCurves(expectedCurve, expectedCurve, expectedCurve, expectedCurve);
+
+            foreach (VmdMotion motion in new[] { corpus.LeadMotion, corpus.PartnerMotion })
+            {
+                var seenArrays = new HashSet<object>(ReferenceEqualityComparer.Instance);
+                foreach (VmdBoneKeyframe key in motion.BoneKeyframes)
+                {
+                    Assert.True(seenArrays.Add(key.Interpolation), "Bone keyframes must not share a mutable interpolation array.");
+                    Assert.Equal(expectedSmooth64, key.Interpolation);
+                }
+            }
+
+            static VmdMotion ReadVmd(string path) { using var s = File.OpenRead(path); return VmdReader.Read(s); }
+            VmdMotion leadRoundtrip = ReadVmd(corpus.LeadVmdPath);
+            MotionClip leadClip = MmdBoneMotionAdapter.Convert(leadRoundtrip);
+            Assert.NotEmpty(leadClip.Tracks);
+            Assert.All(leadClip.Tracks, track => Assert.All(track.Keys, k => Assert.Equal(expectedBoneCurves, k.Curves)));
+
+            var seenCamArrays = new HashSet<object>(ReferenceEqualityComparer.Instance);
+            foreach (VmdCameraKeyframe camKey in corpus.SceneMotion.CameraKeyframes)
+                Assert.True(seenCamArrays.Add(camKey.Interpolation), "Camera keyframes must not share a mutable interpolation array.");
+
+            VmdMotion sceneRoundtrip = ReadVmd(corpus.SceneCameraLightVmdPath);
+            var sceneTracks = new VmdSceneTracks(sceneRoundtrip);
+            PmmCameraPose cam0 = sceneTracks.CameraAt(0)!.Value;
+            PmmLightPose light0 = sceneTracks.LightAt(0)!.Value;
+            foreach (double frame in new[] { 0d, 45d })
+            {
+                VmdSelfShadowPose shadow = sceneTracks.SelfShadowAt(frame)!.Value;
+                Assert.InRange(shadow.Distance, 0.001f, 0.1f);
+                var shadowOpts = PmmOriginalSelfShadowAdapter.Create(cam0, light0, shadow, Matrix4x4.Identity);
+                Assert.NotNull(shadowOpts);
+            }
+
+            // Gallery HTML index hardening: traversal guard, same-dir no-op copy, and rel="noopener noreferrer".
+            string galleryOut = Path.Combine(root, "gallery-out");
+            string baselineSrc = Path.Combine(root, "gallery-base");
+            Directory.CreateDirectory(galleryOut);
+            Directory.CreateDirectory(baselineSrc);
+            byte[] stubPng = SyntheticCreatorCorpus.CreateProceduralPng(2, 2, (_, _) => (32, 64, 96, 255));
+            File.WriteAllBytes(Path.Combine(baselineSrc, "01-main-dark.png"), stubPng);
+            File.WriteAllBytes(Path.Combine(galleryOut, "01-main-dark.png"), stubPng);
+
+            Assert.Throws<InvalidOperationException>(() =>
+                UiGalleryCaptureTests.WriteGalleryIndexHtml(galleryOut, baselineSrc, "zh-CN", ["../escape"]));
+            Assert.Throws<InvalidOperationException>(() =>
+                UiGalleryCaptureTests.WriteGalleryIndexHtml(galleryOut, baselineSrc, "zh-CN", ["sub/shot"]));
+
+            UiGalleryCaptureTests.WriteGalleryIndexHtml(galleryOut, baselineSrc, "zh-CN", ["01-main"]);
+            Assert.True(File.Exists(Path.Combine(galleryOut, "baseline", "01-main-dark.png")));
+            string html = File.ReadAllText(Path.Combine(galleryOut, "index.html"), Encoding.UTF8);
+            Assert.Contains("target=\"_blank\" rel=\"noopener noreferrer\"", html, StringComparison.Ordinal);
+            Assert.DoesNotContain("target=\"_blank\">", html, StringComparison.Ordinal);
+
+            // Re-running with baselineDirectory == output/baseline must not throw on self-copy.
+            UiGalleryCaptureTests.WriteGalleryIndexHtml(galleryOut, Path.Combine(galleryOut, "baseline"), "zh-CN", ["01-main"]);
+            Assert.True(File.Exists(Path.Combine(galleryOut, "baseline", "01-main-dark.png")));
+        }
+        finally
+        {
+            SafeDeleteTempDirectory(root, "mda-creator-contract-");
+        }
+    }
 
     [Fact]
     public async Task DualCharactersStageWorkflowCoversPhysicsStylesReloadMigrationRecoveryAndExportPlan()
@@ -130,7 +250,7 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
             animationVm.SelectBone(1); // センター
             animationVm.PositionX = 1.75m;
             sceneVm.CameraCenterX = 2.5m;
-            sceneVm.SetSelfShadowDraft(new VmdSelfShadowPose(2, 5400f));
+            sceneVm.SetSelfShadowDraft(new VmdSelfShadowPose(2, 0.046f));
             Assert.True(animationVm.HasAnyDraft);
             Assert.True(sceneVm.HasCameraDraft);
             Assert.True(sceneVm.HasSelfShadowDraft);
@@ -239,7 +359,7 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
                 new Vector3(-5.5f, 13.5f, -9.0f), Quaternion.Identity, new Vector3(1.0f, 0.96f, 0.92f),
                 Intensity: 1.8f, Range: 42f, AreaSize: new Vector2(4.5f, 3.0f), GroupId: rigGroup.Id);
             var rimPoint = new NativeSceneLight(
-                Guid.NewGuid(), "轮廓轮廓灯", SceneLightKind.Point,
+                Guid.NewGuid(), "轮廓点光", SceneLightKind.Point,
                 new Vector3(5.0f, 14.0f, 4.5f), Quaternion.Identity, new Vector3(0.75f, 0.88f, 1.0f),
                 Intensity: 1.4f, Range: 35f, GroupId: rigGroup.Id);
             var stageFill = new NativeSceneLight(
@@ -265,7 +385,7 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
             };
             using var recoveryJson = JsonDocument.Parse(recoveryState.ToJsonBytes());
             var recoveryStore = new EditorRecoveryStore(recoveryStoreDir);
-            using var recoveryLease = await recoveryStore.CreateSessionAsync(null, "CreatorSession.pma", Token);
+            using (var recoveryLease = await recoveryStore.CreateSessionAsync(null, "CreatorSession.pma", Token))
             using (var recoverySnap = workspace.CaptureRecoverySnapshot(Token))
             {
                 await recoveryStore.WriteCheckpointAsync(
@@ -273,8 +393,7 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
                     new(null, "CreatorSession.pma", 1, recoveryJson.RootElement),
                     (path, ct) => Task.Run(() => recoverySnap.Save(path, ct), ct),
                     Token);
-            }
-            recoveryLease.Dispose(); // Simulate abnormal termination without clean shutdown marker.
+            } // Lease disposed without clean shutdown marker to simulate abnormal termination.
 
             string originalPma = Path.Combine(sourceDir, "creator-project.pma");
             string migratedPma = Path.Combine(migratedDir, "creator-project-moved.pma");
@@ -492,22 +611,31 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
 
     private static (int Width, int Height, byte[] Rgba) DecodePngRgba(byte[] png)
     {
+        Assert.True(png.Length >= 8);
         Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, png[..8]);
         int width = 0, height = 0;
+        bool sawIhdr = false;
         using var compressed = new MemoryStream();
         for (int p = 8; p < png.Length;)
         {
+            Assert.True(p + 12 <= png.Length, "Truncated PNG chunk header.");
             int length = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(p));
+            Assert.True(length >= 0 && p + 12L + length <= png.Length, "PNG chunk length exceeds buffer.");
             string type = Encoding.ASCII.GetString(png, p + 4, 4);
             if (type == "IHDR")
             {
+                Assert.Equal(13, length);
                 width = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(p + 8));
                 height = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(p + 12));
+                Assert.Equal((byte)8, png[p + 16]); // 8-bit depth
+                Assert.Equal((byte)6, png[p + 17]); // RGBA color type
+                sawIhdr = true;
             }
             if (type == "IDAT")
                 compressed.Write(png.AsSpan(p + 8, length));
             p += length + 12;
         }
+        Assert.True(sawIhdr && width > 0 && height > 0);
         compressed.Position = 0;
         using var zlib = new ZLibStream(compressed, CompressionMode.Decompress);
         using var raw = new MemoryStream();

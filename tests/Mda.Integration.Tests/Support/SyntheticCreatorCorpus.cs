@@ -78,7 +78,7 @@ internal static class SyntheticCreatorCorpus
         VmdMotion PartnerMotion,
         VmdMotion SceneMotion);
 
-    internal static readonly string[] CharacterTextureFiles =
+    internal static readonly IReadOnlyList<string> CharacterTextureFiles =
     [
         "tex/face_base.png",
         "tex/toon_skin.png",
@@ -223,8 +223,9 @@ internal static class SyntheticCreatorCorpus
                 int b = v0 + quads[q, 1];
                 int c = v0 + quads[q, 2];
                 int d = v0 + quads[q, 3];
-                faces.Add(new PmxTriangle(a, b, c));
-                faces.Add(new PmxTriangle(a, c, d));
+                // Left-handed (PMX/DirectX) CW outward winding matching outward vertex normals.
+                faces.Add(new PmxTriangle(a, c, b));
+                faces.Add(new PmxTriangle(a, d, c));
             }
         }
 
@@ -235,7 +236,8 @@ internal static class SyntheticCreatorCorpus
             int cols,
             int rows,
             int topBone,
-            int bottomBone)
+            int bottomBone,
+            int midBone = -1)
         {
             int baseIdx = vertices.Count;
             Vector3 normal = Vector3.Normalize(Vector3.Cross(rightStep, downStep));
@@ -244,14 +246,38 @@ internal static class SyntheticCreatorCorpus
             for (int r = 0; r <= rows; r++)
             {
                 float v = rows == 0 ? 0f : (float)r / rows;
-                float topW = 1f - v;
+                int bA;
+                int bB;
+                float wA;
+                if (midBone >= 0)
+                {
+                    if (v <= 0.5f)
+                    {
+                        float t = v * 2f;
+                        bA = t >= 0.999f ? midBone : topBone;
+                        bB = (t > 0.001f && t < 0.999f) ? midBone : -1;
+                        wA = bB >= 0 ? 1f - t : 1f;
+                    }
+                    else
+                    {
+                        float t = (v - 0.5f) * 2f;
+                        bA = t >= 0.999f ? bottomBone : midBone;
+                        bB = (t > 0.001f && t < 0.999f) ? bottomBone : -1;
+                        wA = bB >= 0 ? 1f - t : 1f;
+                    }
+                }
+                else
+                {
+                    float topW = 1f - v;
+                    bA = topW <= 0.001f ? bottomBone : topBone;
+                    bB = (topW > 0.001f && topW < 0.999f) ? bottomBone : -1;
+                    wA = bB >= 0 ? topW : 1f;
+                }
+
                 for (int c = 0; c <= cols; c++)
                 {
                     float u = cols == 0 ? 0f : (float)c / cols;
                     Vector3 pos = topLeft + rightStep * c + downStep * r;
-                    int bA = topW >= 0.999f ? topBone : (topW <= 0.001f ? bottomBone : topBone);
-                    int bB = (topW > 0.001f && topW < 0.999f) ? bottomBone : -1;
-                    float wA = bB >= 0 ? topW : 1f;
                     vertices.Add(MakeVertex(pos, normal, new Vector2(u, v), bA, bB, wA));
                 }
             }
@@ -344,7 +370,7 @@ internal static class SyntheticCreatorCorpus
         int hairStart = faces.Count;
         AddBoxPart(new Vector3(xOffset, 15.15f, 0.1f), new Vector3(1.22f, 0.72f, 1.15f), boneA: 7);
         AddGridRibbon(new Vector3(xOffset - 0.85f, 14.95f, -1.02f), new Vector3(0.85f, 0f, 0f), new Vector3(0f, -0.65f, -0.04f), 2, 2, topBone: 31, bottomBone: 32);
-        AddGridRibbon(new Vector3(xOffset - 1.05f, 14.85f, 1.08f), new Vector3(1.05f, 0f, 0f), new Vector3(0f, -1.45f, 0.12f), 2, 3, topBone: 33, bottomBone: 35);
+        AddGridRibbon(new Vector3(xOffset + 1.05f, 14.85f, 1.08f), new Vector3(-1.05f, 0f, 0f), new Vector3(0f, -1.45f, 0.12f), 2, 3, topBone: 33, bottomBone: 35, midBone: 34);
         AddMaterialFrom(hairStart, "髪_Hair", "Hair",
             new Vector4(0.95f, 0.96f, 1f, 1f), new Vector3(0.35f), 18f, new Vector3(0.45f),
             TwoSidedDraw, 0.9f, texIndex: 5, sphereIndex: 6, sphereMode: PmxSphereMode.Multiply);
@@ -428,7 +454,7 @@ internal static class SyntheticCreatorCorpus
                 MaterialConfig = new PmxSoftBodyMaterialConfig(0.95f, 0.95f, 0.95f),
                 Anchors =
                 [
-                    new PmxSoftBodyAnchor(RigidBodyIndex: 2, VertexIndex: laceVertexStart + 1, NearMode: true),
+                    new PmxSoftBodyAnchor(RigidBodyIndex: 2, VertexIndex: laceVertexStart + 4, NearMode: true),
                     new PmxSoftBodyAnchor(RigidBodyIndex: 6, VertexIndex: laceVertexStart + 6, NearMode: false),
                     new PmxSoftBodyAnchor(RigidBodyIndex: 7, VertexIndex: laceVertexStart + 8, NearMode: false),
                 ],
@@ -517,14 +543,14 @@ internal static class SyntheticCreatorCorpus
             ];
             Vector3[] normals =
             [
-                Vector3.Normalize(new Vector3(-0.2f, 0.8f, -0.5f)),
-                Vector3.Normalize(new Vector3( 0.2f, 0.8f, -0.5f)),
-                Vector3.Normalize(new Vector3( 0.2f, 0.9f, -0.3f)),
-                Vector3.Normalize(new Vector3(-0.2f, 0.9f, -0.3f)),
-                Vector3.Normalize(new Vector3( 0.2f, 0.8f,  0.5f)),
-                Vector3.Normalize(new Vector3(-0.2f, 0.8f,  0.5f)),
-                Vector3.Normalize(new Vector3(-0.2f, 0.9f,  0.3f)),
-                Vector3.Normalize(new Vector3( 0.2f, 0.9f,  0.3f)),
+                Vector3.Normalize(new Vector3(-0.2f, -0.3f, -0.5f)),
+                Vector3.Normalize(new Vector3( 0.2f, -0.3f, -0.5f)),
+                Vector3.Normalize(new Vector3( 0.2f,  0.9f, -0.3f)),
+                Vector3.Normalize(new Vector3(-0.2f,  0.9f, -0.3f)),
+                Vector3.Normalize(new Vector3( 0.2f, -0.3f,  0.5f)),
+                Vector3.Normalize(new Vector3(-0.2f, -0.3f,  0.5f)),
+                Vector3.Normalize(new Vector3(-0.2f,  0.9f,  0.3f)),
+                Vector3.Normalize(new Vector3( 0.2f,  0.9f,  0.3f)),
             ];
             Vector2[] uvs =
             [
@@ -545,8 +571,9 @@ internal static class SyntheticCreatorCorpus
                 int b = v0 + quads[q, 1];
                 int c = v0 + quads[q, 2];
                 int d = v0 + quads[q, 3];
-                faces.Add(new PmxTriangle(a, b, c));
-                faces.Add(new PmxTriangle(a, c, d));
+                // Left-handed (PMX/DirectX) CW outward winding matching outward vertex normals.
+                faces.Add(new PmxTriangle(a, c, b));
+                faces.Add(new PmxTriangle(a, d, c));
             }
         }
 
@@ -657,46 +684,45 @@ internal static class SyntheticCreatorCorpus
 
     internal static VmdMotion CreateDuoLeadMotionVmd(string modelName = "星宮アオイ")
     {
-        byte[] smooth = SmoothBoneInterpolation();
         return new VmdMotion
         {
             ModelName = modelName,
             BoneKeyframes =
             [
-                BoneKey("センター", 0, Vector3.Zero, Quaternion.Identity, smooth),
-                BoneKey("センター", 30, new Vector3(0.6f, 0.35f, -0.4f), Quaternion.CreateFromYawPitchRoll(0.35f, 0.05f, 0f), smooth),
-                BoneKey("センター", 60, new Vector3(-0.4f, 1.35f, -0.9f), Quaternion.CreateFromYawPitchRoll(-0.45f, -0.04f, 0.06f), smooth),
-                BoneKey("センター", 90, Vector3.Zero, Quaternion.Identity, smooth),
+                BoneKey("センター", 0, Vector3.Zero, Quaternion.Identity),
+                BoneKey("センター", 30, new Vector3(0.6f, 0.35f, -0.4f), Quaternion.CreateFromYawPitchRoll(0.35f, 0.05f, 0f)),
+                BoneKey("センター", 60, new Vector3(-0.4f, 1.35f, -0.9f), Quaternion.CreateFromYawPitchRoll(-0.45f, -0.04f, 0.06f)),
+                BoneKey("センター", 90, Vector3.Zero, Quaternion.Identity),
 
-                BoneKey("上半身", 0, Vector3.Zero, Quaternion.Identity, smooth),
-                BoneKey("上半身", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.25f, 0.12f, -0.08f), smooth),
-                BoneKey("上半身", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.3f, -0.08f, 0.1f), smooth),
-                BoneKey("上半身", 90, Vector3.Zero, Quaternion.Identity, smooth),
+                BoneKey("上半身", 0, Vector3.Zero, Quaternion.Identity),
+                BoneKey("上半身", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.25f, 0.12f, -0.08f)),
+                BoneKey("上半身", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.3f, -0.08f, 0.1f)),
+                BoneKey("上半身", 90, Vector3.Zero, Quaternion.Identity),
 
-                BoneKey("頭", 0, Vector3.Zero, Quaternion.Identity, smooth),
-                BoneKey("頭", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.22f, -0.08f, 0.06f), smooth),
-                BoneKey("頭", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.28f, 0.06f, -0.06f), smooth),
-                BoneKey("頭", 90, Vector3.Zero, Quaternion.Identity, smooth),
+                BoneKey("頭", 0, Vector3.Zero, Quaternion.Identity),
+                BoneKey("頭", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.22f, -0.08f, 0.06f)),
+                BoneKey("頭", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.28f, 0.06f, -0.06f)),
+                BoneKey("頭", 90, Vector3.Zero, Quaternion.Identity),
 
-                BoneKey("左腕", 0, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, -0.35f), smooth),
-                BoneKey("左腕", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.35f, -0.4f, 0.55f), smooth),
-                BoneKey("左腕", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.2f, -0.65f, 0.85f), smooth),
-                BoneKey("左腕", 90, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, -0.35f), smooth),
+                BoneKey("左腕", 0, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, -0.35f)),
+                BoneKey("左腕", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.35f, -0.4f, 0.55f)),
+                BoneKey("左腕", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.2f, -0.65f, 0.85f)),
+                BoneKey("左腕", 90, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, -0.35f)),
 
-                BoneKey("右腕", 0, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, 0.35f), smooth),
-                BoneKey("右腕", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.3f, -0.25f, -0.45f), smooth),
-                BoneKey("右腕", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.25f, -0.55f, -0.75f), smooth),
-                BoneKey("右腕", 90, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, 0.35f), smooth),
+                BoneKey("右腕", 0, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, 0.35f)),
+                BoneKey("右腕", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.3f, -0.25f, -0.45f)),
+                BoneKey("右腕", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.25f, -0.55f, -0.75f)),
+                BoneKey("右腕", 90, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, 0.35f)),
 
-                BoneKey("左足ＩＫ", 0, Vector3.Zero, Quaternion.Identity, smooth),
-                BoneKey("左足ＩＫ", 30, new Vector3(-0.35f, 0.85f, -0.45f), Quaternion.Identity, smooth),
-                BoneKey("左足ＩＫ", 60, new Vector3(0.25f, 0.15f, 0.25f), Quaternion.Identity, smooth),
-                BoneKey("左足ＩＫ", 90, Vector3.Zero, Quaternion.Identity, smooth),
+                BoneKey("左足ＩＫ", 0, Vector3.Zero, Quaternion.Identity),
+                BoneKey("左足ＩＫ", 30, new Vector3(-0.35f, 0.85f, -0.45f), Quaternion.Identity),
+                BoneKey("左足ＩＫ", 60, new Vector3(0.25f, 0.15f, 0.25f), Quaternion.Identity),
+                BoneKey("左足ＩＫ", 90, Vector3.Zero, Quaternion.Identity),
 
-                BoneKey("右足ＩＫ", 0, Vector3.Zero, Quaternion.Identity, smooth),
-                BoneKey("右足ＩＫ", 30, new Vector3(0.2f, 0.1f, 0.15f), Quaternion.Identity, smooth),
-                BoneKey("右足ＩＫ", 60, new Vector3(0.4f, 0.95f, -0.55f), Quaternion.Identity, smooth),
-                BoneKey("右足ＩＫ", 90, Vector3.Zero, Quaternion.Identity, smooth),
+                BoneKey("右足ＩＫ", 0, Vector3.Zero, Quaternion.Identity),
+                BoneKey("右足ＩＫ", 30, new Vector3(0.2f, 0.1f, 0.15f), Quaternion.Identity),
+                BoneKey("右足ＩＫ", 60, new Vector3(0.4f, 0.95f, -0.55f), Quaternion.Identity),
+                BoneKey("右足ＩＫ", 90, Vector3.Zero, Quaternion.Identity),
             ],
             MorphKeyframes =
             [
@@ -729,36 +755,35 @@ internal static class SyntheticCreatorCorpus
 
     internal static VmdMotion CreateDuoPartnerMotionVmd(string modelName = "紅月レン")
     {
-        byte[] smooth = SmoothBoneInterpolation();
         return new VmdMotion
         {
             ModelName = modelName,
             BoneKeyframes =
             [
-                BoneKey("センター", 0, Vector3.Zero, Quaternion.Identity, smooth),
-                BoneKey("センター", 30, new Vector3(-0.55f, 0.25f, -0.35f), Quaternion.CreateFromYawPitchRoll(-0.42f, 0.04f, 0f), smooth),
-                BoneKey("センター", 60, new Vector3(0.45f, 1.15f, -0.8f), Quaternion.CreateFromYawPitchRoll(0.38f, -0.05f, -0.05f), smooth),
-                BoneKey("センター", 90, Vector3.Zero, Quaternion.Identity, smooth),
+                BoneKey("センター", 0, Vector3.Zero, Quaternion.Identity),
+                BoneKey("センター", 30, new Vector3(-0.55f, 0.25f, -0.35f), Quaternion.CreateFromYawPitchRoll(-0.42f, 0.04f, 0f)),
+                BoneKey("センター", 60, new Vector3(0.45f, 1.15f, -0.8f), Quaternion.CreateFromYawPitchRoll(0.38f, -0.05f, -0.05f)),
+                BoneKey("センター", 90, Vector3.Zero, Quaternion.Identity),
 
-                BoneKey("上半身", 0, Vector3.Zero, Quaternion.Identity, smooth),
-                BoneKey("上半身", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.28f, 0.1f, 0.08f), smooth),
-                BoneKey("上半身", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.32f, -0.06f, -0.1f), smooth),
-                BoneKey("上半身", 90, Vector3.Zero, Quaternion.Identity, smooth),
+                BoneKey("上半身", 0, Vector3.Zero, Quaternion.Identity),
+                BoneKey("上半身", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.28f, 0.1f, 0.08f)),
+                BoneKey("上半身", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.32f, -0.06f, -0.1f)),
+                BoneKey("上半身", 90, Vector3.Zero, Quaternion.Identity),
 
-                BoneKey("左腕", 0, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, -0.3f), smooth),
-                BoneKey("左腕", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.25f, -0.5f, 0.7f), smooth),
-                BoneKey("左腕", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.3f, -0.3f, 0.45f), smooth),
-                BoneKey("左腕", 90, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, -0.3f), smooth),
+                BoneKey("左腕", 0, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, -0.3f)),
+                BoneKey("左腕", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.25f, -0.5f, 0.7f)),
+                BoneKey("左腕", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.3f, -0.3f, 0.45f)),
+                BoneKey("左腕", 90, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, -0.3f)),
 
-                BoneKey("右腕", 0, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, 0.3f), smooth),
-                BoneKey("右腕", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.32f, -0.55f, -0.8f), smooth),
-                BoneKey("右腕", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.22f, -0.4f, -0.55f), smooth),
-                BoneKey("右腕", 90, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, 0.3f), smooth),
+                BoneKey("右腕", 0, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, 0.3f)),
+                BoneKey("右腕", 30, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0.32f, -0.55f, -0.8f)),
+                BoneKey("右腕", 60, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(-0.22f, -0.4f, -0.55f)),
+                BoneKey("右腕", 90, Vector3.Zero, Quaternion.CreateFromYawPitchRoll(0f, 0f, 0.3f)),
 
-                BoneKey("左足ＩＫ", 0, Vector3.Zero, Quaternion.Identity, smooth),
-                BoneKey("左足ＩＫ", 30, new Vector3(-0.2f, 0.75f, -0.4f), Quaternion.Identity, smooth),
-                BoneKey("左足ＩＫ", 60, new Vector3(0.3f, 0.25f, 0.2f), Quaternion.Identity, smooth),
-                BoneKey("左足ＩＫ", 90, Vector3.Zero, Quaternion.Identity, smooth),
+                BoneKey("左足ＩＫ", 0, Vector3.Zero, Quaternion.Identity),
+                BoneKey("左足ＩＫ", 30, new Vector3(-0.2f, 0.75f, -0.4f), Quaternion.Identity),
+                BoneKey("左足ＩＫ", 60, new Vector3(0.3f, 0.25f, 0.2f), Quaternion.Identity),
+                BoneKey("左足ＩＫ", 90, Vector3.Zero, Quaternion.Identity),
             ],
             MorphKeyframes =
             [
@@ -782,7 +807,6 @@ internal static class SyntheticCreatorCorpus
 
     internal static VmdMotion CreateSceneCameraAndLightVmd()
     {
-        byte[] camInterp = LinearCameraInterpolation();
         return new VmdMotion
         {
             ModelName = "カメラ・照明",
@@ -791,22 +815,22 @@ internal static class SyntheticCreatorCorpus
                 new VmdCameraKeyframe
                 {
                     Frame = 0, Distance = -32f, Interest = new Vector3(0f, 9.2f, 0f),
-                    Rotation = new Vector3(-0.08f, 0f, 0f), ViewAngle = 32, Perspective = true, Interpolation = camInterp,
+                    Rotation = new Vector3(-0.08f, 0f, 0f), ViewAngle = 32, Perspective = true, Interpolation = LinearCameraInterpolation(),
                 },
                 new VmdCameraKeyframe
                 {
                     Frame = 30, Distance = -26f, Interest = new Vector3(-0.6f, 10.4f, -0.2f),
-                    Rotation = new Vector3(-0.12f, 0.22f, 0f), ViewAngle = 30, Perspective = true, Interpolation = camInterp,
+                    Rotation = new Vector3(-0.12f, 0.22f, 0f), ViewAngle = 30, Perspective = true, Interpolation = LinearCameraInterpolation(),
                 },
                 new VmdCameraKeyframe
                 {
                     Frame = 60, Distance = -28f, Interest = new Vector3(0.6f, 9.8f, -0.4f),
-                    Rotation = new Vector3(-0.06f, -0.24f, 0f), ViewAngle = 34, Perspective = true, Interpolation = camInterp,
+                    Rotation = new Vector3(-0.06f, -0.24f, 0f), ViewAngle = 34, Perspective = true, Interpolation = LinearCameraInterpolation(),
                 },
                 new VmdCameraKeyframe
                 {
                     Frame = 90, Distance = -32f, Interest = new Vector3(0f, 9.2f, 0f),
-                    Rotation = new Vector3(-0.08f, 0f, 0f), ViewAngle = 32, Perspective = true, Interpolation = camInterp,
+                    Rotation = new Vector3(-0.08f, 0f, 0f), ViewAngle = 32, Perspective = true, Interpolation = LinearCameraInterpolation(),
                 },
             ],
             LightKeyframes =
@@ -817,8 +841,9 @@ internal static class SyntheticCreatorCorpus
             ],
             SelfShadowKeyframes =
             [
-                new VmdSelfShadowKeyframe { Frame = 0, Mode = 1, Distance = 8875f },
-                new VmdSelfShadowKeyframe { Frame = 45, Mode = 2, Distance = 6200f },
+                // Raw VMD shadow scale S = 0.1 - L / 100000 (MMD UI distances 8875 and 6200).
+                new VmdSelfShadowKeyframe { Frame = 0, Mode = 1, Distance = 0.01125f },
+                new VmdSelfShadowKeyframe { Frame = 45, Mode = 2, Distance = 0.038f },
             ],
         };
     }
@@ -873,6 +898,8 @@ internal static class SyntheticCreatorCorpus
 
     internal static byte[] CreateDeterministicWav(double durationSeconds = 4.0, int sampleRate = 48000)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(durationSeconds, 0.0);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(sampleRate, 0);
         int sampleCount = Math.Max(1, (int)Math.Round(durationSeconds * sampleRate));
         int dataBytes = sampleCount * 2;
         byte[] bytes = new byte[44 + dataBytes];
@@ -900,6 +927,9 @@ internal static class SyntheticCreatorCorpus
 
     internal static byte[] CreateProceduralPng(int width, int height, Func<int, int, (byte R, byte G, byte B, byte A)> pixel)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(width, 0);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(height, 0);
+        ArgumentNullException.ThrowIfNull(pixel);
         using var ms = new MemoryStream();
         ms.Write([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -1197,25 +1227,29 @@ internal static class SyntheticCreatorCorpus
         };
     }
 
-    private static VmdBoneKeyframe BoneKey(string name, uint frame, Vector3 translation, Quaternion rotation, byte[] interpolation) => new()
+    private static VmdBoneKeyframe BoneKey(string name, uint frame, Vector3 translation, Quaternion rotation) => new()
     {
         BoneName = name,
         Frame = frame,
         Translation = translation,
         Rotation = Quaternion.Normalize(rotation),
-        Interpolation = interpolation,
+        Interpolation = SmoothBoneInterpolation(),
     };
 
     private static byte[] SmoothBoneInterpolation()
     {
+        // Canonical 4x4 (parameter, channel) table: (x1=32, y1=16, x2=96, y2=112) for X/Y/Z/Rotation.
+        ReadOnlySpan<byte> canonical =
+        [
+            32,  32,  32,  32,
+            16,  16,  16,  16,
+            96,  96,  96,  96,
+            112, 112, 112, 112,
+        ];
+        // Standard MMD VMD 4x16 shifted layout: slice s (0..3) stores canonical[s..15] at offset 16*s.
         byte[] bytes = new byte[64];
-        for (int i = 0; i < 4; i++)
-        {
-            bytes[i] = 32;
-            bytes[4 + i] = 16;
-            bytes[8 + i] = 96;
-            bytes[12 + i] = 112;
-        }
+        for (int slice = 0; slice < 4; slice++)
+            canonical[slice..].CopyTo(bytes.AsSpan(slice * 16));
         return bytes;
     }
 
