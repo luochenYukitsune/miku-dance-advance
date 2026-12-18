@@ -149,6 +149,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         SceneInspector.CanMutateProject = () => HasProject && !IsBusy && !IsPlaying;
         SceneInspector.CommitSceneMotion = motion => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion); };
         SceneInspector.CommitSceneMotionWithCameraParent = (motion, frame, camera) => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion, frame, camera); };
+        SceneInspector.CommitSceneMotionClearingCameraParent = (motion, frame) => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion, frame, null, clearCameraParent: true); };
         Workspace.Changed += (_, args) =>
         {
             bool preservePoseDrafts = args is EditorWorkspaceChangedEventArgs { PreservePoseDrafts: true };

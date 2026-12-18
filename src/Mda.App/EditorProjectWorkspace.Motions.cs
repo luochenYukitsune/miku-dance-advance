@@ -203,21 +203,35 @@ public sealed partial class EditorProjectWorkspace
         });
     }
 
-    public void CommitSceneMotion(VmdMotion motion) => CommitSceneMotion(motion, 0, null);
+    private static readonly PmmCameraPose UnparentedCameraPose = new(Vector3.Zero, Vector3.Zero, 0, 30, true, ParentModelIndex: -1, ParentBoneIndex: -1);
+
+    public void CommitSceneMotion(VmdMotion motion) => CommitSceneMotion(motion, 0, null, clearCameraParent: false);
 
     public void CommitSceneMotion(VmdMotion motion, uint cameraFrame, PmmCameraPose? cameraPose)
+        => CommitSceneMotion(motion, cameraFrame, cameraPose, clearCameraParent: false);
+
+    internal void CommitSceneMotion(VmdMotion motion, uint cameraFrame, PmmCameraPose? cameraPose, bool clearCameraParent)
     {
         RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var old = session.CaptureAuthoredContent().SceneMotion;
-        var asset = SceneMotionAsset.FromMotion(motion, old?.Name ?? "scene.vmd",
+        bool isEmpty = motion.CameraKeyframes.Count == 0 && motion.LightKeyframes.Count == 0 && motion.SelfShadowKeyframes.Count == 0
+            && motion.BoneKeyframes.Count == 0 && motion.MorphKeyframes.Count == 0 && motion.IkKeyframes.Count == 0;
+        var asset = isEmpty ? null : SceneMotionAsset.FromMotion(motion, old?.Name ?? "scene.vmd",
             new VmdWriteOptions { AnsiCodePage = old?.AnsiCodePage ?? 932 });
         Edit(edit =>
         {
             edit.SceneMotion = asset;
-            if (cameraPose is { } camera && edit.PmmControls is { } controls)
+            if (edit.PmmControls is not { } controls) return;
+            if (cameraPose is { } camera)
                 edit.PmmControls = controls.WithCameraParent(cameraFrame,
-                    RegisteredCamera(asset.Motion, cameraFrame, camera));
+                    RegisteredCamera(asset?.Motion, cameraFrame, camera));
+            else if (clearCameraParent)
+            {
+                edit.PmmControls = asset?.Motion.CameraKeyframes.Any(key => key.Frame == cameraFrame) == true
+                    ? controls.WithCameraParent(cameraFrame, RegisteredCamera(asset.Motion, cameraFrame, UnparentedCameraPose))
+                    : controls.WithoutCameraParent(cameraFrame);
+            }
         });
         PluginService?.EventBus.Publish(new AnimationChangedEvent(DateTimeOffset.UtcNow, DocumentId, null, "commit-scene-motion"));
     }

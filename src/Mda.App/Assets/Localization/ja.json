@@ -2290,10 +2290,10 @@
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "物理ステージ頂灯を生成できませんでした（ライト上限またはステージ形状を確認してください）。",
   "Mda.Text.SceneTrack.DeleteCameraTip": "現在のフレームのカメラキーフレームを削除",
   "Mda.Text.SceneTrack.DeleteLightTip": "現在のフレームのメインライトキーフレームを削除",
-  "Mda.Text.SceneTrack.DeletedCamera": "カメラのキーフレームを削除しました。",
-  "Mda.Text.SceneTrack.DeletedLight": "メインライトのキーフレームを削除しました。",
+  "Mda.Text.SceneTrack.DeletedCamera": "カメラキーフレームを削除しました。",
+  "Mda.Text.SceneTrack.DeletedLight": "メインライトキーフレームを削除しました。",
   "Mda.Text.SceneTrack.CopiedCamera": "現在のフレームのカメラキーフレームをコピーしました。",
   "Mda.Text.SceneTrack.CopiedLight": "現在のフレームのメインライトキーフレームをコピーしました。",
-  "Mda.Text.SceneTrack.PastedCamera": "カメラのキーフレームを貼り付けました。",
-  "Mda.Text.SceneTrack.PastedLight": "メインライトのキーフレームを貼り付けました。"
+  "Mda.Text.SceneTrack.PastedCamera": "カメラキーフレームを貼り付けました。",
+  "Mda.Text.SceneTrack.PastedLight": "メインライトキーフレームを貼り付けました。"
 }

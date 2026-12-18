@@ -84,6 +84,8 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public Action<VmdMotion>? CommitSceneMotion { get; set; }
     /// <summary>Project hosts commit the local camera and its retained PMM parent in one Undo step.</summary>
     public Action<VmdMotion, uint, PmmCameraPose?>? CommitSceneMotionWithCameraParent { get; set; }
+    /// <summary>Project hosts commit camera deletion or paste while clearing any PMM parent at the target frame in one Undo step.</summary>
+    internal Action<VmdMotion, uint>? CommitSceneMotionClearingCameraParent { get; set; }
     /// <summary>SceneTrackEditor owns scene conflicts; character MotionEditPlan is not applicable.</summary>
     public Func<SceneTrackEditPlan, Task<bool>>? ConfirmSceneOverwriteAsync { get; set; }
     /// <summary>Host validation includes raw native numeric text that has no parsed Value.</summary>
@@ -120,7 +122,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public bool HasDraft => IsCameraInspector ? HasCameraDraft : IsLightInspector && HasLightDraft;
     public bool CanRevertDraft => !IsBusy && HasDraft;
     public bool CanRevertLightDraft => !IsBusy && HasLightDraft;
-    private bool CanCommitSceneTrack => (CommitSceneMotion is not null || CommitSceneMotionWithCameraParent is not null)
+    private bool CanCommitSceneTrack => (CommitSceneMotion is not null || CommitSceneMotionWithCameraParent is not null || CommitSceneMotionClearingCameraParent is not null)
         && CanMutateProject?.Invoke() != false;
     private bool CanCommit => CanCommitSceneTrack && ValidateInput?.Invoke() != false;
     public bool CanRegisterCamera => !IsBusy && CameraIsValid && CanCommit;
@@ -292,7 +294,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         }] };
         return ApplyEditAsync(staged => staged.PrepareRegister(records), SceneTrackKind.Camera, "已登记相机关键帧",
             staleStatus: "帧或工程已变化，请重新登记。", failureTemplate: "登记关键帧失败：{0}",
-            requireValidInput: true, attachCameraParent: true);
+            requireValidInput: true, cameraParentMode: CameraParentCommitMode.Attach);
     }
 
     public Task RegisterLightKeyframeAsync() => TryRegisterLightKeyframeAsync();
@@ -308,7 +310,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         { Frame = (uint)CurrentFrame, Color = LightPose.Color, Direction = LightPose.Direction }] };
         return ApplyEditAsync(staged => staged.PrepareRegister(records), SceneTrackKind.Light, "已登记主光关键帧",
             staleStatus: "帧或工程已变化，请重新登记。", failureTemplate: "登记关键帧失败：{0}",
-            requireValidInput: true, attachCameraParent: false);
+            requireValidInput: true, cameraParentMode: CameraParentCommitMode.Preserve);
     }
 
     public Task DeleteCameraKeyframeAsync() => DeleteSceneKeyframeAsync(SceneTrackKind.Camera, "Mda.Text.SceneTrack.DeletedCamera");
@@ -329,7 +331,8 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         if (!CanDeleteAt(kind, frame)) return Task.CompletedTask;
         return ApplyEditAsync(staged => staged.PrepareDelete([new SceneKeyframeAddress(kind, frame)]), kind, success,
             staleStatus: "编辑对象已变化，请重新操作", failurePrefix: "关键帧编辑失败：",
-            requireValidInput: false, attachCameraParent: false);
+            missingCommitStatus: "请先载入模型。", requireValidInput: false,
+            cameraParentMode: kind == SceneTrackKind.Camera ? CameraParentCommitMode.Clear : CameraParentCommitMode.Preserve);
     }
 
     private void CopySceneKeyframe(SceneTrackKind kind, string success)
@@ -354,7 +357,8 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         uint targetFrame = (uint)CurrentFrame;
         return ApplyEditAsync(staged => staged.PreparePaste(clipboard, targetFrame), kind, success,
             staleStatus: "编辑对象已变化，请重新操作", failurePrefix: "粘贴关键帧失败：",
-            requireValidInput: false, attachCameraParent: false);
+            missingCommitStatus: "请先载入模型。", requireValidInput: false,
+            cameraParentMode: kind == SceneTrackKind.Camera ? CameraParentCommitMode.Clear : CameraParentCommitMode.Preserve);
     }
 
     public void RevertDraft()
@@ -386,6 +390,8 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         DraftChanged();
     }
 
+    private enum CameraParentCommitMode { Preserve, Attach, Clear }
+
     private async Task<bool> ApplyEditAsync(
         Func<SceneTrackEditor, SceneTrackEditPlan> prepare,
         SceneTrackKind kind,
@@ -393,15 +399,17 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         string staleStatus,
         string? failureTemplate = null,
         string? failurePrefix = null,
+        string missingCommitStatus = "请先载入模型或打开工程，再登记关键帧。",
         bool requireValidInput = false,
-        bool attachCameraParent = false)
+        CameraParentCommitMode cameraParentMode = CameraParentCommitMode.Preserve)
     {
         if (IsBusy || (requireValidInput && ValidateInput?.Invoke() == false)) return false;
         isBusy = true; RefreshAvailability();
         long revision = contextRevision;
         try
         {
-            if (CommitSceneMotion is null && CommitSceneMotionWithCameraParent is null) { SetStatus("请先载入模型或打开工程，再登记关键帧。"); return false; }
+            if (CommitSceneMotion is null && CommitSceneMotionWithCameraParent is null && CommitSceneMotionClearingCameraParent is null)
+            { SetStatus(missingCommitStatus); return false; }
             var staged = new SceneTrackEditor(motion);
             var plan = prepare(staged);
             if (plan.Conflicts.Count != 0 && (ConfirmSceneOverwriteAsync is null || !await ConfirmSceneOverwriteAsync(plan)))
@@ -414,8 +422,11 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
             committingTrack = kind;
             try
             {
-                if (CommitSceneMotionWithCameraParent is { } commit)
-                    commit(candidate, checked((uint)CurrentFrame), attachCameraParent ? cameraPose : null);
+                uint frame = checked((uint)CurrentFrame);
+                if (cameraParentMode == CameraParentCommitMode.Clear && CommitSceneMotionClearingCameraParent is { } clearCommit)
+                    clearCommit(candidate, frame);
+                else if (CommitSceneMotionWithCameraParent is { } commit)
+                    commit(candidate, frame, cameraParentMode == CameraParentCommitMode.Attach ? cameraPose : null);
                 else CommitSceneMotion!(candidate);
                 if (revision == contextRevision)
                 {
