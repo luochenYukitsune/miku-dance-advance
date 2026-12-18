@@ -38,11 +38,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (string.IsNullOrWhiteSpace(renderEngine.Id)) throw new ArgumentException("A render engine requires a stable identity.", nameof(renderEngine));
         RenderEngine = renderEngine;
         persistence = EditorProjectPersistence.Require(renderEngine, renderEngine.Persistence);
+        pluginCoordinator = new WorkspacePluginTransactionCoordinator(new PluginHostAdapter(this));
         PluginStorageBackend.OnMutated = () => { lock (dirtySync) { editVersion++; IsDirty = true; } };
     }
 
     internal IEditorRenderEngine RenderEngine { get; }
     private readonly IEditorProjectPersistence persistence;
+    private readonly WorkspacePluginTransactionCoordinator pluginCoordinator;
     public EditorProjectFormat ProjectFormat => persistence.Format;
     internal IEditorProjectMetadata? ProjectMetadata { get; private set; }
     internal EditorRenderCleanupLedger RenderCleanup { get; } = new();
@@ -80,10 +82,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private CancellationTokenSource? shaderPrewarmCts;
     private Task shaderPrewarmTask = Task.CompletedTask;
     private bool disposed;
-    private int activePluginTransactions;
-    private readonly AsyncLocal<bool> inPluginCommitOrRollback = new();
 
-    internal bool HasActivePluginTransaction => Volatile.Read(ref activePluginTransactions) > 0 && !inPluginCommitOrRollback.Value;
+    internal bool HasActivePluginTransaction => pluginCoordinator.HasActivePluginTransaction;
 
     private void RequireNoActivePluginTransaction()
     {
@@ -222,9 +222,9 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (ProjectFormat != EditorProjectFormat.Modern)
             throw new NotSupportedException("Post-process stack is only supported in Modern engine projects.");
         ArgumentNullException.ThrowIfNull(entries);
-        var before = postProcessStack.Select(DetachPostProcessEntry).ToArray();
+        var before = postProcessStack.Select(WorkspaceSnapshotBuilder.DetachPostProcessEntry).ToArray();
         RestorePostProcessStack(entries);
-        var after = postProcessStack.Select(DetachPostProcessEntry).ToArray();
+        var after = postProcessStack.Select(WorkspaceSnapshotBuilder.DetachPostProcessEntry).ToArray();
         pluginRenderRevision++;
         RecordHistory(new HistoryStep(
             Session,
@@ -256,9 +256,9 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (ProjectFormat != EditorProjectFormat.Modern
             && (config.Enabled || !string.IsNullOrWhiteSpace(config.EnvironmentId) || config.Parameters is not null))
             throw new NotSupportedException("Sky environment is only supported in Modern engine projects.");
-        var before = DetachSkyEnvironment(skyEnvironment);
-        skyEnvironment = DetachSkyEnvironment(config);
-        var after = DetachSkyEnvironment(skyEnvironment);
+        var before = WorkspaceSnapshotBuilder.DetachSkyEnvironment(skyEnvironment);
+        skyEnvironment = WorkspaceSnapshotBuilder.DetachSkyEnvironment(config);
+        var after = WorkspaceSnapshotBuilder.DetachSkyEnvironment(skyEnvironment);
         pluginRenderRevision++;
         RecordHistory(new HistoryStep(
             Session,
@@ -759,27 +759,19 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         var before = SnapshotMappings();
         var beforeMetadata = ProjectMetadata;
         bool beforeGuess = GuessMaterialRoles;
-        var beforeCamDraft = headlessCameraDraft;
-        var beforeLightDraft = headlessMainLightDraft;
-        var beforeShadowDraft = headlessSelfShadowDraft;
+        var beforeHeadlessDrafts = pluginCoordinator.CaptureHeadlessSceneDrafts();
         // Project-level StyleGlobalParameters, postProcessStack, and skyEnvironment intentionally persist across
         // empty-scene transitions (matching EditAsync RemoveAllModels); only CloseContent() resets them.
         Session = null; MaterialBindings.Clear(); ProjectMetadata = null; GuessMaterialRoles = true;
-        ClearHeadlessSceneDrafts();
+        pluginCoordinator.ClearHeadlessSceneDrafts();
         RecordHistory(new(session, null, false, before, [], beforeMetadata, null,
             GuessMaterialRolesChange: (beforeGuess, true),
             PostRefreshDraftHistory: undoing =>
             {
                 if (undoing)
-                {
-                    headlessCameraDraft = beforeCamDraft;
-                    headlessMainLightDraft = beforeLightDraft;
-                    headlessSelfShadowDraft = beforeShadowDraft;
-                }
+                    pluginCoordinator.RestoreHeadlessSceneDrafts(beforeHeadlessDrafts);
                 else
-                {
-                    ClearHeadlessSceneDrafts();
-                }
+                    pluginCoordinator.ClearHeadlessSceneDrafts();
             }));
         MarkChanged();
         PublishRemoval();
@@ -1109,7 +1101,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if ((undoing ? step.BeforePostProcessStack : step.AfterPostProcessStack) is { } postStack)
         { RestorePostProcessStack(postStack); pluginRenderRevision++; }
         if ((undoing ? step.BeforeSkyEnvironment : step.AfterSkyEnvironment) is { } skyEnv)
-        { skyEnvironment = DetachSkyEnvironment(skyEnv); pluginRenderRevision++; }
+        { skyEnvironment = WorkspaceSnapshotBuilder.DetachSkyEnvironment(skyEnv); pluginRenderRevision++; }
         step.PoseDraftHistory?.Invoke(undoing);
         MarkChanged(step.PreservePoseDrafts, step.PreserveRenderBinding, suppressSelectionEvent: step.ExtraUndo is not null);
         step.PostRefreshDraftHistory?.Invoke(undoing);
@@ -1140,16 +1132,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         RequireNoActivePluginTransaction();
         lock (dirtySync) { editVersion++; IsDirty = true; }
         InvalidateWorkspaceSnapshot();
-        bool wasInPluginCommit = inPluginCommitOrRollback.Value;
-        if (wasInPluginCommit) inPluginCommitOrRollback.Value = false;
-        try
-        {
-            Changed?.Invoke(this, new EditorWorkspaceChangedEventArgs(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent));
-        }
-        finally
-        {
-            if (wasInPluginCommit) inPluginCommitOrRollback.Value = true;
-        }
+        pluginCoordinator.InvokeWithCommitReentrancyGuard(() =>
+            Changed?.Invoke(this, new EditorWorkspaceChangedEventArgs(preservePoseDrafts, preserveRenderBinding, suppressSelectionEvent)));
     }
     public void New()
     {
@@ -1212,10 +1196,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         skyEnvironment = new SkyEnvironmentConfig(Enabled: false);
         pluginRenderRevision++;
         PluginStorageBackend.Reset();
-        headlessCurrentFrame = 0;
-        headlessIsPlaying = false;
-        ClearHeadlessSceneDrafts();
-        headlessSelection = new(null, Array.Empty<int>(), null, null, Array.Empty<Guid>(), Array.Empty<Guid>(), "Style");
+        pluginCoordinator.ResetHeadlessState();
         ProjectMetadata = null; importedMotionCodePages.Clear();
         GuessMaterialRoles = true;
         lock (dirtySync) documentId = Guid.NewGuid();
@@ -1233,7 +1214,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         CancelShaderPrewarm(wait: true);
         CloseContent(); CancelShaderPrewarm(wait: true);
         PluginService?.DetachWorkspace(this);
-        editGate.Dispose();
+        pluginCoordinator.Dispose();
         disposed = true;
     }
 }
