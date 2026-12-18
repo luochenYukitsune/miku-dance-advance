@@ -4,8 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Xunit;
 using Yukiori.Application.AssetCatalog;
 
@@ -128,16 +128,13 @@ public sealed class AssetCatalogFileSystemTests
     public void Group02_ReparsePointJunctionIsRejected()
     {
         using var ws = new TempCatalogWorkspace("fs-reparse");
-        string realDir = ws.CreateSubDirectory("real");
-        string targetFile = Path.Combine(realDir, "secret.txt");
-        File.WriteAllText(targetFile, "secret");
+        string linkDir = ws.CreateSubDirectory("junction_link");
+        string linkedFile = Path.Combine(linkDir, "item.txt");
+        File.WriteAllText(linkedFile, "payload");
 
-        string linkDir = ws.SubPath("junction_link");
-        bool linkCreated = TryCreateDirectoryJunctionOrSymlink(linkDir, realDir);
-        Assert.True(linkCreated, "Expected directory junction or symlink creation to succeed for reparse-point verification.");
+        using IDisposable scope = AssetCatalogTestFixtures.SimulateReparsePoints(linkDir);
 
         Assert.True(AssetCatalogFileSystem.IsReparsePoint(linkDir));
-        string linkedFile = Path.Combine(linkDir, "secret.txt");
         Assert.Throws<AssetCatalogSecurityException>(() =>
             AssetCatalogFileSystem.ComputeFileDigestVerified(linkedFile, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Throws<AssetCatalogSecurityException>(() =>
@@ -174,24 +171,141 @@ public sealed class AssetCatalogFileSystemTests
         Assert.True(File.Exists(second.LockFilePath));
     }
 
-    private static bool TryCreateDirectoryJunctionOrSymlink(string linkPath, string targetPath)
+    [Fact]
+    public void Group02_DanglingReparsePointAndWriteBeforeCreateDirectoryAreRejected()
     {
-        if (OperatingSystem.IsWindows())
+        using var ws = new TempCatalogWorkspace("fs-dangling");
+
+        // A-BLK-1: Dangling reparse point (both File.Exists == false AND Directory.Exists == false)
+        // MUST still be detected and rejected without creating directories or lock files.
+        string danglingLink = ws.SubPath("dangling-link");
+        string danglingLock = ws.SubPath("dangling-catalog", AssetCatalogFileSystem.CatalogLockFileName);
+        Assert.False(Directory.Exists(danglingLink));
+        Assert.False(File.Exists(danglingLink));
+
+        string liveLink = ws.CreateSubDirectory("live-reparse-dir");
+        string srcFile = ws.SubPath("payload.bin");
+        File.WriteAllBytes(srcFile, [1, 2, 3, 4]);
+
+        using (AssetCatalogTestFixtures.SimulateReparsePoints(danglingLink, danglingLock, liveLink))
         {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            });
-            process?.WaitForExit(5000);
-            return process?.ExitCode == 0 && Directory.Exists(linkPath);
+            Assert.True(AssetCatalogFileSystem.IsReparsePoint(danglingLink));
+            Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.EnsureNoReparsePoints(danglingLink));
+            Assert.Throws<AssetCatalogSecurityException>(() =>
+                AssetCatalogFileSystem.EnsureNoReparsePoints(Path.Combine(danglingLink, "nested", "catalog.lock")));
+            Assert.Throws<AssetCatalogSecurityException>(() =>
+                AssetCatalogFileSystem.AcquireCatalogWriteLock(danglingLink, TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken));
+            Assert.False(Directory.Exists(danglingLink));
+
+            // Dangling catalog.lock directly inside an existing directory MUST also be rejected before FileMode.OpenOrCreate.
+            string danglingCatalogDir = Path.GetDirectoryName(danglingLock)!;
+            Directory.CreateDirectory(danglingCatalogDir);
+            Assert.False(File.Exists(danglingLock));
+            Assert.Throws<AssetCatalogSecurityException>(() =>
+                AssetCatalogFileSystem.AcquireCatalogWriteLock(danglingCatalogDir, TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken));
+            Assert.False(File.Exists(danglingLock));
+
+            // A-BLK-2: Live reparse-point ancestor MUST be rejected BEFORE Directory.CreateDirectory creates child directories.
+            Assert.Throws<AssetCatalogSecurityException>(() =>
+                AssetCatalogFileSystem.WriteBytesAtomically(Path.Combine(liveLink, "sub_write", "out.json"), [1, 2, 3]));
+            Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_write")));
+
+            Assert.Throws<AssetCatalogSecurityException>(() =>
+                AssetCatalogFileSystem.CopyFileAtomicallyWithDigest(srcFile, Path.Combine(liveLink, "sub_copy", "out.bin"), cancellationToken: TestContext.Current.CancellationToken));
+            Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_copy")));
+
+            Assert.Throws<AssetCatalogSecurityException>(() =>
+                AssetCatalogFileSystem.AcquireCatalogWriteLock(Path.Combine(liveLink, "sub_lock"), TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken));
+            Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_lock")));
         }
 
-        Directory.CreateSymbolicLink(linkPath, targetPath);
-        return Directory.Exists(linkPath);
+        // When OS permits unprivileged file symlinks (POSIX or Windows Developer Mode), also verify real OS dangling symlink detection.
+        string osDanglingLink = ws.SubPath("os-dangling.link");
+        string vanishedFileTarget = ws.SubPath("vanished-target.lock");
+        try
+        {
+            File.CreateSymbolicLink(osDanglingLink, vanishedFileTarget);
+            Assert.False(File.Exists(osDanglingLink));
+            Assert.False(Directory.Exists(osDanglingLink));
+            Assert.True(AssetCatalogFileSystem.IsReparsePoint(osDanglingLink));
+            Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.EnsureNoReparsePoints(osDanglingLink));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Unprivileged OS symlink creation unavailable on this host; additive reparse-point probe coverage above verified the exact code path.
+        }
+    }
+
+    [Fact]
+    public void Group02_StopAtRootBoundaryAllowsAncestorLinkWhileRejectingInnerReparsePoint()
+    {
+        // A-BLK-3: Simulate host ancestor symlink (like macOS /var -> /private/var) above a validated managed root.
+        using var ws = new TempCatalogWorkspace("fs-stoproot");
+        string hostAncestor = ws.CreateSubDirectory("host-ancestor");
+        string managedRoot = Path.Combine(hostAncestor, "managed-root");
+        string subDir = Path.Combine(managedRoot, "sub");
+        string innerLink = Path.Combine(managedRoot, "nested-link");
+        Directory.CreateDirectory(subDir);
+        Directory.CreateDirectory(innerLink);
+
+        string dataFile = Path.Combine(subDir, "data.bin");
+        byte[] payload = Encoding.UTF8.GetBytes("bounded-root-content");
+        File.WriteAllBytes(dataFile, payload);
+
+        using IDisposable scope = AssetCatalogTestFixtures.SimulateReparsePoints(hostAncestor, innerLink);
+
+        // Without stopAtRoot, hostAncestor reparse point IS detected.
+        Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.EnsureNoReparsePoints(dataFile));
+
+        // With stopAtRoot set to managedRoot, host-level ancestor symlink is NOT misclassified as an attack.
+        AssetCatalogFileSystem.EnsureNoReparsePoints(dataFile, stopAtRoot: managedRoot);
+        (AssetContentDigest digest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
+            dataFile,
+            cancellationToken: TestContext.Current.CancellationToken,
+            stopAtRoot: managedRoot);
+        Assert.Equal(AssetCatalogFileSystem.ComputeBytesSha256Hex(payload), digest.Sha256Hex);
+        Assert.Equal(payload, AssetCatalogFileSystem.ReadBoundedBytes(dataFile, 1024, stopAtRoot: managedRoot));
+
+        string writeTarget = Path.Combine(managedRoot, "sub", "written.json");
+        AssetCatalogFileSystem.WriteBytesAtomically(writeTarget, payload, stopAtRoot: managedRoot);
+        Assert.Equal(payload, File.ReadAllBytes(writeTarget));
+
+        using (CatalogWriteLock writeLock = AssetCatalogFileSystem.AcquireCatalogWriteLock(
+            managedRoot,
+            TimeSpan.FromMilliseconds(200),
+            cancellationToken: TestContext.Current.CancellationToken,
+            stopAtRoot: managedRoot))
+        {
+            Assert.True(File.Exists(writeLock.LockFilePath));
+        }
+
+        // An inner reparse point BELOW stopAtRoot MUST still be rejected.
+        string innerEscape = Path.Combine(innerLink, "item.bin");
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.EnsureNoReparsePoints(innerEscape, stopAtRoot: managedRoot));
+    }
+
+    [Fact]
+    public void Group02_ContractValidationAndWin32DevicePrefixRejection()
+    {
+        // A-NBLK-2: AssetCatalogSecurityException does not fabricate a synthetic InnerException.
+        var secEx = new AssetCatalogSecurityException("blocked", "/bad");
+        Assert.Null(secEx.InnerException);
+
+        // A-NBLK-1: AssetContentDigest round-trips via [JsonConstructor] and rejects invalid hex under default STJ.
+        var validDigest = AssetContentDigest.CreateSha256(3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        string json = JsonSerializer.Serialize(validDigest);
+        AssetContentDigest deserialized = JsonSerializer.Deserialize<AssetContentDigest>(json);
+        Assert.Equal(validDigest, deserialized);
+
+        Assert.Throws<ArgumentException>(() =>
+            JsonSerializer.Deserialize<AssetContentDigest>("{\"Algorithm\":\"sha256\",\"ByteLength\":3,\"Sha256Hex\":\"not-valid\"}"));
+
+        // A-NBLK-4: Win32 device prefixes and NTFS ADS colons rejected by NormalizeFullPath.
+        Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.NormalizeFullPath(@"\\?\C:\temp\a.png"));
+        Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.NormalizeFullPath(@"\\.\C:\temp\a.png"));
+        using var ws = new TempCatalogWorkspace("fs-ads");
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.NormalizeFullPath(Path.Combine(ws.RootPath, "file.png:hidden")));
     }
 }

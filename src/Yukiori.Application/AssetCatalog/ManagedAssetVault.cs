@@ -65,29 +65,27 @@ public sealed class ManagedAssetVault
     {
         options ??= new ManagedVaultImportOptions();
         string canonicalSource = AssetCatalogFileSystem.NormalizeFullPath(sourceFilePath);
-        if (Limits.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalSource);
-
-        if (!File.Exists(canonicalSource))
-            throw new FileNotFoundException($"Cannot import missing source asset '{canonicalSource}'.", canonicalSource);
-
         string sourceDirectory = Path.GetDirectoryName(canonicalSource) ?? canonicalSource;
-        string sourceRoot = string.IsNullOrWhiteSpace(options.SourceRootDirectory)
-            ? sourceDirectory
-            : AssetCatalogFileSystem.NormalizeFullPath(options.SourceRootDirectory);
+        bool hasExplicitSourceRoot = !string.IsNullOrWhiteSpace(options.SourceRootDirectory);
+        string sourceRoot = hasExplicitSourceRoot
+            ? AssetCatalogFileSystem.NormalizeFullPath(options.SourceRootDirectory!)
+            : sourceDirectory;
+        string? sourceStopAtRoot = hasExplicitSourceRoot ? sourceRoot : null;
 
         if (!AssetCatalogFileSystem.IsPathWithinRoot(sourceRoot, canonicalSource))
             throw new AssetCatalogSecurityException("Source asset path lies outside the declared source root directory.", canonicalSource);
 
-        Directory.CreateDirectory(BlobsDirectory);
         if (Limits.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(BlobsDirectory, VaultDirectory);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalSource, sourceStopAtRoot);
+
+        if (!File.Exists(canonicalSource))
+            throw new FileNotFoundException($"Cannot import missing source asset '{canonicalSource}'.", canonicalSource);
 
         // 1. Verify & hash primary source file (64 KiB streaming + TOCTOU)
         (AssetContentDigest primaryDigest, DateTimeOffset sourceWriteUtc) =
-            AssetCatalogFileSystem.ComputeFileDigestVerified(canonicalSource, Limits, cancellationToken);
+            AssetCatalogFileSystem.ComputeFileDigestVerified(canonicalSource, Limits, cancellationToken, stopAtRoot: sourceStopAtRoot);
 
-        // 2. Extract read-only metadata & classify every dependency BEFORE committing any blob
+        // 2. Extract read-only metadata & classify every dependency BEFORE creating directories or committing any blob
         AssetExtractedMetadata metadata = AssetMetadataExtractor.ExtractFromFile(
             canonicalSource,
             sourceRoot,
@@ -97,8 +95,8 @@ public sealed class ManagedAssetVault
         var diagnostics = new List<string>(metadata.Diagnostics);
         var missingDeps = new List<AssetDependencyRecord>();
 
-        // 3. Enforce strict security boundary (reject ../ escape & reparse points unconditionally)
-        //    and apply MissingDependencyPolicy before writing blobs.
+        // 3. Enforce strict security boundary (reject ../ escape & reparse points unconditionally),
+        //    apply MissingDependencyPolicy, and pre-validate all blob extensions before touching blobs/.
         foreach (AssetDependencyRecord dep in metadata.Dependencies)
         {
             if (dep.Status is AssetDependencyStatus.OutOfRootRejected or AssetDependencyStatus.SecurityRejected)
@@ -110,8 +108,12 @@ public sealed class ManagedAssetVault
 
             if (dep.Status == AssetDependencyStatus.Missing)
             {
-                missingDeps.Add(dep);
+                missingDeps.Add(dep with { ResolvedFullPath = null });
                 diagnostics.Add(dep.Diagnostic ?? $"Missing dependency '{dep.RawReference}'.");
+            }
+            else if (dep.Status == AssetDependencyStatus.Resolved && !string.IsNullOrWhiteSpace(dep.ResolvedFullPath))
+            {
+                _ = NormalizeBlobExtension(Path.GetExtension(dep.ResolvedFullPath).ToLowerInvariant());
             }
         }
 
@@ -121,43 +123,82 @@ public sealed class ManagedAssetVault
             throw new AssetCatalogException($"Import failed closed due to {missingDeps.Count} missing dependency file(s): {missingList}");
         }
 
-        // 4. Store primary blob content-addressed (deduplicates identical content; never overwrites different content)
         string fileName = Path.GetFileName(canonicalSource);
         string extension = Path.GetExtension(canonicalSource).ToLowerInvariant();
         string blobRelativePath = GetBlobRelativePath(primaryDigest, extension);
         string blobFullPath = GetBlobFullPath(primaryDigest, extension);
 
-        bool primaryBlobExisted = StoreBlobIdempotent(canonicalSource, blobFullPath, primaryDigest, cancellationToken);
+        // Ensure vault and blobs directory only AFTER all security, policy, and extension validations pass.
+        if (Limits.RejectReparsePoints)
+        {
+            AssetCatalogFileSystem.EnsureNoReparsePoints(VaultDirectory, VaultDirectory);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(BlobsDirectory, VaultDirectory);
+        }
 
-        // 5. Store all resolved dependencies content-addressed
+        Directory.CreateDirectory(BlobsDirectory);
+        if (Limits.RejectReparsePoints)
+            AssetCatalogFileSystem.EnsureNoReparsePoints(BlobsDirectory, VaultDirectory);
+
+        // 4 & 5. Store primary blob and all resolved dependencies atomically; roll back any newly created blobs on failure.
+        var newlyCreatedBlobs = new List<string>();
         var finalDependencies = new List<AssetDependencyRecord>(metadata.Dependencies.Count);
         var importedDeps = new List<AssetDependencyRecord>();
 
-        foreach (AssetDependencyRecord dep in metadata.Dependencies)
+        try
         {
-            if (dep.Status == AssetDependencyStatus.Resolved && !string.IsNullOrWhiteSpace(dep.ResolvedFullPath))
+            bool primaryBlobExisted = StoreBlobIdempotent(
+                canonicalSource,
+                blobFullPath,
+                primaryDigest,
+                sourceStopAtRoot,
+                cancellationToken);
+            if (!primaryBlobExisted)
+                newlyCreatedBlobs.Add(blobFullPath);
+
+            foreach (AssetDependencyRecord dep in metadata.Dependencies)
             {
-                (AssetContentDigest depDigest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
-                    dep.ResolvedFullPath,
-                    Limits,
-                    cancellationToken);
-
-                string depExt = Path.GetExtension(dep.ResolvedFullPath).ToLowerInvariant();
-                string depBlobFull = GetBlobFullPath(depDigest, depExt);
-                StoreBlobIdempotent(dep.ResolvedFullPath, depBlobFull, depDigest, cancellationToken);
-
-                AssetDependencyRecord vaultDep = dep with
+                if (dep.Status == AssetDependencyStatus.Resolved && !string.IsNullOrWhiteSpace(dep.ResolvedFullPath))
                 {
-                    ResolvedFullPath = depBlobFull,
-                    ExpectedDigest = depDigest
-                };
-                finalDependencies.Add(vaultDep);
-                importedDeps.Add(vaultDep);
+                    (AssetContentDigest depDigest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
+                        dep.ResolvedFullPath,
+                        Limits,
+                        cancellationToken,
+                        stopAtRoot: sourceStopAtRoot);
+
+                    string depExt = Path.GetExtension(dep.ResolvedFullPath).ToLowerInvariant();
+                    string depBlobFull = GetBlobFullPath(depDigest, depExt);
+                    bool depBlobExisted = StoreBlobIdempotent(
+                        dep.ResolvedFullPath,
+                        depBlobFull,
+                        depDigest,
+                        sourceStopAtRoot,
+                        cancellationToken);
+                    if (!depBlobExisted)
+                        newlyCreatedBlobs.Add(depBlobFull);
+
+                    AssetDependencyRecord vaultDep = dep with
+                    {
+                        ResolvedFullPath = depBlobFull,
+                        ExpectedDigest = depDigest
+                    };
+                    finalDependencies.Add(vaultDep);
+                    importedDeps.Add(vaultDep);
+                }
+                else if (dep.Status == AssetDependencyStatus.Missing)
+                {
+                    finalDependencies.Add(dep with { ResolvedFullPath = null });
+                }
+                else
+                {
+                    finalDependencies.Add(dep);
+                }
             }
-            else
-            {
-                finalDependencies.Add(dep);
-            }
+        }
+        catch
+        {
+            foreach (string createdPath in newlyCreatedBlobs)
+                TryDeleteBlobSilently(createdPath);
+            throw;
         }
 
         // 6. Deduplicate existing vault AssetRecord ONLY if content SHA-256 AND byte length match
@@ -172,10 +213,13 @@ public sealed class ManagedAssetVault
                 ? existingMatch.Tags
                 : AssetCatalogQueryEngine.NormalizeTags(existingMatch.Tags.Concat(options.InitialTags));
 
+            IReadOnlyList<AssetDependencyRecord> mergedDependencies = MergeVaultDependencies(existingMatch.Dependencies, finalDependencies);
+
             AssetRecord updatedExisting = existingMatch with
             {
                 Tags = mergedTags,
                 IsFavorite = existingMatch.IsFavorite || options.IsFavorite,
+                Dependencies = mergedDependencies,
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
 
@@ -220,7 +264,7 @@ public sealed class ManagedAssetVault
 
         return new ManagedVaultImportResult(
             assetRecord,
-            WasDeduplicated: primaryBlobExisted,
+            WasDeduplicated: false,
             StoredBlobPath: blobFullPath,
             ImportedDependencies: importedDeps,
             MissingDependencies: missingDeps,
@@ -231,37 +275,110 @@ public sealed class ManagedAssetVault
         string sourceFullPath,
         string blobFullPath,
         AssetContentDigest expectedDigest,
+        string? sourceStopAtRoot,
         CancellationToken cancellationToken)
     {
         if (File.Exists(blobFullPath))
         {
-            (AssetContentDigest existingDigest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
-                blobFullPath,
-                Limits,
-                cancellationToken);
-            if (existingDigest != expectedDigest)
-            {
-                throw new AssetCatalogIntegrityException(
-                    $"Existing vault blob '{blobFullPath}' failed SHA-256 verification (expected {expectedDigest.Sha256Hex}, observed {existingDigest.Sha256Hex}).");
-            }
-
+            VerifyExistingBlobDigest(blobFullPath, expectedDigest, cancellationToken);
             return true;
         }
 
-        AssetContentDigest copiedDigest = AssetCatalogFileSystem.CopyFileAtomicallyWithDigest(
-            sourceFullPath,
+        try
+        {
+            _ = AssetCatalogFileSystem.CopyFileAtomicallyWithDigest(
+                sourceFullPath,
+                blobFullPath,
+                Limits,
+                cancellationToken,
+                sourceStopAtRoot: sourceStopAtRoot,
+                destinationStopAtRoot: VaultDirectory,
+                expectedDigest: expectedDigest,
+                overwrite: false);
+            return false;
+        }
+        catch (IOException) when (File.Exists(blobFullPath))
+        {
+            // Concurrent idempotent write published the same content-addressed blob first: verify its digest.
+            VerifyExistingBlobDigest(blobFullPath, expectedDigest, cancellationToken);
+            return true;
+        }
+    }
+
+    private void VerifyExistingBlobDigest(
+        string blobFullPath,
+        AssetContentDigest expectedDigest,
+        CancellationToken cancellationToken)
+    {
+        (AssetContentDigest existingDigest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
             blobFullPath,
             Limits,
-            cancellationToken);
-
-        if (copiedDigest != expectedDigest)
+            cancellationToken,
+            stopAtRoot: VaultDirectory);
+        if (existingDigest != expectedDigest)
         {
-            throw new AssetCatalogSecurityException(
-                $"TOCTOU violation: source content changed between initial verification and vault write for '{sourceFullPath}'.",
-                sourceFullPath);
+            throw new AssetCatalogIntegrityException(
+                $"Existing vault blob '{blobFullPath}' failed SHA-256 verification (expected {expectedDigest.Sha256Hex}, observed {existingDigest.Sha256Hex}).");
+        }
+    }
+
+    private static IReadOnlyList<AssetDependencyRecord> MergeVaultDependencies(
+        IReadOnlyList<AssetDependencyRecord> existingDeps,
+        IReadOnlyList<AssetDependencyRecord> newDeps)
+    {
+        if (existingDeps.Count == 0)
+            return newDeps;
+        if (newDeps.Count == 0)
+            return existingDeps;
+
+        var newByKey = new Dictionary<string, AssetDependencyRecord>(AssetCatalogFileSystem.PathComparer);
+        foreach (AssetDependencyRecord dep in newDeps)
+        {
+            string key = (dep.NormalizedRelativePath ?? dep.RawReference) + "|" + dep.Kind;
+            newByKey[key] = dep;
         }
 
-        return false;
+        var merged = new List<AssetDependencyRecord>(Math.Max(existingDeps.Count, newDeps.Count));
+        var seen = new HashSet<string>(AssetCatalogFileSystem.PathComparer);
+        foreach (AssetDependencyRecord oldDep in existingDeps)
+        {
+            string key = (oldDep.NormalizedRelativePath ?? oldDep.RawReference) + "|" + oldDep.Kind;
+            seen.Add(key);
+            if (oldDep.Status != AssetDependencyStatus.Resolved &&
+                newByKey.TryGetValue(key, out AssetDependencyRecord? healed) &&
+                healed.Status == AssetDependencyStatus.Resolved)
+            {
+                merged.Add(healed);
+            }
+            else
+            {
+                merged.Add(oldDep);
+            }
+        }
+
+        foreach (AssetDependencyRecord dep in newDeps)
+        {
+            string key = (dep.NormalizedRelativePath ?? dep.RawReference) + "|" + dep.Kind;
+            if (seen.Add(key))
+                merged.Add(dep);
+        }
+
+        return merged;
+    }
+
+    private static void TryDeleteBlobSilently(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     private static string NormalizeBlobExtension(string extension)
@@ -270,7 +387,7 @@ public sealed class ManagedAssetVault
             return ".bin";
 
         string lower = extension.ToLowerInvariant();
-        if (lower.Length > 16 || lower[0] != '.')
+        if (lower.Length is < 2 or > 16 || lower[0] != '.')
             throw new AssetCatalogSecurityException($"Invalid blob extension '{extension}'.", extension);
 
         for (int i = 1; i < lower.Length; i++)

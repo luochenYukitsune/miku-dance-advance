@@ -14,6 +14,21 @@ namespace Yukiori.Application.AssetCatalog;
 /// </summary>
 public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
 {
+    private const int MaxDirectoryDepth = 128;
+
+    private readonly Func<string, AssetCatalogLimits, CancellationToken, string?, (AssetContentDigest Digest, DateTimeOffset LastWriteTimeUtc)>? _fileDigestReader;
+
+    public LocalFileSystemCatalogSource()
+        : this(fileDigestReader: null)
+    {
+    }
+
+    internal LocalFileSystemCatalogSource(
+        Func<string, AssetCatalogLimits, CancellationToken, string?, (AssetContentDigest Digest, DateTimeOffset LastWriteTimeUtc)>? fileDigestReader)
+    {
+        _fileDigestReader = fileDigestReader;
+    }
+
     public string SourceId => "local-filesystem";
     public AssetSourceKind Kind => AssetSourceKind.LocalFileSystem;
 
@@ -77,13 +92,14 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
         var diagnostics = new List<string>();
         bool truncated = false;
 
-        var pendingDirs = new Stack<string>();
-        pendingDirs.Push(canonicalRoot);
+        var pendingDirs = new Stack<(string Path, int Depth)>();
+        var visitedDirs = new HashSet<string>(AssetCatalogFileSystem.PathComparer) { canonicalRoot };
+        pendingDirs.Push((canonicalRoot, 0));
 
         while (pendingDirs.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string currentDir = pendingDirs.Pop();
+            (string currentDir, int depth) = pendingDirs.Pop();
 
             string[] childDirs;
             try
@@ -107,7 +123,14 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
                     continue;
                 }
 
-                pendingDirs.Push(subDir);
+                if (depth + 1 > MaxDirectoryDepth)
+                {
+                    diagnostics.Add($"Skipped directory exceeding MaxDirectoryDepth ({MaxDirectoryDepth}): '{Path.GetRelativePath(canonicalRoot, subDir)}'.");
+                    continue;
+                }
+
+                if (visitedDirs.Add(subDir))
+                    pendingDirs.Push((subDir, depth + 1));
             }
 
             string[] childFiles;
@@ -126,13 +149,6 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (files.Count >= limits.MaxScannedFiles)
-                {
-                    truncated = true;
-                    diagnostics.Add($"Scan stopped after reaching MaxScannedFiles limit ({limits.MaxScannedFiles}).");
-                    break;
-                }
-
                 if (limits.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(filePath))
                 {
                     skippedSecurity.Add(filePath);
@@ -145,6 +161,13 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
                     string ext = Path.GetExtension(filePath);
                     if (!extFilter.Contains(ext))
                         continue;
+                }
+
+                if (files.Count >= limits.MaxScannedFiles)
+                {
+                    truncated = true;
+                    diagnostics.Add($"Scan stopped after reaching MaxScannedFiles limit ({limits.MaxScannedFiles}).");
+                    break;
                 }
 
                 string rawRel = Path.GetRelativePath(canonicalRoot, filePath);
@@ -208,16 +231,24 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
             return false;
         }
 
-        if (!File.Exists(fullPath))
+        try
         {
-            diagnostic = $"File not found at '{normRel}'.";
+            var info = new FileInfo(fullPath!);
+            if (!info.Exists)
+            {
+                diagnostic = $"File not found at '{normRel}'.";
+                return false;
+            }
+
+            DateTimeOffset writeUtc = new(DateTime.SpecifyKind(info.LastWriteTimeUtc, DateTimeKind.Utc));
+            entry = new AssetSourceFileEntry(normRel!, fullPath!, info.Length, writeUtc);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            diagnostic = $"Cannot stat file '{normRel}': {ex.Message}";
             return false;
         }
-
-        var info = new FileInfo(fullPath);
-        DateTimeOffset writeUtc = new(DateTime.SpecifyKind(info.LastWriteTimeUtc, DateTimeKind.Utc));
-        entry = new AssetSourceFileEntry(normRel!, fullPath!, info.Length, writeUtc);
-        return true;
     }
 
     public Stream OpenReadVerified(
@@ -229,9 +260,10 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
         AssetCatalogLimits effective = limits ?? AssetCatalogLimits.Default;
         effective.Validate();
 
+        string canonicalRoot = AssetCatalogFileSystem.NormalizeFullPath(root.RootPath);
         if (!AssetCatalogFileSystem.TryResolveContainedPath(
-            root.RootPath,
-            root.RootPath,
+            canonicalRoot,
+            canonicalRoot,
             relativePath,
             effective.RejectReparsePoints,
             out string? fullPath,
@@ -241,7 +273,7 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
             throw new AssetCatalogSecurityException(reason ?? "Invalid relative path.", relativePath);
         }
 
-        return AssetCatalogFileSystem.OpenReadVerified(fullPath!, effective);
+        return AssetCatalogFileSystem.OpenReadVerified(fullPath!, effective, stopAtRoot: canonicalRoot);
     }
 
     /// <summary>
@@ -275,7 +307,11 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
             {
                 if (string.Equals(asset.RootId, root.RootId, StringComparison.Ordinal))
                 {
-                    preservedAssets.Add(asset with { Availability = AssetAvailabilityStatus.OfflineRoot });
+                    // Preserve pre-existing Corrupted / SecurityRejected / Missing / Modified states across offline cycles;
+                    // only healthy Available assets transition to OfflineRoot.
+                    preservedAssets.Add(asset.Availability == AssetAvailabilityStatus.Available
+                        ? asset with { Availability = AssetAvailabilityStatus.OfflineRoot }
+                        : asset);
                 }
                 else
                 {
@@ -345,23 +381,30 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
             bool canReuseUnchanged =
                 !forceRehash &&
                 existing is not null &&
+                existing.Metadata.ParseSucceeded &&
                 existing.Digest.ByteLength == file.ByteLength &&
                 existing.LastWriteTimeUtc == file.LastWriteTimeUtc &&
                 existing.Availability is AssetAvailabilityStatus.Available or AssetAvailabilityStatus.OfflineRoot;
 
             if (canReuseUnchanged)
             {
-                AssetRecord restored = existing!.Availability == AssetAvailabilityStatus.Available
+                AssetRecord restored = existing!.Availability == AssetAvailabilityStatus.Available &&
+                                       string.Equals(existing.FullPath, file.FullPath, StringComparison.Ordinal)
                     ? existing
-                    : existing with { Availability = AssetAvailabilityStatus.Available };
+                    : existing with { Availability = AssetAvailabilityStatus.Available, FullPath = file.FullPath };
                 indexedResults[i] = (restored, IndexDisposition.Unchanged);
                 return;
             }
 
             try
             {
-                (AssetContentDigest digest, DateTimeOffset verifiedWriteUtc) =
-                    AssetCatalogFileSystem.ComputeFileDigestVerified(file.FullPath, limits, cancellationToken);
+                (AssetContentDigest digest, DateTimeOffset verifiedWriteUtc) = _fileDigestReader is not null
+                    ? _fileDigestReader(file.FullPath, limits, cancellationToken, onlineRoot.RootPath)
+                    : AssetCatalogFileSystem.ComputeFileDigestVerified(
+                        file.FullPath,
+                        limits,
+                        cancellationToken,
+                        stopAtRoot: onlineRoot.RootPath);
 
                 AssetExtractedMetadata metadata = AssetMetadataExtractor.ExtractFromFile(
                     file.FullPath,
@@ -424,10 +467,10 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
 
                 indexedResults[i] = (record, disp);
             }
-            catch (Exception ex) when (ex is AssetCatalogSecurityException or IOException or InvalidDataException)
+            catch (Exception ex) when (ex is AssetCatalogSecurityException or IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 concurrentDiagnostics.Add($"Failed to index '{file.RelativePath}': {ex.Message}");
-                AssetAvailabilityStatus failStatus = ex is AssetCatalogSecurityException
+                AssetAvailabilityStatus failStatus = ex is AssetCatalogSecurityException or UnauthorizedAccessException
                     ? AssetAvailabilityStatus.SecurityRejected
                     : AssetAvailabilityStatus.Corrupted;
 

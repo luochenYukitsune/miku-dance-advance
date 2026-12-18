@@ -130,4 +130,139 @@ public sealed class ManagedAssetVaultTests
                 MissingDependencyPolicy = MissingDependencyPolicy.ImportWithMissingDiagnostics
             }, TestContext.Current.CancellationToken));
     }
+
+    [Fact]
+    public void Group07_PreRenameExpectedDigestPreventsBlobPollutionAndConcurrentImportIsIdempotent()
+    {
+        using var ws = new TempCatalogWorkspace("vault-b-blk1");
+        string srcDir = ws.CreateSubDirectory("src");
+        string vaultDir = ws.CreateSubDirectory("vault");
+
+        byte[] contentA = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "ContentA", comment: "AAAA");
+        byte[] contentB = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "ContentB", comment: "BBBB");
+        AssetContentDigest expectedDigestA = AssetContentDigest.CreateSha256(
+            contentA.Length,
+            AssetCatalogFileSystem.ComputeBytesSha256Hex(contentA));
+
+        string srcFile = Path.Combine(srcDir, "mutated.pmx");
+        File.WriteAllBytes(srcFile, contentB); // Source changed to B while caller expects A (simulated TOCTOU)
+
+        string targetBlob = Path.Combine(vaultDir, "blobs", expectedDigestA.Sha256Hex[..2], expectedDigestA.Sha256Hex + ".pmx");
+
+        // B-BLK-1: Pre-rename expectedDigest check MUST throw without creating/polluting targetBlob or leaving .tmp files.
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.CopyFileAtomicallyWithDigest(
+                srcFile,
+                targetBlob,
+                cancellationToken: TestContext.Current.CancellationToken,
+                sourceStopAtRoot: srcDir,
+                destinationStopAtRoot: vaultDir,
+                expectedDigest: expectedDigestA,
+                overwrite: false));
+
+        Assert.False(File.Exists(targetBlob));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(targetBlob)!, "*.tmp"));
+
+        // B-BLK-1: Concurrent idempotent vault imports of identical bytes across threads MUST all succeed cleanly.
+        string validFile = Path.Combine(srcDir, "concurrent.pmx");
+        File.WriteAllBytes(validFile, contentA);
+        var vault = new ManagedAssetVault(vaultDir);
+
+        var results = new ManagedVaultImportResult[4];
+        Parallel.For(0, results.Length, i =>
+        {
+            results[i] = vault.ImportFile(
+                validFile,
+                options: new ManagedVaultImportOptions { SourceRootDirectory = srcDir },
+                cancellationToken: TestContext.Current.CancellationToken);
+        });
+
+        Assert.All(results, r =>
+        {
+            Assert.Equal(expectedDigestA, r.Asset.Digest);
+            Assert.True(File.Exists(r.StoredBlobPath));
+        });
+        Assert.Equal(contentA, File.ReadAllBytes(results[0].StoredBlobPath));
+    }
+
+    [Fact]
+    public void Group08_FailedDependencyStageRollsBackBlobsAndHealsMissingDependenciesOnReimport()
+    {
+        using var ws = new TempCatalogWorkspace("vault-rollback");
+        string vaultDir = ws.CreateSubDirectory("vault");
+        string srcRoot = ws.CreateSubDirectory("src");
+        string texDir = ws.CreateSubDirectory("src", "tex");
+
+        // 1. FailClosed leaves zero files under blobs/
+        string pmxMissing = Path.Combine(srcRoot, "need_tex.pmx");
+        File.WriteAllBytes(pmxMissing, AssetCatalogTestFixtures.CreateMinimalPmxBytes(
+            name: "NeedsTex",
+            textures: ["tex/albedo.png"]));
+
+        var vault = new ManagedAssetVault(vaultDir);
+        Assert.Throws<AssetCatalogException>(() =>
+            vault.ImportFile(pmxMissing, options: new ManagedVaultImportOptions
+            {
+                SourceRootDirectory = srcRoot,
+                MissingDependencyPolicy = MissingDependencyPolicy.FailClosed
+            }, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(vault.BlobsDirectory));
+
+        // 2. Step 5 failure (dependency exceeds MaxAssetFileBytes after Step 4 wrote primary blob) rolls back primary blob!
+        byte[] pmxBytes = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "BigDepModel", textures: ["tex/huge.png"]);
+        string bigDepPmx = Path.Combine(srcRoot, "big_dep.pmx");
+        File.WriteAllBytes(bigDepPmx, pmxBytes);
+        File.WriteAllBytes(Path.Combine(texDir, "huge.png"), new byte[pmxBytes.Length + 256]);
+
+        var tightVault = new ManagedAssetVault(
+            ws.CreateSubDirectory("vault-tight"),
+            new AssetCatalogLimits { MaxAssetFileBytes = pmxBytes.Length + 32 });
+
+        Assert.Throws<InvalidDataException>(() =>
+            tightVault.ImportFile(bigDepPmx, options: new ManagedVaultImportOptions
+            {
+                SourceRootDirectory = srcRoot,
+                MissingDependencyPolicy = MissingDependencyPolicy.FailClosed
+            }, cancellationToken: TestContext.Current.CancellationToken));
+
+        string[] leftoverBlobs = Directory.Exists(tightVault.BlobsDirectory)
+            ? Directory.GetFiles(tightVault.BlobsDirectory, "*", SearchOption.AllDirectories)
+            : [];
+        Assert.Empty(leftoverBlobs);
+
+        // 3. Invalid single-dot extension and illegal dependency extension are rejected before writing blobs.
+        AssetContentDigest sampleDigest = AssetContentDigest.CreateSha256(
+            pmxBytes.Length,
+            AssetCatalogFileSystem.ComputeBytesSha256Hex(pmxBytes));
+        Assert.Throws<AssetCatalogSecurityException>(() => vault.GetBlobRelativePath(sampleDigest, "."));
+
+        string badExtPmx = Path.Combine(srcRoot, "bad_dep_ext.pmx");
+        File.WriteAllBytes(badExtPmx, AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "BadExt", textures: ["tex/bad.png_1"]));
+        File.WriteAllBytes(Path.Combine(texDir, "bad.png_1"), [1, 2, 3]);
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            vault.ImportFile(badExtPmx, options: new ManagedVaultImportOptions { SourceRootDirectory = srcRoot }, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(vault.BlobsDirectory));
+
+        // 4. B-NBLK-3: Missing dependency imported with ImportWithMissingDiagnostics clears external ResolvedFullPath,
+        //    and re-importing after supplying the texture heals the existing record's dependency to Resolved.
+        ManagedVaultImportResult firstImport = vault.ImportFile(pmxMissing, options: new ManagedVaultImportOptions
+        {
+            SourceRootDirectory = srcRoot,
+            MissingDependencyPolicy = MissingDependencyPolicy.ImportWithMissingDiagnostics
+        }, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Single(firstImport.MissingDependencies);
+        Assert.Null(firstImport.Asset.Dependencies[0].ResolvedFullPath);
+        Assert.Equal(AssetDependencyStatus.Missing, firstImport.Asset.Dependencies[0].Status);
+
+        File.WriteAllBytes(Path.Combine(texDir, "albedo.png"), [0x89, 0x50, 0x4E, 0x47]);
+        ManagedVaultImportResult healedImport = vault.ImportFile(
+            pmxMissing,
+            existingVaultAssets: [firstImport.Asset],
+            options: new ManagedVaultImportOptions { SourceRootDirectory = srcRoot },
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(healedImport.WasDeduplicated);
+        Assert.Equal(firstImport.Asset.AssetId, healedImport.Asset.AssetId);
+        Assert.Equal(AssetDependencyStatus.Resolved, healedImport.Asset.Dependencies[0].Status);
+        Assert.NotNull(healedImport.Asset.Dependencies[0].ExpectedDigest);
+    }
 }

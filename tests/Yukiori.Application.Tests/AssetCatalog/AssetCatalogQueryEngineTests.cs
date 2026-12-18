@@ -126,4 +126,89 @@ public sealed class AssetCatalogQueryEngineTests
         Assert.Single(favsPage1.Items);
         Assert.Equal("a005", favsPage1.Items[0].AssetId);
     }
+
+    [Fact]
+    public void Group10_LargePageIndexDoesNotOverflowAndCaseInsensitiveFacetsAndReverseNfdMatch()
+    {
+        DateTimeOffset t0 = new(2026, 12, 18, 0, 0, 0, TimeSpan.Zero);
+        string nfdEtude = "e\u0301tude";
+        string nfcEtude = "\u00e9tude";
+
+        AssetRecord MakeSimple(string id, string[] tags) => new()
+        {
+            AssetId = id,
+            RootId = "r1",
+            StorageMode = AssetStorageMode.InPlace,
+            RelativePath = $"{id}.pmx",
+            FullPath = $"/virtual/{id}.pmx",
+            FileName = $"{id}.pmx",
+            Extension = ".pmx",
+            Kind = AssetKind.ModelPmx,
+            Category = AssetCategory.Character,
+            DisplayName = id,
+            Digest = AssetContentDigest.CreateSha256(100, id.PadRight(64, 'b')[..64]),
+            LastWriteTimeUtc = t0,
+            Availability = AssetAvailabilityStatus.Available,
+            Tags = AssetCatalogQueryEngine.NormalizeTags(tags),
+            Metadata = new AssetExtractedMetadata
+            {
+                Kind = AssetKind.ModelPmx,
+                Category = AssetCategory.Character,
+                DisplayName = id
+            }
+        };
+
+        var assets = new[]
+        {
+            MakeSimple("a1", ["Idol", nfcEtude]),
+            MakeSimple("a2", ["idol"]),
+            MakeSimple("a3", ["IDOL"]),
+            MakeSimple("a4", ["stage"]),
+            MakeSimple("a5", ["stage"])
+        };
+
+        // A-BLK-4: Large PageIndex that would overflow int32 to negative (50_000_000 * 50) or wrap positive (85_899_346 * 50 == 4).
+        AssetCatalogQueryResult negOverflow = AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery
+        {
+            PageIndex = 50_000_000,
+            PageSize = 50
+        });
+        Assert.Empty(negOverflow.Items);
+        Assert.Equal(5, negOverflow.TotalCount);
+        Assert.Equal(1, negOverflow.TotalPages);
+
+        AssetCatalogQueryResult wrapOverflow = AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery
+        {
+            PageIndex = 85_899_346,
+            PageSize = 50
+        });
+        Assert.Empty(wrapOverflow.Items);
+        Assert.Equal(5, wrapOverflow.TotalCount);
+
+        AssetCatalogQueryResult maxOverflow = AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery
+        {
+            PageIndex = int.MaxValue,
+            PageSize = AssetCatalogSchema.MaxPageSize
+        });
+        Assert.Empty(maxOverflow.Items);
+
+        // A-NBLK-3: Case-variant tags ("Idol" / "idol" / "IDOL") merge into a single facet count of 3.
+        AssetCatalogQueryResult all = AssetCatalogQueryEngine.Execute(assets);
+        Assert.Equal(3, all.Facets.TagCounts["idol"]);
+        Assert.Equal(3, all.Facets.TagCounts["Idol"]);
+        Assert.Single(all.Facets.TagCounts.Keys, k => string.Equals(k, "idol", StringComparison.OrdinalIgnoreCase));
+
+        // Reverse NFC/NFD: asset authored NFC, queried with NFD RequiredTags and NFD SearchText.
+        AssetCatalogQueryResult reverseNfd = AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery
+        {
+            RequiredTags = [nfdEtude],
+            SearchText = nfdEtude
+        });
+        Assert.Single(reverseNfd.Items);
+        Assert.Equal("a1", reverseNfd.Items[0].AssetId);
+
+        // A-NBLK-6: Invalid SortField throws ArgumentOutOfRangeException.
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            AssetCatalogQueryEngine.Execute(assets, new AssetCatalogQuery { SortField = (AssetCatalogSortField)999 }));
+    }
 }

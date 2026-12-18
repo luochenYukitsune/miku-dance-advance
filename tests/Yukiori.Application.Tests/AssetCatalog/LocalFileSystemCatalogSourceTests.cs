@@ -87,4 +87,130 @@ public sealed class LocalFileSystemCatalogSourceTests
         Assert.False(remountScan.IsOffline);
         Assert.All(remountScan.Snapshot.Assets, a => Assert.Equal(AssetAvailabilityStatus.Available, a.Availability));
     }
+
+    [Fact]
+    public void Group09_CorruptedAssetIsNotPromotedToAvailableAcrossOfflineRemountCycle()
+    {
+        // C-BLK-3: Corrupted asset MUST preserve Corrupted status across offline -> remount,
+        // and even a legacy snapshot marking it OfflineRoot with ParseSucceeded=false MUST NOT promote it to Available.
+        using var ws = new TempCatalogWorkspace("local-c-blk3");
+        string catalogDir = ws.CreateSubDirectory("catalog");
+        string rootDir = ws.CreateSubDirectory("library");
+
+        File.WriteAllBytes(Path.Combine(rootDir, "good.pmx"), AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "Healthy"));
+        File.WriteAllBytes(Path.Combine(rootDir, "broken.pmx"), [0x01, 0x02, 0x03, 0x04]);
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var engine = new LocalAssetCatalogEngine(catalogDir);
+        AssetCatalogRootRecord root = engine.AddLocalRoot(rootDir, "Lib", cancellationToken: ct);
+
+        LocalRootIndexResult scan1 = engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+        AssetRecord good1 = scan1.Snapshot.Assets.Single(a => a.RelativePath == "good.pmx");
+        AssetRecord broken1 = scan1.Snapshot.Assets.Single(a => a.RelativePath == "broken.pmx");
+        Assert.Equal(AssetAvailabilityStatus.Available, good1.Availability);
+        Assert.Equal(AssetAvailabilityStatus.Corrupted, broken1.Availability);
+        Assert.False(broken1.Metadata.ParseSucceeded);
+
+        // Unmount root -> good becomes OfflineRoot, broken REMAINS Corrupted.
+        string parkedDir = ws.SubPath("library_offline");
+        Directory.Move(rootDir, parkedDir);
+
+        LocalRootIndexResult offlineScan = engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+        Assert.True(offlineScan.IsOffline);
+        Assert.Equal(AssetAvailabilityStatus.OfflineRoot, offlineScan.Snapshot.Assets.Single(a => a.AssetId == good1.AssetId).Availability);
+        Assert.Equal(AssetAvailabilityStatus.Corrupted, offlineScan.Snapshot.Assets.Single(a => a.AssetId == broken1.AssetId).Availability);
+
+        // Remount root -> good returns to Available, broken STAYS Corrupted.
+        Directory.Move(parkedDir, rootDir);
+        LocalRootIndexResult remountScan = engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+        Assert.Equal(AssetAvailabilityStatus.Available, remountScan.Snapshot.Assets.Single(a => a.AssetId == good1.AssetId).Availability);
+        AssetRecord brokenAfterRemount = remountScan.Snapshot.Assets.Single(a => a.AssetId == broken1.AssetId);
+        Assert.Equal(AssetAvailabilityStatus.Corrupted, brokenAfterRemount.Availability);
+        Assert.False(brokenAfterRemount.Metadata.ParseSucceeded);
+
+        // Also test legacy snapshot where broken.pmx was previously overwritten to OfflineRoot while ParseSucceeded == false.
+        AssetCatalogSnapshot legacyOffline = remountScan.Snapshot with
+        {
+            Assets = remountScan.Snapshot.Assets.Select(a =>
+                a.AssetId == broken1.AssetId ? a with { Availability = AssetAvailabilityStatus.OfflineRoot } : a).ToArray()
+        };
+        var source = new LocalFileSystemCatalogSource();
+        LocalRootIndexResult legacyRemount = source.IndexRootIncrementally(legacyOffline, root, cancellationToken: ct);
+        AssetRecord brokenAfterLegacy = legacyRemount.Snapshot.Assets.Single(a => a.AssetId == broken1.AssetId);
+        Assert.Equal(AssetAvailabilityStatus.Corrupted, brokenAfterLegacy.Availability);
+        Assert.False(brokenAfterLegacy.Metadata.ParseSucceeded);
+    }
+
+    [Fact]
+    public void Group09_AclDeniedOrLockedSingleFileIsIsolatedWithoutAbortingRootScan()
+    {
+        // C-BLK-2: A single UnauthorizedAccessException (ACL-denied) or locked file in a readable directory
+        // MUST be isolated in Parallel.For without aborting the entire root scan.
+        using var ws = new TempCatalogWorkspace("local-c-blk2");
+        string catalogDir = ws.CreateSubDirectory("catalog");
+        string rootDir = ws.CreateSubDirectory("library");
+
+        string goodA = Path.Combine(rootDir, "a_good.pmx");
+        string deniedFile = Path.Combine(rootDir, "b_denied.pmx");
+        string lockedFile = Path.Combine(rootDir, "c_locked.pmx");
+        string goodD = Path.Combine(rootDir, "d_good.pmx");
+
+        File.WriteAllBytes(goodA, AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "GoodA"));
+        File.WriteAllBytes(deniedFile, AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "DeniedB"));
+        File.WriteAllBytes(lockedFile, AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "LockedC"));
+        File.WriteAllBytes(goodD, AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "GoodD"));
+
+        // Deterministically throw UnauthorizedAccessException for b_denied.pmx inside Parallel.For via the internal seam
+        // (zero external processes, portable across Windows/Linux/macOS), alongside a real FileShare.None locked file.
+        string canonicalDenied = AssetCatalogFileSystem.NormalizeFullPath(deniedFile);
+        var faultInjectedSource = new LocalFileSystemCatalogSource((path, limits, token, stopAtRoot) =>
+        {
+            if (string.Equals(path, canonicalDenied, AssetCatalogFileSystem.PathComparison))
+                throw new UnauthorizedAccessException($"Access denied for '{path}'.");
+
+            return AssetCatalogFileSystem.ComputeFileDigestVerified(path, limits, token, stopAtRoot);
+        });
+
+        using (new FileStream(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            CancellationToken ct = TestContext.Current.CancellationToken;
+            var engine = new LocalAssetCatalogEngine(catalogDir, localSource: faultInjectedSource);
+            AssetCatalogRootRecord root = engine.AddLocalRoot(rootDir, "ACL Lib", cancellationToken: ct);
+
+            LocalRootIndexResult result = engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+            Assert.False(result.IsOffline);
+
+            AssetRecord recA = result.Snapshot.Assets.Single(a => a.RelativePath == "a_good.pmx");
+            AssetRecord recDenied = result.Snapshot.Assets.Single(a => a.RelativePath == "b_denied.pmx");
+            AssetRecord recLocked = result.Snapshot.Assets.Single(a => a.RelativePath == "c_locked.pmx");
+            AssetRecord recD = result.Snapshot.Assets.Single(a => a.RelativePath == "d_good.pmx");
+
+            Assert.Equal(AssetAvailabilityStatus.Available, recA.Availability);
+            Assert.Equal(AssetAvailabilityStatus.Available, recD.Availability);
+            Assert.Equal(AssetAvailabilityStatus.Corrupted, recLocked.Availability);
+            Assert.Equal(AssetAvailabilityStatus.SecurityRejected, recDenied.Availability);
+            Assert.False(recDenied.Metadata.ParseSucceeded);
+            Assert.Contains(result.Diagnostics, d => d.Contains("b_denied.pmx", StringComparison.Ordinal));
+        }
+
+        // C-NBLK-4: Filtered-out files MUST NOT falsely set TruncatedByBudget when IncludeExtensions is active.
+        string budgetRootDir = ws.CreateSubDirectory("budget-lib");
+        File.WriteAllBytes(Path.Combine(budgetRootDir, "a.pmx"), AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "One"));
+        File.WriteAllText(Path.Combine(budgetRootDir, "z_ignored.txt"), "ignored");
+        var budgetSource = new LocalFileSystemCatalogSource();
+        var budgetRoot = new AssetCatalogRootRecord
+        {
+            RootId = "budget-r",
+            DisplayName = "Budget",
+            RootPath = budgetRootDir,
+            SourceKind = AssetSourceKind.LocalFileSystem
+        };
+        AssetSourceScanResult budgetScan = budgetSource.Scan(budgetRoot, new AssetSourceScanOptions
+        {
+            Limits = new AssetCatalogLimits { MaxScannedFiles = 1 },
+            IncludeExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".pmx" }
+        }, TestContext.Current.CancellationToken);
+        Assert.Single(budgetScan.Files);
+        Assert.False(budgetScan.TruncatedByBudget);
+    }
 }

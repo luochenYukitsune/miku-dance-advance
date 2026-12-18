@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -49,6 +50,35 @@ public static class AssetCatalogFileSystem
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly char[] InvalidPathChars = Path.GetInvalidPathChars();
+    private static readonly AsyncLocal<Func<string, bool>?> ReparsePointTestHook = new();
+
+    /// <summary>
+    /// Additive, execution-context-scoped test seam that marks additional paths as reparse points
+    /// without ever suppressing real OS reparse-point detection.
+    /// </summary>
+    internal static IDisposable PushReparsePointTestHook(Func<string, bool> isSimulatedReparsePoint)
+    {
+        ArgumentNullException.ThrowIfNull(isSimulatedReparsePoint);
+        Func<string, bool>? previous = ReparsePointTestHook.Value;
+        ReparsePointTestHook.Value = previous is null
+            ? isSimulatedReparsePoint
+            : path => previous(path) || isSimulatedReparsePoint(path);
+        return new ReparsePointTestHookScope(previous);
+    }
+
+    private sealed class ReparsePointTestHookScope(Func<string, bool>? previous) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            ReparsePointTestHook.Value = previous;
+        }
+    }
 
     public static string NormalizeFullPath(string path)
     {
@@ -56,6 +86,9 @@ public static class AssetCatalogFileSystem
             throw new ArgumentException("Path must not be null or whitespace.", nameof(path));
 
         ValidatePathCharacters(path, nameof(path));
+
+        if (HasWin32DevicePrefix(path))
+            throw new AssetCatalogSecurityException($"Win32 device or extended-length prefix is rejected: '{path}'.", path);
 
         if (Path.IsPathRooted(path) && !Path.IsPathFullyQualified(path))
             throw new AssetCatalogSecurityException($"Drive-relative or partially rooted path is rejected: '{path}'.", path);
@@ -70,7 +103,7 @@ public static class AssetCatalogFileSystem
             throw new AssetCatalogSecurityException($"Invalid filesystem path: '{path}'.", path, ex);
         }
 
-        ValidateSegmentsNotReserved(fullPath, fullPath);
+        ValidateSegmentsNotReserved(fullPath, path);
         return TrimTrailingDirectorySeparators(fullPath);
     }
 
@@ -215,13 +248,32 @@ public static class AssetCatalogFileSystem
 
             candidate = referencePath;
         }
-        else if (HasDrivePrefix(referencePath))
+        else if (HasDrivePrefix(referencePath) || referencePath.StartsWith('\\') || referencePath.StartsWith('/'))
         {
-            rejectionReason = $"Drive-relative path is rejected: '{referencePath}'.";
+            rejectionReason = $"Drive-relative or rooted path is rejected: '{referencePath}'.";
             return false;
         }
         else
         {
+            string unifiedRef = referencePath.Replace('\\', '/');
+            foreach (string rawSeg in unifiedRef.Split('/'))
+            {
+                if (rawSeg.Length == 0 || rawSeg == "." || rawSeg == "..")
+                    continue;
+
+                if (rawSeg.EndsWith(' ') || rawSeg.EndsWith('.'))
+                {
+                    rejectionReason = $"Path segment with trailing space or dot is rejected: '{rawSeg}'.";
+                    return false;
+                }
+
+                if (rawSeg.Contains(':') || IsWindowsReservedDeviceName(rawSeg))
+                {
+                    rejectionReason = $"Reserved or illegal path segment is rejected: '{rawSeg}'.";
+                    return false;
+                }
+            }
+
             string platformRef = referencePath
                 .Replace('\\', Path.DirectorySeparatorChar)
                 .Replace('/', Path.DirectorySeparatorChar);
@@ -292,23 +344,9 @@ public static class AssetCatalogFileSystem
 
         try
         {
-            if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
-                return false;
-
-            FileAttributes attrs = File.GetAttributes(fullPath);
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
-                return true;
-
-            FileSystemInfo info = Directory.Exists(fullPath)
-                ? new DirectoryInfo(fullPath)
-                : new FileInfo(fullPath);
-            return info.LinkTarget is not null;
+            return ProbeSegmentReparseState(fullPath) == SegmentReparseState.ReparsePoint;
         }
-        catch (IOException)
-        {
-            return true;
-        }
-        catch (UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return true;
         }
@@ -339,18 +377,110 @@ public static class AssetCatalogFileSystem
         for (int i = chain.Count - 1; i >= 0; i--)
         {
             string segment = chain[i];
-            if (!File.Exists(segment) && !Directory.Exists(segment))
+            SegmentReparseState state;
+            try
+            {
+                state = ProbeSegmentReparseState(segment);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new AssetCatalogSecurityException(
+                    $"Unable to verify reparse-point safety at '{segment}': {ex.Message}",
+                    segment,
+                    ex);
+            }
+
+            if (state == SegmentReparseState.NotFound)
                 continue;
 
+            if (state == SegmentReparseState.ReparsePoint)
+            {
+                if (canonicalStop is null && IsAllowedMacOsSystemFirmlink(segment))
+                    continue;
+
+                throw new AssetCatalogSecurityException(
+                    $"Reparse point or symbolic link rejected at '{segment}'.",
+                    segment);
+            }
+        }
+    }
+
+    private enum SegmentReparseState
+    {
+        NotFound,
+        Normal,
+        ReparsePoint
+    }
+
+    private static SegmentReparseState ProbeSegmentReparseState(string segment)
+    {
+        SegmentReparseState osState;
+        try
+        {
             FileAttributes attrs = File.GetAttributes(segment);
             if ((attrs & FileAttributes.ReparsePoint) != 0)
-                throw new AssetCatalogSecurityException($"Reparse point or symbolic link rejected at '{segment}'.", segment);
+                return SegmentReparseState.ReparsePoint;
 
-            FileSystemInfo info = Directory.Exists(segment)
+            FileSystemInfo info = (attrs & FileAttributes.Directory) != 0
                 ? new DirectoryInfo(segment)
                 : new FileInfo(segment);
-            if (info.LinkTarget is not null)
-                throw new AssetCatalogSecurityException($"Symbolic link target rejected at '{segment}'.", segment);
+            osState = info.LinkTarget is not null
+                ? SegmentReparseState.ReparsePoint
+                : SegmentReparseState.Normal;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Double-check LinkTarget in case a dangling symlink threw FileNotFoundException/DirectoryNotFoundException.
+            try
+            {
+                if (new FileInfo(segment).LinkTarget is not null || new DirectoryInfo(segment).LinkTarget is not null)
+                    return SegmentReparseState.ReparsePoint;
+            }
+            catch (Exception linkEx) when (linkEx is FileNotFoundException or DirectoryNotFoundException)
+            {
+                osState = SegmentReparseState.NotFound;
+            }
+
+            osState = SegmentReparseState.NotFound;
+        }
+
+        if (osState == SegmentReparseState.ReparsePoint)
+            return SegmentReparseState.ReparsePoint;
+
+        Func<string, bool>? testHook = ReparsePointTestHook.Value;
+        if (testHook is not null && testHook(segment))
+            return SegmentReparseState.ReparsePoint;
+
+        return osState;
+    }
+
+    private static bool IsAllowedMacOsSystemFirmlink(string segment)
+    {
+        if (!OperatingSystem.IsMacOS())
+            return false;
+
+        string? expectedTarget = segment switch
+        {
+            "/var" => "private/var",
+            "/tmp" => "private/tmp",
+            "/etc" => "private/etc",
+            _ => null
+        };
+        if (expectedTarget is null)
+            return false;
+
+        try
+        {
+            string? target = new DirectoryInfo(segment).LinkTarget;
+            if (string.IsNullOrEmpty(target))
+                return false;
+
+            string trimmed = target.TrimStart('/').TrimEnd('/');
+            return string.Equals(trimmed, expectedTarget, StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
@@ -417,14 +547,15 @@ public static class AssetCatalogFileSystem
     public static (AssetContentDigest Digest, DateTimeOffset LastWriteTimeUtc) ComputeFileDigestVerified(
         string fullPath,
         AssetCatalogLimits? limits = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? stopAtRoot = null)
     {
         AssetCatalogLimits effective = limits ?? AssetCatalogLimits.Default;
         effective.Validate();
 
         string canonical = NormalizeFullPath(fullPath);
         if (effective.RejectReparsePoints)
-            EnsureNoReparsePoints(canonical);
+            EnsureNoReparsePoints(canonical, stopAtRoot);
 
         if (!File.Exists(canonical))
             throw new FileNotFoundException($"Asset file not found: '{canonical}'.", canonical);
@@ -451,7 +582,7 @@ public static class AssetCatalogFileSystem
         AssetContentDigest digest = ComputeStreamDigest(stream, effective, expectedLength: handleLength, cancellationToken);
 
         if (effective.RejectReparsePoints)
-            EnsureNoReparsePoints(canonical);
+            EnsureNoReparsePoints(canonical, stopAtRoot);
 
         var postInfo = new FileInfo(canonical);
         if (!postInfo.Exists || postInfo.Length != digest.ByteLength || postInfo.LastWriteTimeUtc != preWriteUtc)
@@ -460,14 +591,17 @@ public static class AssetCatalogFileSystem
         return (digest, new DateTimeOffset(DateTime.SpecifyKind(preWriteUtc, DateTimeKind.Utc)));
     }
 
-    public static FileStream OpenReadVerified(string fullPath, AssetCatalogLimits? limits = null)
+    public static FileStream OpenReadVerified(
+        string fullPath,
+        AssetCatalogLimits? limits = null,
+        string? stopAtRoot = null)
     {
         AssetCatalogLimits effective = limits ?? AssetCatalogLimits.Default;
         effective.Validate();
 
         string canonical = NormalizeFullPath(fullPath);
         if (effective.RejectReparsePoints)
-            EnsureNoReparsePoints(canonical);
+            EnsureNoReparsePoints(canonical, stopAtRoot);
 
         var stream = new FileStream(
             canonical,
@@ -490,16 +624,23 @@ public static class AssetCatalogFileSystem
     /// Atomically writes bytes via a unique sibling temp file, flushes to disk via <c>Flush(true)</c>,
     /// and replaces the destination via <see cref="File.Move(string, string, bool)"/>.
     /// </summary>
-    public static void WriteBytesAtomically(string destinationPath, ReadOnlySpan<byte> content, bool rejectReparsePoints = true)
+    public static void WriteBytesAtomically(
+        string destinationPath,
+        ReadOnlySpan<byte> content,
+        bool rejectReparsePoints = true,
+        string? stopAtRoot = null)
     {
         string canonical = NormalizeFullPath(destinationPath);
         string? directory = Path.GetDirectoryName(canonical);
         if (string.IsNullOrEmpty(directory))
             throw new AssetCatalogSecurityException("Destination path must have a parent directory.", canonical);
 
+        if (rejectReparsePoints)
+            EnsureNoReparsePoints(canonical, stopAtRoot);
+
         Directory.CreateDirectory(directory);
         if (rejectReparsePoints)
-            EnsureNoReparsePoints(canonical);
+            EnsureNoReparsePoints(canonical, stopAtRoot);
 
         string tempPath = Path.Combine(directory, Path.GetFileName(canonical) + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
@@ -526,13 +667,18 @@ public static class AssetCatalogFileSystem
 
     /// <summary>
     /// Streams a source file in 64 KiB chunks into an atomic temp destination while hashing,
-    /// verifies TOCTOU invariants, calls <c>Flush(true)</c>, and atomically publishes the destination.
+    /// verifies TOCTOU invariants and optional <paramref name="expectedDigest"/> BEFORE moving to
+    /// <paramref name="destinationFullPath"/>, calls <c>Flush(true)</c>, and atomically publishes the destination.
     /// </summary>
     public static AssetContentDigest CopyFileAtomicallyWithDigest(
         string sourceFullPath,
         string destinationFullPath,
         AssetCatalogLimits? limits = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? sourceStopAtRoot = null,
+        string? destinationStopAtRoot = null,
+        AssetContentDigest? expectedDigest = null,
+        bool overwrite = true)
     {
         AssetCatalogLimits effective = limits ?? AssetCatalogLimits.Default;
         effective.Validate();
@@ -541,7 +687,10 @@ public static class AssetCatalogFileSystem
         string canonicalDest = NormalizeFullPath(destinationFullPath);
 
         if (effective.RejectReparsePoints)
-            EnsureNoReparsePoints(canonicalSource);
+        {
+            EnsureNoReparsePoints(canonicalSource, sourceStopAtRoot);
+            EnsureNoReparsePoints(canonicalDest, destinationStopAtRoot);
+        }
 
         string? destDir = Path.GetDirectoryName(canonicalDest);
         if (string.IsNullOrEmpty(destDir))
@@ -549,7 +698,7 @@ public static class AssetCatalogFileSystem
 
         Directory.CreateDirectory(destDir);
         if (effective.RejectReparsePoints)
-            EnsureNoReparsePoints(canonicalDest);
+            EnsureNoReparsePoints(canonicalDest, destinationStopAtRoot);
 
         var preInfo = new FileInfo(canonicalSource);
         if (!preInfo.Exists)
@@ -575,47 +724,60 @@ public static class AssetCatalogFileSystem
                 if (input.Length != expectedLength)
                     throw new AssetCatalogSecurityException($"TOCTOU violation: source length changed on open for '{canonicalSource}'.", canonicalSource);
 
-                using var output = new FileStream(
+                using (var output = new FileStream(
                     tempPath,
                     FileMode.CreateNew,
                     FileAccess.Write,
                     FileShare.None,
                     bufferSize: effective.HashBufferSize,
-                    FileOptions.None);
-                using IncrementalHash hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-
-                byte[] buffer = new byte[effective.HashBufferSize];
-                long totalCopied = 0;
-                while (true)
+                    FileOptions.None))
+                using (IncrementalHash hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    int read = input.Read(buffer, 0, buffer.Length);
-                    if (read == 0)
-                        break;
+                    byte[] buffer = new byte[effective.HashBufferSize];
+                    long totalCopied = 0;
+                    while (true)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        int read = input.Read(buffer, 0, buffer.Length);
+                        if (read == 0)
+                            break;
 
-                    totalCopied = checked(totalCopied + read);
-                    if (totalCopied > effective.MaxAssetFileBytes || totalCopied > expectedLength)
-                        throw new AssetCatalogSecurityException($"TOCTOU violation: source file grew during copy for '{canonicalSource}'.", canonicalSource);
+                        totalCopied = checked(totalCopied + read);
+                        if (totalCopied > effective.MaxAssetFileBytes || totalCopied > expectedLength)
+                            throw new AssetCatalogSecurityException($"TOCTOU violation: source file grew during copy for '{canonicalSource}'.", canonicalSource);
 
-                    hasher.AppendData(buffer, 0, read);
-                    output.Write(buffer, 0, read);
+                        hasher.AppendData(buffer, 0, read);
+                        output.Write(buffer, 0, read);
+                    }
+
+                    if (totalCopied != expectedLength)
+                        throw new AssetCatalogSecurityException($"TOCTOU violation: source file truncated during copy for '{canonicalSource}'.", canonicalSource);
+
+                    output.Flush(flushToDisk: true);
+                    digest = AssetContentDigest.CreateSha256(totalCopied, Convert.ToHexStringLower(hasher.GetHashAndReset()));
                 }
 
-                if (totalCopied != expectedLength)
-                    throw new AssetCatalogSecurityException($"TOCTOU violation: source file truncated during copy for '{canonicalSource}'.", canonicalSource);
+                // Verify reparse-point and metadata consistency BEFORE releasing the input read handle.
+                if (effective.RejectReparsePoints)
+                    EnsureNoReparsePoints(canonicalSource, sourceStopAtRoot);
 
-                output.Flush(flushToDisk: true);
-                digest = AssetContentDigest.CreateSha256(totalCopied, Convert.ToHexStringLower(hasher.GetHashAndReset()));
+                var postInfo = new FileInfo(canonicalSource);
+                if (!postInfo.Exists || postInfo.Length != digest.ByteLength || postInfo.LastWriteTimeUtc != preWriteUtc)
+                    throw new AssetCatalogSecurityException($"TOCTOU violation: source file changed during copy for '{canonicalSource}'.", canonicalSource);
+            }
+
+            // Verify expectedDigest BEFORE atomic publish so destination is never polluted on TOCTOU mismatch.
+            if (expectedDigest.HasValue && digest != expectedDigest.Value)
+            {
+                throw new AssetCatalogSecurityException(
+                    $"TOCTOU violation: source content changed between initial verification and copy for '{canonicalSource}' (expected {expectedDigest.Value.Sha256Hex}, observed {digest.Sha256Hex}).",
+                    canonicalSource);
             }
 
             if (effective.RejectReparsePoints)
-                EnsureNoReparsePoints(canonicalSource);
+                EnsureNoReparsePoints(canonicalDest, destinationStopAtRoot);
 
-            var postInfo = new FileInfo(canonicalSource);
-            if (!postInfo.Exists || postInfo.Length != digest.ByteLength || postInfo.LastWriteTimeUtc != preWriteUtc)
-                throw new AssetCatalogSecurityException($"TOCTOU violation: source file changed during copy for '{canonicalSource}'.", canonicalSource);
-
-            File.Move(tempPath, canonicalDest, overwrite: true);
+            File.Move(tempPath, canonicalDest, overwrite: overwrite);
             return digest;
         }
         finally
@@ -624,14 +786,18 @@ public static class AssetCatalogFileSystem
         }
     }
 
-    public static byte[] ReadBoundedBytes(string fullPath, int maxBytes, bool rejectReparsePoints = true)
+    public static byte[] ReadBoundedBytes(
+        string fullPath,
+        int maxBytes,
+        bool rejectReparsePoints = true,
+        string? stopAtRoot = null)
     {
         if (maxBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxBytes), maxBytes, "maxBytes must be positive.");
 
         string canonical = NormalizeFullPath(fullPath);
         if (rejectReparsePoints)
-            EnsureNoReparsePoints(canonical);
+            EnsureNoReparsePoints(canonical, stopAtRoot);
 
         using var stream = new FileStream(canonical, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length > maxBytes)
@@ -641,8 +807,8 @@ public static class AssetCatalogFileSystem
         byte[] buffer = new byte[Math.Min(AssetCatalogSchema.DefaultHashBufferSize, maxBytes)];
         while (true)
         {
-            int remaining = maxBytes - (int)ms.Length;
-            int toRead = Math.Min(buffer.Length, remaining + 1);
+            long remaining = (long)maxBytes - ms.Length;
+            int toRead = (int)Math.Min(buffer.Length, remaining + 1);
             int read = stream.Read(buffer, 0, toRead);
             if (read == 0)
                 break;
@@ -661,12 +827,16 @@ public static class AssetCatalogFileSystem
         string catalogDirectory,
         TimeSpan? timeout = null,
         bool rejectReparsePoints = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? stopAtRoot = null)
     {
         string canonicalDir = NormalizeFullPath(catalogDirectory);
+        if (rejectReparsePoints)
+            EnsureNoReparsePoints(canonicalDir, stopAtRoot);
+
         Directory.CreateDirectory(canonicalDir);
         if (rejectReparsePoints)
-            EnsureNoReparsePoints(canonicalDir);
+            EnsureNoReparsePoints(canonicalDir, stopAtRoot);
 
         string lockPath = Path.Combine(canonicalDir, CatalogLockFileName);
         if (rejectReparsePoints)
@@ -676,45 +846,34 @@ public static class AssetCatalogFileSystem
         if (effectiveTimeout < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(timeout), effectiveTimeout, "Lock timeout must be non-negative.");
 
-        DateTimeOffset deadline = DateTimeOffset.UtcNow + effectiveTimeout;
+        long startTimestamp = Stopwatch.GetTimestamp();
         int delayMs = 10;
 
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (rejectReparsePoints)
+                EnsureNoReparsePoints(lockPath, canonicalDir);
+
+            FileStream stream;
             try
             {
-                var stream = new FileStream(
+                stream = new FileStream(
                     lockPath,
                     FileMode.OpenOrCreate,
                     FileAccess.ReadWrite,
                     FileShare.None,
                     bufferSize: 4096,
                     FileOptions.None);
-
-                try
-                {
-                    string lockMetadata = string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"pid={Environment.ProcessId}\nutc={DateTimeOffset.UtcNow:O}\n");
-                    byte[] payload = StrictUtf8.GetBytes(lockMetadata);
-                    stream.SetLength(0);
-                    stream.Write(payload, 0, payload.Length);
-                    stream.Flush(flushToDisk: true);
-                    return new CatalogWriteLock(lockPath, stream);
-                }
-                catch
-                {
-                    stream.Dispose();
-                    throw;
-                }
             }
             catch (IOException ex)
             {
-                if (DateTimeOffset.UtcNow >= deadline)
+                TimeSpan elapsed = Stopwatch.GetElapsedTime(startTimestamp);
+                if (elapsed >= effectiveTimeout)
                     throw new AssetCatalogLockException($"Timed out acquiring catalog write lock '{lockPath}' after {effectiveTimeout.TotalMilliseconds:0} ms.", ex);
 
-                TimeSpan remaining = deadline - DateTimeOffset.UtcNow;
+                TimeSpan remaining = effectiveTimeout - elapsed;
                 int sleepMs = (int)Math.Min(delayMs, Math.Max(1, remaining.TotalMilliseconds));
                 if (cancellationToken.CanBeCanceled)
                 {
@@ -727,6 +886,24 @@ public static class AssetCatalogFileSystem
                 }
 
                 delayMs = Math.Min(delayMs * 2, 100);
+                continue;
+            }
+
+            try
+            {
+                string lockMetadata = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"pid={Environment.ProcessId}\nutc={DateTimeOffset.UtcNow:O}\n");
+                byte[] payload = StrictUtf8.GetBytes(lockMetadata);
+                stream.SetLength(0);
+                stream.Write(payload, 0, payload.Length);
+                stream.Flush(flushToDisk: true);
+                return new CatalogWriteLock(lockPath, stream);
+            }
+            catch
+            {
+                stream.Dispose();
+                throw;
             }
         }
     }
@@ -768,15 +945,20 @@ public static class AssetCatalogFileSystem
 
     private static bool HasControlOrInvalidPathChars(string path)
     {
-        char[] invalidChars = Path.GetInvalidPathChars();
         foreach (char c in path)
         {
-            if (c < 0x20 || Array.IndexOf(invalidChars, c) >= 0)
+            if (c < 0x20 || c == 0x7F || Array.IndexOf(InvalidPathChars, c) >= 0)
                 return true;
         }
 
         return false;
     }
+
+    private static bool HasWin32DevicePrefix(string path) =>
+        path.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+        path.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+        path.StartsWith("//?/", StringComparison.Ordinal) ||
+        path.StartsWith("//./", StringComparison.Ordinal);
 
     private static bool HasDrivePrefix(string path) =>
         path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';
@@ -787,6 +969,9 @@ public static class AssetCatalogFileSystem
         string remainder = string.IsNullOrEmpty(root) ? fullPath : fullPath[root.Length..];
         foreach (string segment in remainder.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries))
         {
+            if (segment.Contains(':'))
+                throw new AssetCatalogSecurityException($"Path segment containing colon/ADS stream '{segment}' is rejected.", originalPath);
+
             if (IsWindowsReservedDeviceName(segment))
                 throw new AssetCatalogSecurityException($"Reserved device name segment '{segment}' is rejected.", originalPath);
         }

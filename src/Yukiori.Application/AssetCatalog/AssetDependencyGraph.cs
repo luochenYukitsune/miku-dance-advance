@@ -65,17 +65,31 @@ public sealed class AssetDependencyGraph
         return false;
     }
 
+    private sealed class RootRelativePathComparer : IEqualityComparer<(string RootId, string Rel)>
+    {
+        public static readonly RootRelativePathComparer Instance = new();
+
+        public bool Equals((string RootId, string Rel) x, (string RootId, string Rel) y) =>
+            StringComparer.Ordinal.Equals(x.RootId, y.RootId) &&
+            AssetCatalogFileSystem.PathComparer.Equals(x.Rel, y.Rel);
+
+        public int GetHashCode((string RootId, string Rel) obj) =>
+            HashCode.Combine(
+                StringComparer.Ordinal.GetHashCode(obj.RootId),
+                AssetCatalogFileSystem.PathComparer.GetHashCode(obj.Rel));
+    }
+
     public static AssetDependencyGraph Build(AssetCatalogSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
         var assetByFullPath = new Dictionary<string, AssetRecord>(AssetCatalogFileSystem.PathComparer);
-        var assetByRootAndRel = new Dictionary<(string RootId, string Rel), AssetRecord>();
+        var assetByRootAndRel = new Dictionary<(string RootId, string Rel), AssetRecord>(RootRelativePathComparer.Instance);
 
         foreach (AssetRecord asset in snapshot.Assets)
         {
             assetByFullPath.TryAdd(asset.FullPath, asset);
-            assetByRootAndRel.TryAdd((asset.RootId, asset.RelativePath.ToLowerInvariant()), asset);
+            assetByRootAndRel.TryAdd((asset.RootId, asset.RelativePath), asset);
         }
 
         var forward = new Dictionary<string, IReadOnlyList<AssetDependencyEdge>>(StringComparer.Ordinal);
@@ -87,14 +101,16 @@ public sealed class AssetDependencyGraph
             foreach (AssetDependencyRecord dep in asset.Dependencies)
             {
                 string? targetId = dep.TargetAssetId;
-                if (targetId is null && !string.IsNullOrWhiteSpace(dep.ResolvedFullPath) &&
+                bool canResolveFallback = dep.Status == AssetDependencyStatus.Resolved;
+
+                if (canResolveFallback && targetId is null && !string.IsNullOrWhiteSpace(dep.ResolvedFullPath) &&
                     assetByFullPath.TryGetValue(dep.ResolvedFullPath, out AssetRecord? byFull))
                 {
                     targetId = byFull.AssetId;
                 }
 
-                if (targetId is null && !string.IsNullOrWhiteSpace(dep.NormalizedRelativePath) &&
-                    assetByRootAndRel.TryGetValue((asset.RootId, dep.NormalizedRelativePath.ToLowerInvariant()), out AssetRecord? byRel))
+                if (canResolveFallback && targetId is null && !string.IsNullOrWhiteSpace(dep.NormalizedRelativePath) &&
+                    assetByRootAndRel.TryGetValue((asset.RootId, dep.NormalizedRelativePath), out AssetRecord? byRel))
                 {
                     targetId = byRel.AssetId;
                 }
@@ -162,10 +178,10 @@ public sealed class AssetDependencyGraph
         string canonicalOld = AssetCatalogFileSystem.NormalizeFullPath(oldDirectoryPrefix);
         string canonicalNew = AssetCatalogFileSystem.NormalizeFullPath(newDirectoryPrefix);
 
-        if (!Directory.Exists(canonicalNew))
-            throw new DirectoryNotFoundException($"Migration target directory does not exist: '{canonicalNew}'.");
         if (effective.RejectReparsePoints)
             AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalNew);
+        if (!Directory.Exists(canonicalNew))
+            throw new DirectoryNotFoundException($"Migration target directory does not exist: '{canonicalNew}'.");
 
         var relocatedIds = new List<string>();
         var missingIds = new List<string>();
@@ -178,6 +194,9 @@ public sealed class AssetDependencyGraph
             if (AssetCatalogFileSystem.IsPathWithinRoot(canonicalOld, root.RootPath))
             {
                 string rewrittenRoot = RewritePrefix(root.RootPath, canonicalOld, canonicalNew);
+                if (effective.RejectReparsePoints)
+                    AssetCatalogFileSystem.EnsureNoReparsePoints(rewrittenRoot, canonicalNew);
+
                 updatedRoots.Add(root with
                 {
                     RootPath = rewrittenRoot,
@@ -204,18 +223,26 @@ public sealed class AssetDependencyGraph
             }
 
             string candidateNewPath = RewritePrefix(asset.FullPath, canonicalOld, canonicalNew);
-            if (!File.Exists(candidateNewPath))
-            {
-                missingIds.Add(asset.AssetId);
-                diagnostics.Add($"Migration target missing for asset '{asset.AssetId}' at '{candidateNewPath}'.");
-                updatedAssets.Add(asset with { Availability = AssetAvailabilityStatus.Missing });
-                continue;
-            }
-
             try
             {
+                // Enforce reparse-point check BEFORE File.Exists so dangling symlinks/junctions are rejected as SecurityRejected.
+                if (effective.RejectReparsePoints)
+                    AssetCatalogFileSystem.EnsureNoReparsePoints(candidateNewPath, canonicalNew);
+
+                if (!File.Exists(candidateNewPath))
+                {
+                    missingIds.Add(asset.AssetId);
+                    diagnostics.Add($"Migration target missing for asset '{asset.AssetId}' at '{candidateNewPath}'.");
+                    updatedAssets.Add(asset with { Availability = AssetAvailabilityStatus.Missing });
+                    continue;
+                }
+
                 (AssetContentDigest observedDigest, DateTimeOffset writeUtc) =
-                    AssetCatalogFileSystem.ComputeFileDigestVerified(candidateNewPath, effective, cancellationToken);
+                    AssetCatalogFileSystem.ComputeFileDigestVerified(
+                        candidateNewPath,
+                        effective,
+                        cancellationToken,
+                        stopAtRoot: canonicalNew);
 
                 if (observedDigest != asset.Digest)
                 {
@@ -229,17 +256,48 @@ public sealed class AssetDependencyGraph
                 var rewrittenDeps = new List<AssetDependencyRecord>(asset.Dependencies.Count);
                 foreach (AssetDependencyRecord dep in asset.Dependencies)
                 {
+                    // Never clear pre-existing security/containment rejections during directory migration.
+                    if (dep.Status is AssetDependencyStatus.OutOfRootRejected or AssetDependencyStatus.SecurityRejected)
+                    {
+                        rewrittenDeps.Add(dep);
+                        continue;
+                    }
+
                     if (!string.IsNullOrWhiteSpace(dep.ResolvedFullPath) &&
                         AssetCatalogFileSystem.IsPathWithinRoot(canonicalOld, dep.ResolvedFullPath))
                     {
                         string newDepPath = RewritePrefix(dep.ResolvedFullPath, canonicalOld, canonicalNew);
+                        if (dep.Status is AssetDependencyStatus.OptionalSharedBuiltin or AssetDependencyStatus.ReservedKeyword)
+                        {
+                            rewrittenDeps.Add(dep with { ResolvedFullPath = newDepPath });
+                            continue;
+                        }
+
+                        if (effective.RejectReparsePoints)
+                        {
+                            try
+                            {
+                                AssetCatalogFileSystem.EnsureNoReparsePoints(newDepPath, canonicalNew);
+                            }
+                            catch (AssetCatalogSecurityException secEx)
+                            {
+                                diagnostics.Add($"Migration rejected reparse-point dependency '{dep.RawReference}' for asset '{asset.AssetId}': {secEx.Message}");
+                                rewrittenDeps.Add(dep with
+                                {
+                                    ResolvedFullPath = null,
+                                    Status = AssetDependencyStatus.SecurityRejected,
+                                    Diagnostic = secEx.Message
+                                });
+                                continue;
+                            }
+                        }
+
                         bool depExists = File.Exists(newDepPath);
                         rewrittenDeps.Add(dep with
                         {
                             ResolvedFullPath = newDepPath,
-                            Status = dep.Status is AssetDependencyStatus.OptionalSharedBuiltin or AssetDependencyStatus.ReservedKeyword
-                                ? dep.Status
-                                : depExists ? AssetDependencyStatus.Resolved : AssetDependencyStatus.Missing
+                            Status = depExists ? AssetDependencyStatus.Resolved : AssetDependencyStatus.Missing,
+                            Diagnostic = depExists ? null : $"Migrated dependency not found at '{dep.NormalizedRelativePath ?? dep.RawReference}'."
                         });
                     }
                     else
@@ -258,11 +316,17 @@ public sealed class AssetDependencyGraph
                     Dependencies = rewrittenDeps
                 });
             }
-            catch (Exception ex) when (ex is AssetCatalogSecurityException or IOException or InvalidDataException)
+            catch (Exception ex) when (ex is AssetCatalogSecurityException or UnauthorizedAccessException)
             {
                 mismatchedIds.Add(asset.AssetId);
-                diagnostics.Add($"Migration verification failed for asset '{asset.AssetId}': {ex.Message}");
+                diagnostics.Add($"Migration security verification failed for asset '{asset.AssetId}': {ex.Message}");
                 updatedAssets.Add(asset with { Availability = AssetAvailabilityStatus.SecurityRejected });
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException)
+            {
+                mismatchedIds.Add(asset.AssetId);
+                diagnostics.Add($"Migration I/O verification failed for asset '{asset.AssetId}': {ex.Message}");
+                updatedAssets.Add(asset with { Availability = AssetAvailabilityStatus.Corrupted });
             }
         }
 
@@ -311,18 +375,25 @@ public sealed class AssetDependencyGraph
                 continue;
 
             string canonical = AssetCatalogFileSystem.NormalizeFullPath(rawRoot);
+            if (effective.RejectReparsePoints)
+            {
+                try
+                {
+                    AssetCatalogFileSystem.EnsureNoReparsePoints(canonical);
+                }
+                catch (AssetCatalogSecurityException secEx)
+                {
+                    return new AssetRelocationResult(
+                        asset.AssetId,
+                        AssetRelocationStatus.SecurityRejected,
+                        null,
+                        [],
+                        $"Search root '{canonical}' failed reparse-point check: {secEx.Message}");
+                }
+            }
+
             if (!Directory.Exists(canonical))
                 continue;
-
-            if (effective.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(canonical))
-            {
-                return new AssetRelocationResult(
-                    asset.AssetId,
-                    AssetRelocationStatus.SecurityRejected,
-                    null,
-                    [],
-                    $"Search root '{canonical}' is a reparse point and was rejected.");
-            }
 
             if (seenRoots.Add(canonical))
                 normalizedRoots.Add(canonical);
@@ -431,7 +502,7 @@ public sealed class AssetDependencyGraph
                             $"Relocation exceeded MaxHashedCandidates ({effective.MaxHashedCandidates}).");
                     }
 
-                    if (hashedBytes + length > effective.MaxHashedBytes)
+                    if (length > effective.MaxHashedBytes - hashedBytes)
                     {
                         return new AssetRelocationResult(
                             asset.AssetId,
@@ -446,7 +517,8 @@ public sealed class AssetDependencyGraph
                         (AssetContentDigest digest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
                             canonicalFile,
                             effective,
-                            cancellationToken);
+                            cancellationToken,
+                            stopAtRoot: rootDir);
                         hashedBytes += digest.ByteLength;
 
                         if (digest == asset.Digest)
@@ -502,14 +574,22 @@ public sealed class AssetDependencyGraph
     {
         ArgumentNullException.ThrowIfNull(assets);
         var individual = new List<AssetRelocationResult>(assets.Count);
-        var targetClaimCounts = new Dictionary<string, int>(AssetCatalogFileSystem.PathComparer);
+        var targetClaimants = new Dictionary<string, HashSet<string>>(AssetCatalogFileSystem.PathComparer);
 
         foreach (AssetRecord asset in assets)
         {
             AssetRelocationResult result = RelocateSingleAsset(asset, searchRoots, limits, cancellationToken);
             individual.Add(result);
             if (result.Status == AssetRelocationStatus.Resolved && !string.IsNullOrEmpty(result.ResolvedPath))
-                targetClaimCounts[result.ResolvedPath] = targetClaimCounts.TryGetValue(result.ResolvedPath, out int c) ? c + 1 : 1;
+            {
+                if (!targetClaimants.TryGetValue(result.ResolvedPath, out HashSet<string>? claimants))
+                {
+                    claimants = new HashSet<string>(StringComparer.Ordinal);
+                    targetClaimants[result.ResolvedPath] = claimants;
+                }
+
+                claimants.Add(result.AssetId);
+            }
         }
 
         for (int i = 0; i < individual.Count; i++)
@@ -517,15 +597,15 @@ public sealed class AssetDependencyGraph
             AssetRelocationResult r = individual[i];
             if (r.Status == AssetRelocationStatus.Resolved &&
                 !string.IsNullOrEmpty(r.ResolvedPath) &&
-                targetClaimCounts.TryGetValue(r.ResolvedPath, out int count) &&
-                count > 1)
+                targetClaimants.TryGetValue(r.ResolvedPath, out HashSet<string>? claimants) &&
+                claimants.Count > 1)
             {
                 individual[i] = new AssetRelocationResult(
                     r.AssetId,
                     AssetRelocationStatus.Contested,
                     null,
                     r.Candidates,
-                    $"Contested target '{r.ResolvedPath}' claimed by {count} distinct missing assets.");
+                    $"Contested target '{r.ResolvedPath}' claimed by {claimants.Count} distinct missing assets.");
             }
         }
 

@@ -189,5 +189,111 @@ public sealed class AssetDependencyGraphTests
             cancellationToken: ct);
         Assert.Equal(2, batchRes.Count);
         Assert.All(batchRes, r => Assert.Equal(AssetRelocationStatus.Contested, r.Status));
+
+        // D-NBLK-3: Duplicate input of the SAME AssetId is not falsely marked Contested.
+        IReadOnlyList<AssetRelocationResult> sameIdBatch = AssetDependencyGraph.RelocateAssetsBatch(
+            [sideRecord, sideRecord],
+            [searchRootA],
+            cancellationToken: ct);
+        Assert.All(sameIdBatch, r => Assert.Equal(AssetRelocationStatus.Resolved, r.Status));
+    }
+
+    [Fact]
+    public void Group12_RelocateAndMigrateRejectAncestorSubpathAndDependencyReparsePointsAndPreserveSecurityRejected()
+    {
+        using var ws = new TempCatalogWorkspace("graph-d-blk2-3");
+        string catalogDir = ws.CreateSubDirectory("catalog");
+        string oldLib = ws.CreateSubDirectory("old-lib");
+        string oldTexDir = ws.CreateSubDirectory("old-lib", "tex");
+        string oldSubDir = ws.CreateSubDirectory("old-lib", "sub");
+
+        byte[] texBytes = [0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4];
+        File.WriteAllBytes(Path.Combine(oldTexDir, "albedo.png"), texBytes);
+        byte[] heroPmx = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "Hero", textures: ["tex/albedo.png"]);
+        byte[] subPmx = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "SubHero", comment: "SUB1");
+        File.WriteAllBytes(Path.Combine(oldLib, "hero.pmx"), heroPmx);
+        File.WriteAllBytes(Path.Combine(oldSubDir, "sub.pmx"), subPmx);
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var engine = new LocalAssetCatalogEngine(catalogDir);
+        AssetCatalogRootRecord root = engine.AddLocalRoot(oldLib, "OldLib", cancellationToken: ct);
+        engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+
+        AssetCatalogSnapshot snap = engine.LoadSnapshot();
+        AssetRecord heroRecord = snap.Assets.Single(a => a.RelativePath == "hero.pmx");
+        AssetRecord subRecord = snap.Assets.Single(a => a.RelativePath == "sub/sub.pmx");
+
+        // D-BLK-2: RelocateSingleAsset MUST reject searchRoot under an ancestor reparse point (<reparse>/nested).
+        string searchReparseBase = ws.CreateSubDirectory("search-reparse-base");
+        string nestedUnderReparse = ws.CreateSubDirectory("search-reparse-base", "nested");
+        File.WriteAllBytes(Path.Combine(nestedUnderReparse, "hero.pmx"), heroPmx);
+
+        using (AssetCatalogTestFixtures.SimulateReparsePoints(searchReparseBase))
+        {
+            AssetRelocationResult ancestorRejected = AssetDependencyGraph.RelocateSingleAsset(
+                heroRecord,
+                [nestedUnderReparse],
+                cancellationToken: ct);
+            Assert.Equal(AssetRelocationStatus.SecurityRejected, ancestorRejected.Status);
+            Assert.Null(ancestorRejected.ResolvedPath);
+        }
+
+        // D-BLK-3: MigrateDirectory MUST reject:
+        //  (1) dangling reparse point at candidate asset subpath (SecurityRejected, NOT Missing);
+        //  (2) dependency resolved through a reparse point in newLib (dependency marked SecurityRejected);
+        //  (3) pre-existing SecurityRejected dependency MUST NOT be overwritten to Resolved.
+        string newLib = ws.CreateSubDirectory("new-lib");
+        File.WriteAllBytes(Path.Combine(newLib, "hero.pmx"), heroPmx);
+
+        // (1) Dangling reparse point at new-lib/sub (does not exist on disk)
+        string newSubDangling = Path.Combine(newLib, "sub");
+        Assert.False(Directory.Exists(newSubDangling));
+
+        // (2) Reparse point at new-lib/tex containing albedo.png
+        string newTexReparse = ws.CreateSubDirectory("new-lib", "tex");
+        File.WriteAllBytes(Path.Combine(newTexReparse, "albedo.png"), texBytes);
+
+        // (3) Inject a pre-existing SecurityRejected dependency on heroRecord that happens to exist in newLib
+        File.WriteAllBytes(Path.Combine(newLib, "blocked_dep.png"), [9, 9, 9]);
+        AssetDependencyRecord preRejectedDep = new()
+        {
+            RawReference = "blocked_dep.png",
+            NormalizedRelativePath = "blocked_dep.png",
+            ResolvedFullPath = Path.Combine(oldLib, "blocked_dep.png"),
+            Kind = AssetDependencyKind.Texture,
+            Status = AssetDependencyStatus.SecurityRejected,
+            Diagnostic = "Previously rejected"
+        };
+        AssetCatalogSnapshot snapWithRejectedDep = snap with
+        {
+            Assets = snap.Assets.Select(a =>
+                a.AssetId == heroRecord.AssetId
+                    ? a with { Dependencies = [.. a.Dependencies, preRejectedDep] }
+                    : a).ToArray()
+        };
+
+        DirectoryMigrationResult mig;
+        using (AssetCatalogTestFixtures.SimulateReparsePoints(newSubDangling, newTexReparse))
+        {
+            mig = AssetDependencyGraph.MigrateDirectory(snapWithRejectedDep, oldLib, newLib, cancellationToken: ct);
+        }
+
+        // Sub asset behind dangling junction MUST be SecurityRejected (NOT Missing).
+        AssetRecord migratedSub = mig.UpdatedSnapshot.Assets.Single(a => a.AssetId == subRecord.AssetId);
+        Assert.Equal(AssetAvailabilityStatus.SecurityRejected, migratedSub.Availability);
+        Assert.DoesNotContain(subRecord.AssetId, mig.MissingAssetIds);
+        Assert.Contains(subRecord.AssetId, mig.MismatchedAssetIds);
+
+        // Hero asset migrated, its symlinked tex/albedo.png dependency is SecurityRejected,
+        // and its pre-existing SecurityRejected dependency stays SecurityRejected.
+        AssetRecord migratedHero = mig.UpdatedSnapshot.Assets.Single(a => a.AssetId == heroRecord.AssetId);
+        Assert.Equal(AssetAvailabilityStatus.Available, migratedHero.Availability);
+
+        AssetDependencyRecord albedoDep = migratedHero.Dependencies.Single(d => d.RawReference == "tex/albedo.png");
+        Assert.Equal(AssetDependencyStatus.SecurityRejected, albedoDep.Status);
+        Assert.Null(albedoDep.ResolvedFullPath);
+
+        AssetDependencyRecord keptRejectedDep = migratedHero.Dependencies.Single(d => d.RawReference == "blocked_dep.png");
+        Assert.Equal(AssetDependencyStatus.SecurityRejected, keptRejectedDep.Status);
     }
 }

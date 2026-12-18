@@ -4,7 +4,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+
+[assembly: InternalsVisibleTo("Yukiori.Application.Tests")]
 
 namespace Yukiori.Application.AssetCatalog;
 
@@ -163,6 +167,7 @@ public readonly record struct AssetContentDigest
     public long ByteLength { get; }
     public string Sha256Hex { get; }
 
+    [JsonConstructor]
     public AssetContentDigest(string algorithm, long byteLength, string sha256Hex)
     {
         if (!string.Equals(algorithm, Sha256Algorithm, StringComparison.Ordinal))
@@ -480,7 +485,7 @@ public sealed record ProjectAssetUsageReport(
 public class AssetCatalogException : IOException
 {
     public AssetCatalogException(string message) : base(message) { }
-    public AssetCatalogException(string message, Exception innerException) : base(message, innerException) { }
+    public AssetCatalogException(string message, Exception? innerException) : base(message, innerException) { }
 }
 
 public sealed class AssetCatalogSecurityException : AssetCatalogException
@@ -488,7 +493,7 @@ public sealed class AssetCatalogSecurityException : AssetCatalogException
     public string? RejectedPath { get; }
 
     public AssetCatalogSecurityException(string message, string? rejectedPath = null, Exception? innerException = null)
-        : base(message, innerException ?? new InvalidOperationException(message))
+        : base(message, innerException)
     {
         RejectedPath = rejectedPath;
     }

@@ -53,16 +53,40 @@ public sealed class LocalAssetCatalogEngine
         CancellationToken cancellationToken = default)
     {
         string canonical = AssetCatalogFileSystem.NormalizeFullPath(rootPath);
-        if (Limits.RejectReparsePoints && Directory.Exists(canonical))
+        if (Limits.RejectReparsePoints)
             AssetCatalogFileSystem.EnsureNoReparsePoints(canonical);
+
+        string? explicitId = string.IsNullOrWhiteSpace(rootId) ? null : rootId.Trim();
+        if (explicitId is not null && string.Equals(explicitId, ManagedAssetVault.VaultRootId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"RootId '{explicitId}' is reserved for the managed asset vault.",
+                nameof(rootId));
+        }
 
         AssetCatalogSnapshot current = LoadSnapshot();
         AssetCatalogRootRecord? existing = current.Roots.FirstOrDefault(r =>
             string.Equals(r.RootPath, canonical, AssetCatalogFileSystem.PathComparison));
         if (existing is not null)
-            return existing;
+        {
+            if (explicitId is not null && !string.Equals(existing.RootId, explicitId, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Root path '{canonical}' is already registered with rootId '{existing.RootId}' and cannot be re-registered with '{explicitId}'.",
+                    nameof(rootId));
+            }
 
-        string id = string.IsNullOrWhiteSpace(rootId) ? Guid.NewGuid().ToString("N") : rootId.Trim();
+            return existing;
+        }
+
+        string id = explicitId ?? Guid.NewGuid().ToString("N");
+        if (current.Roots.Any(r => string.Equals(r.RootId, id, StringComparison.Ordinal)))
+        {
+            throw new ArgumentException(
+                $"RootId '{id}' is already registered for another catalog root.",
+                nameof(rootId));
+        }
+
         string name = string.IsNullOrWhiteSpace(displayName)
             ? (Path.GetFileName(canonical) is { Length: > 0 } leaf ? leaf : canonical)
             : displayName.Trim();
@@ -222,25 +246,137 @@ public sealed class LocalAssetCatalogEngine
         AssetRelocationResult result = AssetDependencyGraph.RelocateSingleAsset(asset, searchRoots, Limits, cancellationToken);
         if (applyIfUnique && result.Status == AssetRelocationStatus.Resolved && !string.IsNullOrEmpty(result.ResolvedPath))
         {
-            (_, DateTimeOffset writeUtc) = AssetCatalogFileSystem.ComputeFileDigestVerified(result.ResolvedPath, Limits, cancellationToken);
-            AssetCatalogRootRecord? matchingRoot = current.Roots.FirstOrDefault(r =>
-                AssetCatalogFileSystem.IsPathWithinRoot(r.RootPath, result.ResolvedPath));
+            string resolvedFullPath = AssetCatalogFileSystem.NormalizeFullPath(result.ResolvedPath);
+            AssetCatalogRootRecord? matchingRoot = current.Roots
+                .Where(r => r.SourceKind != AssetSourceKind.ManagedVault &&
+                            AssetCatalogFileSystem.IsPathWithinRoot(r.RootPath, resolvedFullPath))
+                .OrderByDescending(r => r.RootPath.Length)
+                .FirstOrDefault();
 
-            string newRootId = matchingRoot?.RootId ?? asset.RootId;
-            string newRelPath = matchingRoot is not null
-                ? AssetCatalogFileSystem.NormalizeRelativePath(Path.GetRelativePath(matchingRoot.RootPath, result.ResolvedPath))
-                : Path.GetFileName(result.ResolvedPath);
-
-            MutateAsset(assetId, existing => existing with
+            string? containingSearchRoot = null;
+            if (matchingRoot is null)
             {
-                RootId = newRootId,
-                RelativePath = newRelPath,
-                FullPath = result.ResolvedPath,
-                FileName = Path.GetFileName(result.ResolvedPath),
-                LastWriteTimeUtc = writeUtc,
-                Availability = AssetAvailabilityStatus.Available,
-                UpdatedAtUtc = DateTimeOffset.UtcNow
-            }, cancellationToken);
+                foreach (string rawRoot in searchRoots)
+                {
+                    if (string.IsNullOrWhiteSpace(rawRoot))
+                        continue;
+
+                    string canonicalRoot = AssetCatalogFileSystem.NormalizeFullPath(rawRoot);
+                    if (AssetCatalogFileSystem.IsPathWithinRoot(canonicalRoot, resolvedFullPath) &&
+                        (containingSearchRoot is null || canonicalRoot.Length > containingSearchRoot.Length))
+                    {
+                        containingSearchRoot = canonicalRoot;
+                    }
+                }
+            }
+
+            string? verifyStopAtRoot = matchingRoot?.RootPath ?? containingSearchRoot;
+            AssetContentDigest observedDigest;
+            DateTimeOffset writeUtc;
+            try
+            {
+                if (Limits.RejectReparsePoints)
+                    AssetCatalogFileSystem.EnsureNoReparsePoints(resolvedFullPath, verifyStopAtRoot);
+
+                (observedDigest, writeUtc) = AssetCatalogFileSystem.ComputeFileDigestVerified(
+                    resolvedFullPath,
+                    Limits,
+                    cancellationToken,
+                    stopAtRoot: verifyStopAtRoot);
+            }
+            catch (AssetCatalogSecurityException secEx)
+            {
+                return new AssetRelocationResult(
+                    asset.AssetId,
+                    AssetRelocationStatus.SecurityRejected,
+                    null,
+                    [],
+                    $"Relocation apply rejected by security policy: {secEx.Message}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return new AssetRelocationResult(
+                    asset.AssetId,
+                    AssetRelocationStatus.Missing,
+                    null,
+                    [],
+                    $"Relocation apply failed during verification: {ex.Message}");
+            }
+
+            if (observedDigest != asset.Digest)
+            {
+                return new AssetRelocationResult(
+                    asset.AssetId,
+                    AssetRelocationStatus.Missing,
+                    null,
+                    [],
+                    $"TOCTOU mismatch applying relocation for asset '{asset.AssetId}': observed SHA-256 '{observedDigest.Sha256Hex}' differs from expected '{asset.Digest.Sha256Hex}'.");
+            }
+
+            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+            IReadOnlyList<AssetCatalogRootRecord> updatedRoots = current.Roots;
+            AssetCatalogRootRecord targetRoot;
+            if (matchingRoot is not null)
+            {
+                targetRoot = matchingRoot;
+            }
+            else
+            {
+                string newRootPath = containingSearchRoot
+                    ?? Path.GetDirectoryName(resolvedFullPath)
+                    ?? throw new AssetCatalogSecurityException("Cannot determine root directory for relocated asset.", resolvedFullPath);
+
+                string leafName = Path.GetFileName(newRootPath);
+                targetRoot = new AssetCatalogRootRecord
+                {
+                    RootId = Guid.NewGuid().ToString("N"),
+                    DisplayName = string.IsNullOrEmpty(leafName) ? newRootPath : leafName,
+                    RootPath = newRootPath,
+                    SourceKind = AssetSourceKind.LocalFileSystem,
+                    IsOffline = false,
+                    AddedAtUtc = nowUtc
+                };
+                updatedRoots = current.Roots.Append(targetRoot).OrderBy(r => r.RootId, StringComparer.Ordinal).ToArray();
+            }
+
+            string newRelPath = AssetCatalogFileSystem.NormalizeRelativePath(
+                Path.GetRelativePath(targetRoot.RootPath, resolvedFullPath));
+
+            var updatedAssets = new List<AssetRecord>(current.Assets.Count);
+            foreach (AssetRecord existing in current.Assets)
+            {
+                if (string.Equals(existing.AssetId, asset.AssetId, StringComparison.Ordinal))
+                {
+                    updatedAssets.Add(existing with
+                    {
+                        RootId = targetRoot.RootId,
+                        RelativePath = newRelPath,
+                        FullPath = resolvedFullPath,
+                        FileName = Path.GetFileName(resolvedFullPath),
+                        LastWriteTimeUtc = writeUtc,
+                        Availability = AssetAvailabilityStatus.Available,
+                        UpdatedAtUtc = nowUtc
+                    });
+                }
+                else
+                {
+                    updatedAssets.Add(existing);
+                }
+            }
+
+            updatedAssets.Sort((a, b) =>
+            {
+                int rootCmp = StringComparer.Ordinal.Compare(a.RootId, b.RootId);
+                if (rootCmp != 0) return rootCmp;
+                int relCmp = StringComparer.Ordinal.Compare(a.RelativePath, b.RelativePath);
+                if (relCmp != 0) return relCmp;
+                return StringComparer.Ordinal.Compare(a.AssetId, b.AssetId);
+            });
+
+            SnapshotStore.Commit(
+                current with { Roots = updatedRoots, Assets = updatedAssets, UpdatedAtUtc = nowUtc },
+                expectedRevision: current.Revision,
+                cancellationToken: cancellationToken);
         }
 
         return result;
@@ -274,6 +410,10 @@ public sealed class LocalAssetCatalogEngine
         Dictionary<string, AssetContentDigest>? depDigests = null;
         if (captureDependencyDigests)
         {
+            string? assetRootPath = current.Roots
+                .FirstOrDefault(r => string.Equals(r.RootId, asset.RootId, StringComparison.Ordinal))
+                ?.RootPath;
+
             foreach (AssetDependencyRecord dep in asset.Dependencies)
             {
                 if (dep.Status != AssetDependencyStatus.Resolved || string.IsNullOrWhiteSpace(dep.NormalizedRelativePath))
@@ -282,10 +422,15 @@ public sealed class LocalAssetCatalogEngine
                 AssetContentDigest? digest = dep.ExpectedDigest;
                 if (!digest.HasValue && !string.IsNullOrWhiteSpace(dep.ResolvedFullPath) && File.Exists(dep.ResolvedFullPath))
                 {
+                    string? depStopAtRoot = assetRootPath is not null &&
+                        AssetCatalogFileSystem.IsPathWithinRoot(assetRootPath, dep.ResolvedFullPath)
+                        ? assetRootPath
+                        : null;
                     (AssetContentDigest computed, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
                         dep.ResolvedFullPath,
                         Limits,
-                        cancellationToken);
+                        cancellationToken,
+                        stopAtRoot: depStopAtRoot);
                     digest = computed;
                 }
 
@@ -438,7 +583,60 @@ public sealed class LocalAssetCatalogEngine
         }
 
         var hashCache = new Dictionary<string, (AssetContentDigest? Digest, AssetDriftStatus? Failure, string? Error)>(AssetCatalogFileSystem.PathComparer);
-        return DiagnoseSingleReference(asset, rootsById, null, null, asset.Digest, depDigests, hashCache, cancellationToken);
+        AssetDriftDiagnosis diagnosis = DiagnoseSingleReference(asset, rootsById, null, null, asset.Digest, depDigests, hashCache, cancellationToken);
+        if (diagnosis.Status != AssetDriftStatus.Healthy)
+            return diagnosis;
+
+        // Also verify existence & reparse-point safety of resolved dependencies lacking a captured ExpectedDigest.
+        rootsById.TryGetValue(asset.RootId, out AssetCatalogRootRecord? assetRoot);
+        foreach (AssetDependencyRecord dep in asset.Dependencies)
+        {
+            if (dep.Status != AssetDependencyStatus.Resolved ||
+                dep.ExpectedDigest.HasValue ||
+                string.IsNullOrWhiteSpace(dep.ResolvedFullPath))
+            {
+                continue;
+            }
+
+            string? depStopAtRoot = assetRoot is not null &&
+                AssetCatalogFileSystem.IsPathWithinRoot(assetRoot.RootPath, dep.ResolvedFullPath)
+                ? assetRoot.RootPath
+                : null;
+            (_, AssetDriftStatus? depFailure, string? depError) = ReadDigestCached(
+                dep.ResolvedFullPath,
+                hashCache,
+                cancellationToken,
+                stopAtRoot: depStopAtRoot);
+            if (depFailure == AssetDriftStatus.SecurityRejected)
+            {
+                return new AssetDriftDiagnosis(
+                    asset.AssetId,
+                    null,
+                    null,
+                    AssetDriftStatus.SecurityRejected,
+                    asset.FullPath,
+                    asset.Digest,
+                    diagnosis.ObservedDigest,
+                    AffectedDependencyRelativePath: dep.NormalizedRelativePath ?? dep.RawReference,
+                    Diagnostic: depError);
+            }
+
+            if (depFailure.HasValue)
+            {
+                return new AssetDriftDiagnosis(
+                    asset.AssetId,
+                    null,
+                    null,
+                    AssetDriftStatus.DependencyDrifted,
+                    asset.FullPath,
+                    asset.Digest,
+                    diagnosis.ObservedDigest,
+                    AffectedDependencyRelativePath: dep.NormalizedRelativePath ?? dep.RawReference,
+                    Diagnostic: depError ?? $"Resolved dependency '{dep.NormalizedRelativePath ?? dep.RawReference}' is missing or unreadable.");
+            }
+        }
+
+        return diagnosis;
     }
 
     private AssetDriftDiagnosis DiagnoseSingleReference(
@@ -465,8 +663,13 @@ public sealed class LocalAssetCatalogEngine
                 Diagnostic: $"Asset root '{root.DisplayName}' is currently offline.");
         }
 
+        string? primaryStopAtRoot = root is not null &&
+            AssetCatalogFileSystem.IsPathWithinRoot(root.RootPath, asset.FullPath)
+            ? root.RootPath
+            : null;
+
         (AssetContentDigest? observedPrimary, AssetDriftStatus? primaryFailure, string? primaryError) =
-            ReadDigestCached(asset.FullPath, hashCache, cancellationToken);
+            ReadDigestCached(asset.FullPath, hashCache, cancellationToken, stopAtRoot: primaryStopAtRoot);
 
         if (primaryFailure.HasValue)
         {
@@ -505,11 +708,44 @@ public sealed class LocalAssetCatalogEngine
 
             foreach (KeyValuePair<string, AssetContentDigest> expectedDep in expectedDeps.OrderBy(k => k.Key, StringComparer.Ordinal))
             {
-                string depPath = depLookup.TryGetValue(expectedDep.Key, out string? mapped)
-                    ? mapped
-                    : (rootsById.TryGetValue(asset.RootId, out AssetCatalogRootRecord? depRoot)
-                        ? Path.Combine(depRoot.RootPath, expectedDep.Key.Replace('/', Path.DirectorySeparatorChar))
-                        : string.Empty);
+                string depPath;
+                string? depStopAtRoot = null;
+                if (depLookup.TryGetValue(expectedDep.Key, out string? mapped))
+                {
+                    depPath = mapped;
+                    if (root is not null && AssetCatalogFileSystem.IsPathWithinRoot(root.RootPath, depPath))
+                        depStopAtRoot = root.RootPath;
+                }
+                else if (rootsById.TryGetValue(asset.RootId, out AssetCatalogRootRecord? depRoot))
+                {
+                    if (!AssetCatalogFileSystem.TryResolveContainedPath(
+                        depRoot.RootPath,
+                        depRoot.RootPath,
+                        expectedDep.Key,
+                        Limits.RejectReparsePoints,
+                        out string? resolvedFallback,
+                        out _,
+                        out string? rejectReason))
+                    {
+                        return new AssetDriftDiagnosis(
+                            asset.AssetId,
+                            projectId,
+                            actorSlotId,
+                            AssetDriftStatus.SecurityRejected,
+                            asset.FullPath,
+                            expectedPrimary,
+                            observedPrimary.Value,
+                            AffectedDependencyRelativePath: expectedDep.Key,
+                            Diagnostic: rejectReason ?? $"Dependency '{expectedDep.Key}' failed root containment validation.");
+                    }
+
+                    depPath = resolvedFallback!;
+                    depStopAtRoot = depRoot.RootPath;
+                }
+                else
+                {
+                    depPath = string.Empty;
+                }
 
                 if (string.IsNullOrEmpty(depPath))
                 {
@@ -526,7 +762,7 @@ public sealed class LocalAssetCatalogEngine
                 }
 
                 (AssetContentDigest? observedDep, AssetDriftStatus? depFailure, string? depError) =
-                    ReadDigestCached(depPath, hashCache, cancellationToken);
+                    ReadDigestCached(depPath, hashCache, cancellationToken, stopAtRoot: depStopAtRoot);
 
                 if (depFailure == AssetDriftStatus.SecurityRejected)
                 {
@@ -573,24 +809,39 @@ public sealed class LocalAssetCatalogEngine
     private (AssetContentDigest? Digest, AssetDriftStatus? Failure, string? Error) ReadDigestCached(
         string fullPath,
         Dictionary<string, (AssetContentDigest? Digest, AssetDriftStatus? Failure, string? Error)> cache,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? stopAtRoot = null)
     {
-        if (cache.TryGetValue(fullPath, out var cached))
+        string canonicalPath;
+        try
+        {
+            canonicalPath = AssetCatalogFileSystem.NormalizeFullPath(fullPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or AssetCatalogSecurityException)
+        {
+            return (null, AssetDriftStatus.SecurityRejected, ex.Message);
+        }
+
+        if (cache.TryGetValue(canonicalPath, out var cached))
             return cached;
 
         (AssetContentDigest?, AssetDriftStatus?, string?) result;
         try
         {
             if (Limits.RejectReparsePoints)
-                AssetCatalogFileSystem.EnsureNoReparsePoints(fullPath);
+                AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalPath, stopAtRoot);
 
-            if (!File.Exists(fullPath))
+            if (!File.Exists(canonicalPath))
             {
-                result = (null, AssetDriftStatus.Missing, $"File not found at '{fullPath}'.");
+                result = (null, AssetDriftStatus.Missing, $"File not found at '{canonicalPath}'.");
             }
             else
             {
-                (AssetContentDigest digest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(fullPath, Limits, cancellationToken);
+                (AssetContentDigest digest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
+                    canonicalPath,
+                    Limits,
+                    cancellationToken,
+                    stopAtRoot: stopAtRoot);
                 result = (digest, null, null);
             }
         }
@@ -598,12 +849,12 @@ public sealed class LocalAssetCatalogEngine
         {
             result = (null, AssetDriftStatus.SecurityRejected, secEx.Message);
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             result = (null, AssetDriftStatus.Missing, ex.Message);
         }
 
-        cache[fullPath] = result;
+        cache[canonicalPath] = result;
         return result;
     }
 

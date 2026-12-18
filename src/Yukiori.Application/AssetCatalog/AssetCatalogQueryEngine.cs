@@ -67,6 +67,10 @@ public static class AssetCatalogQueryEngine
             throw new ArgumentOutOfRangeException(nameof(query), query.PageIndex, "PageIndex must be non-negative.");
         if (query.PageSize is < 1 or > AssetCatalogSchema.MaxPageSize)
             throw new ArgumentOutOfRangeException(nameof(query), query.PageSize, $"PageSize must be between 1 and {AssetCatalogSchema.MaxPageSize}.");
+        if (!Enum.IsDefined(query.SortField))
+            throw new ArgumentOutOfRangeException(nameof(query), query.SortField, $"Unsupported sort field '{query.SortField}'.");
+        if (!Enum.IsDefined(query.SortDirection))
+            throw new ArgumentOutOfRangeException(nameof(query), query.SortDirection, $"Unsupported sort direction '{query.SortDirection}'.");
 
         string[] searchTerms = ParseSearchTerms(query.SearchText);
         HashSet<AssetCategory>? categoryFilter = query.Categories is { Count: > 0 } ? new HashSet<AssetCategory>(query.Categories) : null;
@@ -102,12 +106,12 @@ public static class AssetCatalogQueryEngine
 
         AssetCatalogFacets facets = BuildFacets(matched);
         int totalCount = matched.Count;
-        int totalPages = totalCount == 0 ? 0 : (totalCount + query.PageSize - 1) / query.PageSize;
-        int skip = query.PageIndex * query.PageSize;
+        int totalPages = totalCount == 0 ? 0 : (totalCount - 1) / query.PageSize + 1;
+        long skip = (long)query.PageIndex * query.PageSize;
 
         IReadOnlyList<AssetRecord> pageItems = skip >= totalCount
             ? []
-            : matched.GetRange(skip, Math.Min(query.PageSize, totalCount - skip));
+            : matched.GetRange((int)skip, Math.Min(query.PageSize, totalCount - (int)skip));
 
         return new AssetCatalogQueryResult(
             pageItems,
@@ -189,8 +193,11 @@ public static class AssetCatalogQueryEngine
         if (string.IsNullOrEmpty(source))
             return false;
 
-        return source.Normalize(NormalizationForm.FormC).Contains(nfcTerm, StringComparison.OrdinalIgnoreCase);
+        return EnsureNfc(source).Contains(nfcTerm, StringComparison.OrdinalIgnoreCase);
     }
+
+    private static string EnsureNfc(string value) =>
+        value.IsNormalized(NormalizationForm.FormC) ? value : value.Normalize(NormalizationForm.FormC);
 
     private static int CompareAssets(
         AssetRecord a,
@@ -205,7 +212,7 @@ public static class AssetCatalogQueryEngine
             AssetCatalogSortField.AddedAtUtc => a.AddedAtUtc.CompareTo(b.AddedAtUtc),
             AssetCatalogSortField.ByteLength => a.Digest.ByteLength.CompareTo(b.Digest.ByteLength),
             AssetCatalogSortField.AssetId => StringComparer.Ordinal.Compare(a.AssetId, b.AssetId),
-            _ => 0
+            _ => throw new ArgumentOutOfRangeException(nameof(sortField), sortField, $"Unsupported sort field '{sortField}'.")
         };
 
         if (primary != 0)
@@ -223,8 +230,8 @@ public static class AssetCatalogQueryEngine
 
     private static int CompareStringsDeterministic(string a, string b)
     {
-        string nfcA = a.Normalize(NormalizationForm.FormC);
-        string nfcB = b.Normalize(NormalizationForm.FormC);
+        string nfcA = EnsureNfc(a);
+        string nfcB = EnsureNfc(b);
         int ci = StringComparer.OrdinalIgnoreCase.Compare(nfcA, nfcB);
         return ci != 0 ? ci : StringComparer.Ordinal.Compare(nfcA, nfcB);
     }
@@ -233,7 +240,7 @@ public static class AssetCatalogQueryEngine
     {
         var categoryCounts = new SortedDictionary<AssetCategory, int>();
         var kindCounts = new SortedDictionary<AssetKind, int>();
-        var tagCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var tagBuckets = new Dictionary<string, (string DisplayKey, int Count)>(StringComparer.OrdinalIgnoreCase);
         var rootCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
         int favoriteCount = 0;
 
@@ -252,11 +259,27 @@ public static class AssetCatalogQueryEngine
                 if (string.IsNullOrWhiteSpace(rawTag))
                     continue;
 
-                string nfc = rawTag.Trim().Normalize(NormalizationForm.FormC);
+                string nfc = EnsureNfc(rawTag.Trim());
                 if (seenAssetTags.Add(nfc))
-                    tagCounts[nfc] = tagCounts.TryGetValue(nfc, out int tc) ? tc + 1 : 1;
+                {
+                    if (tagBuckets.TryGetValue(nfc, out var existing))
+                    {
+                        string displayKey = StringComparer.Ordinal.Compare(nfc, existing.DisplayKey) < 0
+                            ? nfc
+                            : existing.DisplayKey;
+                        tagBuckets[nfc] = (displayKey, existing.Count + 1);
+                    }
+                    else
+                    {
+                        tagBuckets[nfc] = (nfc, 1);
+                    }
+                }
             }
         }
+
+        var tagCounts = new SortedDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach ((string displayKey, int count) in tagBuckets.Values)
+            tagCounts[displayKey] = count;
 
         return new AssetCatalogFacets(
             categoryCounts,

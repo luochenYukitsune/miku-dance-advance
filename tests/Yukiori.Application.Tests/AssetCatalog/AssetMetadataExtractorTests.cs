@@ -4,8 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.IO.Compression;
+using System.Text;
 using Xunit;
 using Yukiori.Application.AssetCatalog;
+using Yukiori.Core;
+using Yukiori.Formats;
 
 namespace Yukiori.Application.Tests.AssetCatalog;
 
@@ -186,5 +190,120 @@ public sealed class AssetMetadataExtractorTests
         Assert.Equal(AssetCategory.Lighting, light.Category);
         Assert.Equal("Portrait soft light", light.DisplayName);
         Assert.Equal(3, light.LightCount);
+
+        // B-NBLK-1: EMM duplicate shader references ("toon.fx") are deduplicated.
+        Assert.Single(emm.Dependencies, d => d.NormalizedRelativePath == "toon.fx" && d.Kind == AssetDependencyKind.EffectShader);
+    }
+
+    [Fact]
+    public void Group04_NonObjectJsonRootsAndArrayItemsDoNotThrowInvalidOperationException()
+    {
+        // B-BLK-2: Malformed non-object JSON roots and array items in .mmdscene/.pma/.pmc must produce ParseSucceeded=false, never throw.
+        using var ws = new TempCatalogWorkspace("meta-b-blk2");
+        string root = ws.CreateSubDirectory("proj");
+
+        string[] malformedScenes =
+        [
+            "[]",
+            "null",
+            "123",
+            "{\"format\":\"yukiori.scene-animation-project\",\"version\":10,\"layout\":{\"objects\":[null]},\"motions\":[],\"media\":[]}",
+            "{\"format\":\"yukiori.scene-animation-project\",\"version\":10,\"layout\":{\"objects\":[]},\"motions\":[42],\"media\":[]}",
+            "{\"format\":\"yukiori.scene-animation-project\",\"version\":10,\"layout\":{\"objects\":[]},\"motions\":[],\"media\":[\"bad\"]}"
+        ];
+
+        for (int i = 0; i < malformedScenes.Length; i++)
+        {
+            string scenePath = Path.Combine(root, $"bad_{i}.mmdscene");
+            File.WriteAllText(scenePath, malformedScenes[i], Encoding.UTF8);
+            AssetExtractedMetadata meta = AssetMetadataExtractor.ExtractFromFile(scenePath, root);
+            Assert.False(meta.ParseSucceeded);
+            Assert.Equal(AssetKind.ProjectMmdScene, meta.Kind);
+            Assert.NotEmpty(meta.Diagnostics);
+        }
+
+        string[] malformedManifests =
+        [
+            "[]",
+            "null",
+            $"{{\"format\":\"{PmaProjectStore.Format}\",\"version\":1,\"models\":[null]}}"
+        ];
+
+        for (int i = 0; i < malformedManifests.Length; i++)
+        {
+            string pmaPath = Path.Combine(root, $"bad_{i}.pma");
+            using (var ms = new MemoryStream())
+            {
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    ZipArchiveEntry entry = zip.CreateEntry("manifest.json");
+                    using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
+                    writer.Write(malformedManifests[i]);
+                }
+
+                File.WriteAllBytes(pmaPath, ms.ToArray());
+            }
+
+            AssetExtractedMetadata meta = AssetMetadataExtractor.ExtractFromFile(pmaPath, root);
+            Assert.False(meta.ParseSucceeded);
+            Assert.Equal(AssetKind.ProjectPma, meta.Kind);
+            Assert.NotEmpty(meta.Diagnostics);
+        }
+    }
+
+    [Fact]
+    public void Group04_OrdinaryJsonFilesAreOtherAndReparseAndSizeLimitsAreEnforced()
+    {
+        // B-BLK-3: Ordinary .json files (with comments/trailing commas, deep nesting, or invalid syntax) must NOT be classified as corrupted LightingPreset.
+        using var ws = new TempCatalogWorkspace("meta-b-blk3");
+        string root = ws.CreateSubDirectory("proj");
+
+        string commentJson = Path.Combine(root, "tsconfig.json");
+        File.WriteAllText(commentJson, "// comment\n{ \"trailing\": true, }\n", Encoding.UTF8);
+        AssetExtractedMetadata commentMeta = AssetMetadataExtractor.ExtractFromFile(commentJson, root);
+        Assert.Equal(AssetKind.Other, commentMeta.Kind);
+        Assert.Equal(AssetCategory.Other, commentMeta.Category);
+        Assert.True(commentMeta.ParseSucceeded);
+
+        string deepJson = Path.Combine(root, "deep.json");
+        File.WriteAllText(deepJson, new string('[', 24) + new string(']', 24), Encoding.UTF8);
+        AssetExtractedMetadata deepMeta = AssetMetadataExtractor.ExtractFromFile(deepJson, root);
+        Assert.Equal(AssetKind.Other, deepMeta.Kind);
+        Assert.True(deepMeta.ParseSucceeded);
+
+        string brokenOrdinaryJson = Path.Combine(root, "broken.json");
+        File.WriteAllText(brokenOrdinaryJson, "{ not valid json", Encoding.UTF8);
+        AssetExtractedMetadata brokenOrdinaryMeta = AssetMetadataExtractor.ExtractFromFile(brokenOrdinaryJson, root);
+        Assert.Equal(AssetKind.Other, brokenOrdinaryMeta.Kind);
+        Assert.True(brokenOrdinaryMeta.ParseSucceeded);
+
+        // Confirmed MDA_LIGHTING_PRESET with broken payload MUST still be classified as corrupted LightingPreset.
+        string brokenPreset = Path.Combine(root, "broken_preset.json");
+        File.WriteAllText(brokenPreset, "{\"format\":\"MDA_LIGHTING_PRESET\",\"version\":1,\"lighting\":\"invalid\"}", Encoding.UTF8);
+        AssetExtractedMetadata brokenPresetMeta = AssetMetadataExtractor.ExtractFromFile(brokenPreset, root);
+        Assert.Equal(AssetKind.LightingPreset, brokenPresetMeta.Kind);
+        Assert.Equal(AssetCategory.Lighting, brokenPresetMeta.Category);
+        Assert.False(brokenPresetMeta.ParseSucceeded);
+
+        // Tight MaxAssetFileBytes MUST be enforced on .json files.
+        string overLimitJson = Path.Combine(root, "overlimit.json");
+        File.WriteAllText(overLimitJson, "{\"key\":\"" + new string('x', 200) + "\"}", Encoding.UTF8);
+        AssetExtractedMetadata overLimitMeta = AssetMetadataExtractor.ExtractFromFile(
+            overLimitJson,
+            root,
+            new AssetCatalogLimits { MaxAssetFileBytes = 64 });
+        Assert.Equal(AssetKind.Other, overLimitMeta.Kind);
+        Assert.False(overLimitMeta.ParseSucceeded);
+
+        // Large .json (> SceneLightingPreset.MaxFileBytes) behind a reparse point MUST NOT bypass RejectReparsePoints!
+        string linkedDir = ws.CreateSubDirectory("proj", "linked-json-dir");
+        string linkedLargeJson = Path.Combine(linkedDir, "large.json");
+        File.WriteAllBytes(linkedLargeJson, new byte[SceneLightingPreset.MaxFileBytes + 64]);
+
+        using (AssetCatalogTestFixtures.SimulateReparsePoints(linkedDir))
+        {
+            Assert.Throws<AssetCatalogSecurityException>(() =>
+                AssetMetadataExtractor.ExtractFromFile(linkedLargeJson, root));
+        }
     }
 }

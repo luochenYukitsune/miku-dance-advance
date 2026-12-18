@@ -90,8 +90,11 @@ public sealed class AssetCatalogSnapshotStore
             CatalogDirectory,
             Limits.LockTimeout,
             Limits.RejectReparsePoints,
-            cancellationToken);
+            cancellationToken,
+            stopAtRoot: CatalogDirectory);
 
+        if (Limits.RejectReparsePoints)
+            AssetCatalogFileSystem.EnsureNoReparsePoints(SnapshotsDirectoryPath, CatalogDirectory);
         Directory.CreateDirectory(SnapshotsDirectoryPath);
         if (Limits.RejectReparsePoints)
             AssetCatalogFileSystem.EnsureNoReparsePoints(SnapshotsDirectoryPath, CatalogDirectory);
@@ -129,14 +132,14 @@ public sealed class AssetCatalogSnapshotStore
 
         if (File.Exists(snapshotFilePath))
         {
-            byte[] existingBytes = AssetCatalogFileSystem.ReadBoundedBytes(snapshotFilePath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints);
+            byte[] existingBytes = AssetCatalogFileSystem.ReadBoundedBytes(snapshotFilePath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
             string existingHash = AssetCatalogFileSystem.ComputeBytesSha256Hex(existingBytes);
             if (!string.Equals(existingHash, snapshotSha256, StringComparison.Ordinal))
                 throw new AssetCatalogIntegrityException($"Existing content-addressed snapshot file '{snapshotFilePath}' failed SHA-256 verification.");
         }
         else
         {
-            AssetCatalogFileSystem.WriteBytesAtomically(snapshotFilePath, snapshotBytes, Limits.RejectReparsePoints);
+            AssetCatalogFileSystem.WriteBytesAtomically(snapshotFilePath, snapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
         }
 
         var nextHead = new AssetCatalogHeadPointer
@@ -154,7 +157,7 @@ public sealed class AssetCatalogSnapshotStore
         };
 
         byte[] headBytes = SerializeHead(nextHead);
-        AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints);
+        AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
 
         PruneOldSnapshotsUnlocked(nextHead);
         return new AssetCatalogCommitResult(nextHead, normalizedSnapshot, snapshotFilePath);
@@ -170,7 +173,8 @@ public sealed class AssetCatalogSnapshotStore
             CatalogDirectory,
             Limits.LockTimeout,
             Limits.RejectReparsePoints,
-            cancellationToken);
+            cancellationToken,
+            stopAtRoot: CatalogDirectory);
 
         if (!File.Exists(HeadFilePath))
             throw new AssetCatalogIntegrityException($"Cannot recover previous snapshot: '{HeadFilePath}' does not exist.");
@@ -199,7 +203,8 @@ public sealed class AssetCatalogSnapshotStore
             CatalogDirectory,
             Limits.LockTimeout,
             Limits.RejectReparsePoints,
-            cancellationToken);
+            cancellationToken,
+            stopAtRoot: CatalogDirectory);
 
         string? replaced = null;
         IReadOnlyDictionary<string, JsonElement>? headExtensions = null;
@@ -237,7 +242,7 @@ public sealed class AssetCatalogSnapshotStore
         if (!File.Exists(targetPath))
             throw new AssetCatalogIntegrityException($"Recovery target snapshot file does not exist: '{targetPath}'.");
 
-        byte[] rawBytes = AssetCatalogFileSystem.ReadBoundedBytes(targetPath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints);
+        byte[] rawBytes = AssetCatalogFileSystem.ReadBoundedBytes(targetPath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
         string actualSha = AssetCatalogFileSystem.ComputeBytesSha256Hex(rawBytes);
         if (!string.Equals(actualSha, targetSha256, StringComparison.Ordinal))
             throw new AssetCatalogIntegrityException($"Recovery target snapshot '{targetPath}' failed SHA-256 verification (expected {targetSha256}, observed {actualSha}).");
@@ -260,7 +265,7 @@ public sealed class AssetCatalogSnapshotStore
         };
 
         byte[] headBytes = SerializeHead(recoveredHead);
-        AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints);
+        AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
 
         var diagnostics = new List<string>
         {
@@ -279,7 +284,7 @@ public sealed class AssetCatalogSnapshotStore
         if (!File.Exists(snapshotPath))
             throw new AssetCatalogIntegrityException($"Head references missing snapshot file '{snapshotPath}'.");
 
-        byte[] snapshotBytes = AssetCatalogFileSystem.ReadBoundedBytes(snapshotPath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints);
+        byte[] snapshotBytes = AssetCatalogFileSystem.ReadBoundedBytes(snapshotPath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
         if (snapshotBytes.LongLength != head.SnapshotByteLength)
         {
             throw new AssetCatalogIntegrityException(
@@ -308,7 +313,7 @@ public sealed class AssetCatalogSnapshotStore
         byte[] headBytes;
         try
         {
-            headBytes = AssetCatalogFileSystem.ReadBoundedBytes(HeadFilePath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints);
+            headBytes = AssetCatalogFileSystem.ReadBoundedBytes(HeadFilePath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
         }
         catch (AssetCatalogSecurityException)
         {
@@ -321,7 +326,9 @@ public sealed class AssetCatalogSnapshotStore
 
         try
         {
-            ValidateStrictJsonNoDuplicateKeys(headBytes);
+            // Validate UTF-8, strict JSON syntax, duplicate keys, format, and minimumReaderVersion
+            // BEFORE strongly-typed deserialization so newer schema/enum versions throw AssetCatalogVersionException.
+            ValidateStrictJsonAndHeader(headBytes, "catalog head");
             HeadDto? dto = JsonSerializer.Deserialize<HeadDto>(headBytes, SerializerOptions);
             if (dto is null)
                 throw new AssetCatalogIntegrityException("Catalog head JSON deserialized to null.");
@@ -372,7 +379,9 @@ public sealed class AssetCatalogSnapshotStore
     {
         try
         {
-            ValidateStrictJsonNoDuplicateKeys(rawBytes);
+            // Validate UTF-8, strict JSON syntax, duplicate keys, format, and minimumReaderVersion
+            // BEFORE strongly-typed deserialization so future enum values throw AssetCatalogVersionException.
+            ValidateStrictJsonAndHeader(rawBytes, "catalog snapshot");
             SnapshotDto? dto = JsonSerializer.Deserialize<SnapshotDto>(rawBytes, SerializerOptions);
             if (dto is null)
                 throw new AssetCatalogIntegrityException("Catalog snapshot JSON deserialized to null.");
@@ -382,58 +391,81 @@ public sealed class AssetCatalogSnapshotStore
 
             ValidateMinimumReaderVersion(dto.MinimumReaderVersion);
 
-            var roots = (dto.Roots ?? []).Select(r => new AssetCatalogRootRecord
+            if (dto.Revision < 1)
+                throw new AssetCatalogIntegrityException($"Catalog snapshot revision must be positive (observed {dto.Revision}).");
+
+            var roots = (dto.Roots ?? []).Select(r =>
             {
-                RootId = r.RootId ?? throw new AssetCatalogIntegrityException("Root missing rootId."),
-                DisplayName = r.DisplayName ?? string.Empty,
-                RootPath = r.RootPath ?? throw new AssetCatalogIntegrityException("Root missing rootPath."),
-                SourceKind = r.SourceKind,
-                IsOffline = r.IsOffline,
-                AddedAtUtc = r.AddedAtUtc,
-                LastScannedAtUtc = r.LastScannedAtUtc,
-                Extensions = MergeExtensions(r.Extensions, r.OverflowExtensions)
+                if (r is null)
+                    throw new AssetCatalogIntegrityException("Catalog snapshot contains a null root entry.");
+                return new AssetCatalogRootRecord
+                {
+                    RootId = r.RootId ?? throw new AssetCatalogIntegrityException("Root missing rootId."),
+                    DisplayName = r.DisplayName ?? string.Empty,
+                    RootPath = r.RootPath ?? throw new AssetCatalogIntegrityException("Root missing rootPath."),
+                    SourceKind = r.SourceKind,
+                    IsOffline = r.IsOffline,
+                    AddedAtUtc = r.AddedAtUtc,
+                    LastScannedAtUtc = r.LastScannedAtUtc,
+                    Extensions = MergeExtensions(r.Extensions, r.OverflowExtensions)
+                };
             }).ToArray();
 
-            var assets = (dto.Assets ?? []).Select(a => new AssetRecord
+            var assets = (dto.Assets ?? []).Select(a =>
             {
-                AssetId = a.AssetId ?? throw new AssetCatalogIntegrityException("Asset missing assetId."),
-                RootId = a.RootId ?? throw new AssetCatalogIntegrityException("Asset missing rootId."),
-                StorageMode = a.StorageMode,
-                RelativePath = a.RelativePath ?? throw new AssetCatalogIntegrityException("Asset missing relativePath."),
-                FullPath = a.FullPath ?? throw new AssetCatalogIntegrityException("Asset missing fullPath."),
-                FileName = a.FileName ?? string.Empty,
-                Extension = a.Extension ?? string.Empty,
-                Kind = a.Kind,
-                Category = a.Category,
-                DisplayName = a.DisplayName ?? string.Empty,
-                SecondaryName = a.SecondaryName,
-                Digest = a.Digest?.ToDigest() ?? throw new AssetCatalogIntegrityException("Asset missing digest."),
-                LastWriteTimeUtc = a.LastWriteTimeUtc,
-                Availability = a.Availability,
-                Tags = a.Tags ?? [],
-                IsFavorite = a.IsFavorite,
-                AddedAtUtc = a.AddedAtUtc,
-                UpdatedAtUtc = a.UpdatedAtUtc,
-                Metadata = a.Metadata?.ToMetadata() ?? throw new AssetCatalogIntegrityException("Asset missing metadata."),
-                Dependencies = (a.Dependencies ?? []).Select(d => d.ToRecord()).ToArray(),
-                Extensions = MergeExtensions(a.Extensions, a.OverflowExtensions)
+                if (a is null)
+                    throw new AssetCatalogIntegrityException("Catalog snapshot contains a null asset entry.");
+                return new AssetRecord
+                {
+                    AssetId = a.AssetId ?? throw new AssetCatalogIntegrityException("Asset missing assetId."),
+                    RootId = a.RootId ?? throw new AssetCatalogIntegrityException("Asset missing rootId."),
+                    StorageMode = a.StorageMode,
+                    RelativePath = a.RelativePath ?? throw new AssetCatalogIntegrityException("Asset missing relativePath."),
+                    FullPath = a.FullPath ?? throw new AssetCatalogIntegrityException("Asset missing fullPath."),
+                    FileName = a.FileName ?? string.Empty,
+                    Extension = a.Extension ?? string.Empty,
+                    Kind = a.Kind,
+                    Category = a.Category,
+                    DisplayName = a.DisplayName ?? string.Empty,
+                    SecondaryName = a.SecondaryName,
+                    Digest = a.Digest?.ToDigest() ?? throw new AssetCatalogIntegrityException("Asset missing digest."),
+                    LastWriteTimeUtc = a.LastWriteTimeUtc,
+                    Availability = a.Availability,
+                    Tags = a.Tags?.Where(t => t is not null).ToArray() ?? [],
+                    IsFavorite = a.IsFavorite,
+                    AddedAtUtc = a.AddedAtUtc,
+                    UpdatedAtUtc = a.UpdatedAtUtc,
+                    Metadata = a.Metadata?.ToMetadata() ?? throw new AssetCatalogIntegrityException("Asset missing metadata."),
+                    Dependencies = (a.Dependencies ?? []).Select(d =>
+                        d is null
+                            ? throw new AssetCatalogIntegrityException("Asset contains a null dependency entry.")
+                            : d.ToRecord()).ToArray(),
+                    Extensions = MergeExtensions(a.Extensions, a.OverflowExtensions)
+                };
             }).ToArray();
 
-            var refs = (dto.ProjectReferences ?? []).Select(p => new ProjectAssetReferenceRecord
+            var refs = (dto.ProjectReferences ?? []).Select(p =>
             {
-                ProjectId = p.ProjectId ?? throw new AssetCatalogIntegrityException("ProjectReference missing projectId."),
-                ProjectName = p.ProjectName ?? string.Empty,
-                ProjectPath = p.ProjectPath,
-                ActorSlotId = p.ActorSlotId ?? throw new AssetCatalogIntegrityException("ProjectReference missing actorSlotId."),
-                ActorDisplayName = p.ActorDisplayName ?? string.Empty,
-                AssetId = p.AssetId ?? throw new AssetCatalogIntegrityException("ProjectReference missing assetId."),
-                ExpectedDigest = p.ExpectedDigest?.ToDigest() ?? throw new AssetCatalogIntegrityException("ProjectReference missing expectedDigest."),
-                ExpectedDependencyDigests = p.ExpectedDependencyDigests?.ToDictionary(
-                    kvp => kvp.Key,
-                    kvp => kvp.Value.ToDigest(),
-                    StringComparer.Ordinal),
-                RegisteredAtUtc = p.RegisteredAtUtc,
-                Extensions = MergeExtensions(p.Extensions, p.OverflowExtensions)
+                if (p is null)
+                    throw new AssetCatalogIntegrityException("Catalog snapshot contains a null projectReference entry.");
+                return new ProjectAssetReferenceRecord
+                {
+                    ProjectId = p.ProjectId ?? throw new AssetCatalogIntegrityException("ProjectReference missing projectId."),
+                    ProjectName = p.ProjectName ?? string.Empty,
+                    ProjectPath = p.ProjectPath,
+                    ActorSlotId = p.ActorSlotId ?? throw new AssetCatalogIntegrityException("ProjectReference missing actorSlotId."),
+                    ActorDisplayName = p.ActorDisplayName ?? string.Empty,
+                    AssetId = p.AssetId ?? throw new AssetCatalogIntegrityException("ProjectReference missing assetId."),
+                    ExpectedDigest = p.ExpectedDigest?.ToDigest() ?? throw new AssetCatalogIntegrityException("ProjectReference missing expectedDigest."),
+                    ExpectedDependencyDigests = p.ExpectedDependencyDigests?.ToDictionary(
+                        kvp => kvp.Key,
+                        kvp => kvp.Value is null
+                            ? throw new AssetCatalogIntegrityException($"ProjectReference expectedDependencyDigests contains null value for '{kvp.Key}'.")
+                            : kvp.Value.ToDigest(),
+                        StringComparer.Ordinal),
+                    RegisteredAtUtc = p.RegisteredAtUtc,
+                    Extensions = MergeExtensions(p.Extensions, p.OverflowExtensions)
+                };
             }).ToArray();
 
             return new AssetCatalogSnapshot
@@ -496,7 +528,7 @@ public sealed class AssetCatalogSnapshotStore
                 candidate.Delete();
                 remaining--;
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
             }
         }
@@ -510,8 +542,17 @@ public sealed class AssetCatalogSnapshotStore
             throw new AssetCatalogVersionException(minimumReaderVersion, AssetCatalogSchema.MaxSupportedReaderVersion);
     }
 
-    private static void ValidateStrictJsonNoDuplicateKeys(ReadOnlySpan<byte> utf8Json)
+    private static void ValidateStrictJsonAndHeader(ReadOnlySpan<byte> utf8Json, string documentKind)
     {
+        try
+        {
+            _ = StrictUtf8.GetCharCount(utf8Json);
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new AssetCatalogIntegrityException($"Invalid UTF-8 byte sequence in {documentKind}: {ex.Message}", ex);
+        }
+
         var reader = new Utf8JsonReader(utf8Json, new JsonReaderOptions
         {
             AllowTrailingCommas = false,
@@ -520,8 +561,38 @@ public sealed class AssetCatalogSnapshotStore
         });
 
         var objectKeyStacks = new Stack<HashSet<string>>();
+        bool sawRoot = false;
+        string? pendingTopLevelKey = null;
+        string? observedFormat = null;
+        int? observedMinReaderVersion = null;
+        bool minReaderVersionMalformed = false;
+
         while (reader.Read())
         {
+            if (!sawRoot)
+            {
+                sawRoot = true;
+                if (reader.TokenType != JsonTokenType.StartObject)
+                    throw new AssetCatalogIntegrityException($"Expected JSON object root for {documentKind}.");
+            }
+
+            if (pendingTopLevelKey is not null)
+            {
+                string key = pendingTopLevelKey;
+                pendingTopLevelKey = null;
+                if (string.Equals(key, "format", StringComparison.Ordinal))
+                {
+                    observedFormat = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                }
+                else if (string.Equals(key, "minimumReaderVersion", StringComparison.Ordinal))
+                {
+                    if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int ver))
+                        observedMinReaderVersion = ver;
+                    else
+                        minReaderVersionMalformed = true;
+                }
+            }
+
             switch (reader.TokenType)
             {
                 case JsonTokenType.StartObject:
@@ -535,9 +606,20 @@ public sealed class AssetCatalogSnapshotStore
                     string key = reader.GetString()!;
                     if (objectKeyStacks.Count > 0 && !objectKeyStacks.Peek().Add(key))
                         throw new AssetCatalogIntegrityException($"Duplicate JSON property '{key}' rejected.");
+                    if (reader.CurrentDepth == 1)
+                        pendingTopLevelKey = key;
                     break;
             }
         }
+
+        if (!sawRoot)
+            throw new AssetCatalogIntegrityException($"Empty JSON payload for {documentKind}.");
+        if (!string.Equals(observedFormat, AssetCatalogSchema.Format, StringComparison.Ordinal))
+            throw new AssetCatalogIntegrityException($"Unsupported {documentKind} format '{observedFormat}'.");
+        if (minReaderVersionMalformed || !observedMinReaderVersion.HasValue)
+            throw new AssetCatalogIntegrityException($"Missing or invalid minimumReaderVersion in {documentKind}.");
+
+        ValidateMinimumReaderVersion(observedMinReaderVersion.Value);
     }
 
     private static byte[] SerializeSnapshot(AssetCatalogSnapshot snapshot)
@@ -777,9 +859,12 @@ public sealed class AssetCatalogSnapshotStore
             ObjectCount = ObjectCount,
             LightCount = LightCount,
             ParseSucceeded = ParseSucceeded,
-            ModelReferences = ModelReferences ?? [],
-            Dependencies = (Dependencies ?? []).Select(d => d.ToRecord()).ToArray(),
-            Diagnostics = Diagnostics ?? [],
+            ModelReferences = ModelReferences?.Where(x => x is not null).ToArray() ?? [],
+            Dependencies = (Dependencies ?? []).Select(d =>
+                d is null
+                    ? throw new AssetCatalogIntegrityException("Metadata contains a null dependency entry.")
+                    : d.ToRecord()).ToArray(),
+            Diagnostics = Diagnostics?.Where(x => x is not null).ToArray() ?? [],
             ExtraFields = ExtraFields is null
                 ? new Dictionary<string, string>(StringComparer.Ordinal)
                 : new Dictionary<string, string>(ExtraFields, StringComparer.Ordinal)

@@ -91,9 +91,13 @@ public static class AssetMetadataExtractor
 
         string canonicalFile = AssetCatalogFileSystem.NormalizeFullPath(filePath);
         string fileDir = Path.GetDirectoryName(canonicalFile) ?? canonicalFile;
-        string canonicalRoot = string.IsNullOrWhiteSpace(rootDirectory)
-            ? fileDir
-            : AssetCatalogFileSystem.NormalizeFullPath(rootDirectory);
+        bool hasExplicitRoot = !string.IsNullOrWhiteSpace(rootDirectory);
+        string canonicalRoot = hasExplicitRoot
+            ? AssetCatalogFileSystem.NormalizeFullPath(rootDirectory!)
+            : fileDir;
+        string? stopAtRoot = hasExplicitRoot && AssetCatalogFileSystem.IsPathWithinRoot(canonicalRoot, canonicalFile)
+            ? canonicalRoot
+            : null;
 
         string fallbackName = Path.GetFileNameWithoutExtension(canonicalFile);
         if (string.IsNullOrWhiteSpace(fallbackName))
@@ -103,10 +107,13 @@ public static class AssetMetadataExtractor
         AssetKind initialKind = ClassifyByExtension(canonicalFile);
 
         if (ext == ".json")
-            return ExtractJsonAsset(canonicalFile, fallbackName, effectiveLimits);
+            return ExtractJsonAsset(canonicalFile, fallbackName, effectiveLimits, stopAtRoot);
 
         if (initialKind is AssetKind.Texture or AssetKind.EffectShader or AssetKind.Media or AssetKind.Other or AssetKind.Unknown)
         {
+            if (effectiveLimits.RejectReparsePoints)
+                AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalFile, stopAtRoot);
+
             return new AssetExtractedMetadata
             {
                 Kind = initialKind,
@@ -118,7 +125,7 @@ public static class AssetMetadataExtractor
 
         try
         {
-            using FileStream stream = AssetCatalogFileSystem.OpenReadVerified(canonicalFile, effectiveLimits);
+            using FileStream stream = AssetCatalogFileSystem.OpenReadVerified(canonicalFile, effectiveLimits, stopAtRoot);
             return initialKind switch
             {
                 AssetKind.ModelPmx => ExtractPmx(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits),
@@ -145,6 +152,7 @@ public static class AssetMetadataExtractor
             throw;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException or JsonException or ArgumentException
+                                   or FormatException or OverflowException
                                    or PmxFormatException or VmdFormatException or VpdFormatException or EmmFormatException or PmmFormatException)
         {
             return new AssetExtractedMetadata
@@ -420,6 +428,7 @@ public static class AssetMetadataExtractor
         EmmDocument doc = EmmReader.Read(stream, new EmmReadOptions { AnsiCodePage = emmCodePage });
 
         var dependencies = new List<AssetDependencyRecord>();
+        var seenDeps = new HashSet<string>(AssetCatalogFileSystem.PathComparer);
         var modelRefs = new List<string>();
         var diagnostics = new List<string>();
 
@@ -433,24 +442,24 @@ public static class AssetMetadataExtractor
 
             modelRefs.Add(obj.Path);
             AssetDependencyKind depKind = obj.IsModel ? AssetDependencyKind.Model : AssetDependencyKind.Accessory;
-            dependencies.Add(ResolveFileDependency(obj.Path, depKind, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(obj.Path, depKind, rootDirectory, fileDirectory, limits.RejectReparsePoints));
         }
 
         foreach (EmmEffectSection section in doc.EffectSections)
         {
             bool isNamed = !section.IsDefault;
             if (!string.IsNullOrWhiteSpace(section.DefaultPath))
-                dependencies.Add(ResolveEmmEffectDependency(section.DefaultPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(section.DefaultPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
 
             foreach (EmmEffectEntry entry in section.Entries)
             {
                 if (!string.IsNullOrWhiteSpace(entry.EffectPath))
-                    dependencies.Add(ResolveEmmEffectDependency(entry.EffectPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                    AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(entry.EffectPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
 
                 foreach (string subsetPath in entry.SubsetPaths.Values)
                 {
                     if (!string.IsNullOrWhiteSpace(subsetPath))
-                        dependencies.Add(ResolveEmmEffectDependency(subsetPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(subsetPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
                 }
             }
         }
@@ -487,6 +496,7 @@ public static class AssetMetadataExtractor
         PmmDocument doc = PmmReader.Read(stream, new PmmReadOptions { AnsiCodePage = pmmCodePage });
 
         var dependencies = new List<AssetDependencyRecord>();
+        var seenDeps = new HashSet<string>(AssetCatalogFileSystem.PathComparer);
         var modelRefs = new List<string>();
 
         foreach (PmmModel model in doc.Models)
@@ -496,7 +506,7 @@ public static class AssetMetadataExtractor
                 continue;
 
             modelRefs.Add(path);
-            dependencies.Add(ResolveFileDependency(path, AssetDependencyKind.Model, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(path, AssetDependencyKind.Model, rootDirectory, fileDirectory, limits.RejectReparsePoints));
         }
 
         foreach (PmmAccessory accessory in doc.Accessories)
@@ -506,7 +516,7 @@ public static class AssetMetadataExtractor
                 continue;
 
             modelRefs.Add(path);
-            dependencies.Add(ResolveFileDependency(path, AssetDependencyKind.Accessory, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(path, AssetDependencyKind.Accessory, rootDirectory, fileDirectory, limits.RejectReparsePoints));
         }
 
         var extra = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -546,25 +556,14 @@ public static class AssetMetadataExtractor
         if (manifestEntry.Length > MaxZipManifestBytes)
             throw new InvalidDataException($"Archive manifest exceeds {MaxZipManifestBytes} bytes.");
 
-        byte[] manifestBytes;
+        using var ms = new MemoryStream();
         using (Stream entryStream = manifestEntry.Open())
         {
-            using var ms = new MemoryStream();
-            byte[] buffer = new byte[16 * 1024];
-            while (true)
-            {
-                int remaining = MaxZipManifestBytes - (int)ms.Length;
-                int count = entryStream.Read(buffer, 0, Math.Min(buffer.Length, remaining + 1));
-                if (count == 0) break;
-                if (ms.Length + count > MaxZipManifestBytes)
-                    throw new InvalidDataException($"Archive manifest expanded beyond {MaxZipManifestBytes} bytes.");
-                ms.Write(buffer, 0, count);
-            }
-
-            manifestBytes = ms.ToArray();
+            CopyBounded(entryStream, ms, MaxZipManifestBytes, "Archive manifest");
         }
 
-        using JsonDocument json = JsonDocument.Parse(manifestBytes, new JsonDocumentOptions
+        ms.Position = 0;
+        using JsonDocument json = JsonDocument.Parse(ms, new JsonDocumentOptions
         {
             AllowTrailingCommas = false,
             CommentHandling = JsonCommentHandling.Disallow,
@@ -572,6 +571,9 @@ public static class AssetMetadataExtractor
         });
 
         JsonElement root = json.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException($"Archive manifest root must be a JSON object for {kind}.");
+
         string? format = root.TryGetProperty("format", out JsonElement fmtEl) && fmtEl.ValueKind == JsonValueKind.String
             ? fmtEl.GetString()
             : null;
@@ -588,6 +590,9 @@ public static class AssetMetadataExtractor
         {
             foreach (JsonElement modelEl in modelsEl.EnumerateArray())
             {
+                if (modelEl.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException($"Archive manifest 'models' element must be a JSON object for {kind}.");
+
                 modelCount++;
                 if (modelEl.TryGetProperty("originalSourcePath", out JsonElement srcEl) &&
                     srcEl.ValueKind == JsonValueKind.String)
@@ -636,9 +641,11 @@ public static class AssetMetadataExtractor
         if (stream.Length > MaxJsonMetadataBytes)
             throw new InvalidDataException($"Scene document exceeds {MaxJsonMetadataBytes} bytes.");
 
-        using var ms = new MemoryStream((int)stream.Length);
-        stream.CopyTo(ms);
-        using JsonDocument doc = JsonDocument.Parse(ms.ToArray(), new JsonDocumentOptions
+        using var ms = new MemoryStream((int)Math.Min(stream.Length, MaxJsonMetadataBytes));
+        CopyBounded(stream, ms, MaxJsonMetadataBytes, "Scene document");
+        ms.Position = 0;
+
+        using JsonDocument doc = JsonDocument.Parse(ms, new JsonDocumentOptions
         {
             AllowTrailingCommas = false,
             CommentHandling = JsonCommentHandling.Disallow,
@@ -646,6 +653,9 @@ public static class AssetMetadataExtractor
         });
 
         JsonElement root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Scene document root must be a JSON object.");
+
         string? format = root.TryGetProperty("format", out JsonElement fmtEl) && fmtEl.ValueKind == JsonValueKind.String
             ? fmtEl.GetString()
             : null;
@@ -665,6 +675,7 @@ public static class AssetMetadataExtractor
             : root;
 
         var dependencies = new List<AssetDependencyRecord>();
+        var seenDeps = new HashSet<string>(AssetCatalogFileSystem.PathComparer);
         var modelRefs = new List<string>();
         int objectCount = 0;
         int lightCount = 0;
@@ -673,6 +684,9 @@ public static class AssetMetadataExtractor
         {
             foreach (JsonElement objEl in objectsEl.EnumerateArray())
             {
+                if (objEl.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Scene 'objects' array element must be a JSON object.");
+
                 objectCount++;
                 if (objEl.TryGetProperty("sourcePath", out JsonElement srcEl) && srcEl.ValueKind == JsonValueKind.String)
                 {
@@ -680,7 +694,7 @@ public static class AssetMetadataExtractor
                     if (!string.IsNullOrWhiteSpace(srcPath))
                     {
                         modelRefs.Add(srcPath);
-                        dependencies.Add(ResolveFileDependency(srcPath, AssetDependencyKind.Model, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(srcPath, AssetDependencyKind.Model, rootDirectory, fileDirectory, limits.RejectReparsePoints));
                     }
                 }
             }
@@ -693,11 +707,14 @@ public static class AssetMetadataExtractor
         {
             foreach (JsonElement motionEl in motionsEl.EnumerateArray())
             {
+                if (motionEl.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Scene 'motions' array element must be a JSON object.");
+
                 if (motionEl.TryGetProperty("assetPath", out JsonElement pathEl) && pathEl.ValueKind == JsonValueKind.String)
                 {
                     string? assetPath = pathEl.GetString();
                     if (!string.IsNullOrWhiteSpace(assetPath))
-                        dependencies.Add(ResolveFileDependency(assetPath, AssetDependencyKind.Motion, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Motion, rootDirectory, fileDirectory, limits.RejectReparsePoints));
                 }
             }
         }
@@ -707,18 +724,21 @@ public static class AssetMetadataExtractor
         {
             string? assetPath = smPathEl.GetString();
             if (!string.IsNullOrWhiteSpace(assetPath))
-                dependencies.Add(ResolveFileDependency(assetPath, AssetDependencyKind.Motion, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Motion, rootDirectory, fileDirectory, limits.RejectReparsePoints));
         }
 
         if (root.TryGetProperty("media", out JsonElement mediaEl) && mediaEl.ValueKind == JsonValueKind.Array)
         {
             foreach (JsonElement mediaItem in mediaEl.EnumerateArray())
             {
+                if (mediaItem.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Scene 'media' array element must be a JSON object.");
+
                 if (mediaItem.TryGetProperty("assetPath", out JsonElement mediaPathEl) && mediaPathEl.ValueKind == JsonValueKind.String)
                 {
                     string? assetPath = mediaPathEl.GetString();
                     if (!string.IsNullOrWhiteSpace(assetPath))
-                        dependencies.Add(ResolveFileDependency(assetPath, AssetDependencyKind.Media, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Media, rootDirectory, fileDirectory, limits.RejectReparsePoints));
                 }
             }
         }
@@ -743,12 +763,21 @@ public static class AssetMetadataExtractor
         };
     }
 
-    private static AssetExtractedMetadata ExtractJsonAsset(string canonicalFile, string fallbackName, AssetCatalogLimits limits)
+    private static AssetExtractedMetadata ExtractJsonAsset(
+        string canonicalFile,
+        string fallbackName,
+        AssetCatalogLimits limits,
+        string? stopAtRoot)
     {
+        // Always enforce reparse-point policy before inspecting file length or contents.
+        if (limits.RejectReparsePoints)
+            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalFile, stopAtRoot);
+
+        byte[] bytes;
         try
         {
-            long fileLen = new FileInfo(canonicalFile).Length;
-            if (fileLen > SceneLightingPreset.MaxFileBytes)
+            using FileStream probeStream = AssetCatalogFileSystem.OpenReadVerified(canonicalFile, limits, stopAtRoot);
+            if (probeStream.Length > SceneLightingPreset.MaxFileBytes)
             {
                 return new AssetExtractedMetadata
                 {
@@ -759,12 +788,34 @@ public static class AssetMetadataExtractor
                 };
             }
 
-            byte[] bytes = AssetCatalogFileSystem.ReadBoundedBytes(canonicalFile, SceneLightingPreset.MaxFileBytes, limits.RejectReparsePoints);
-            ReadOnlySpan<byte> span = bytes;
-            if (span.StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }))
-                span = span[3..];
+            int maxRead = (int)Math.Min(limits.MaxAssetFileBytes, SceneLightingPreset.MaxFileBytes);
+            using var ms = new MemoryStream((int)Math.Min(probeStream.Length, maxRead));
+            CopyBounded(probeStream, ms, maxRead, "JSON asset");
+            bytes = ms.ToArray();
+        }
+        catch (AssetCatalogSecurityException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException)
+        {
+            return new AssetExtractedMetadata
+            {
+                Kind = AssetKind.Other,
+                Category = AssetCategory.Other,
+                DisplayName = fallbackName,
+                ParseSucceeded = false,
+                Diagnostics = [$"Failed to read JSON asset: {ex.Message}"]
+            };
+        }
 
-            using JsonDocument doc = JsonDocument.Parse(span.ToArray(), new JsonDocumentOptions
+        // Probe whether this JSON file declares MDA_LIGHTING_PRESET; ordinary/unrelated JSON falls back to Other.
+        bool isLightingPreset = false;
+        string? detectedVersion = null;
+        try
+        {
+            using var probeMs = new MemoryStream(bytes, writable: false);
+            using JsonDocument doc = JsonDocument.Parse(probeMs, new JsonDocumentOptions
             {
                 AllowTrailingCommas = false,
                 CommentHandling = JsonCommentHandling.Disallow,
@@ -776,28 +827,14 @@ public static class AssetMetadataExtractor
                 fmtEl.ValueKind == JsonValueKind.String &&
                 string.Equals(fmtEl.GetString(), "MDA_LIGHTING_PRESET", StringComparison.Ordinal))
             {
-                SceneLightingPreset preset = SceneLightingPreset.Deserialize(bytes);
-                string version = doc.RootElement.TryGetProperty("version", out JsonElement vEl) && vEl.ValueKind == JsonValueKind.Number
+                isLightingPreset = true;
+                detectedVersion = doc.RootElement.TryGetProperty("version", out JsonElement vEl) && vEl.ValueKind == JsonValueKind.Number
                     ? vEl.GetRawText()
                     : SceneLightingPreset.Version.ToString(CultureInfo.InvariantCulture);
-
-                var extra = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["groupCount"] = preset.Lighting.Groups.Count.ToString(CultureInfo.InvariantCulture)
-                };
-
-                return new AssetExtractedMetadata
-                {
-                    Kind = AssetKind.LightingPreset,
-                    Category = AssetCategory.Lighting,
-                    DisplayName = preset.Name,
-                    FormatVersion = version,
-                    LightCount = preset.Lighting.Lights.Count,
-                    ParseSucceeded = true,
-                    ExtraFields = extra
-                };
             }
-
+        }
+        catch (JsonException)
+        {
             return new AssetExtractedMetadata
             {
                 Kind = AssetKind.Other,
@@ -806,11 +843,38 @@ public static class AssetMetadataExtractor
                 ParseSucceeded = true
             };
         }
-        catch (AssetCatalogSecurityException)
+
+        if (!isLightingPreset)
         {
-            throw;
+            return new AssetExtractedMetadata
+            {
+                Kind = AssetKind.Other,
+                Category = AssetCategory.Other,
+                DisplayName = fallbackName,
+                ParseSucceeded = true
+            };
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or ArgumentException)
+
+        try
+        {
+            SceneLightingPreset preset = SceneLightingPreset.Deserialize(bytes);
+            var extra = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["groupCount"] = preset.Lighting.Groups.Count.ToString(CultureInfo.InvariantCulture)
+            };
+
+            return new AssetExtractedMetadata
+            {
+                Kind = AssetKind.LightingPreset,
+                Category = AssetCategory.Lighting,
+                DisplayName = preset.Name,
+                FormatVersion = detectedVersion,
+                LightCount = preset.Lighting.Lights.Count,
+                ParseSucceeded = true,
+                ExtraFields = extra
+            };
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or ArgumentException or FormatException or OverflowException)
         {
             return new AssetExtractedMetadata
             {
@@ -822,6 +886,41 @@ public static class AssetMetadataExtractor
             };
         }
     }
+
+    private static void CopyBounded(Stream source, MemoryStream destination, int maxBytes, string label)
+    {
+        byte[] buffer = new byte[Math.Min(16 * 1024, maxBytes)];
+        while (true)
+        {
+            long remaining = (long)maxBytes - destination.Length;
+            int toRead = (int)Math.Min(buffer.Length, remaining + 1);
+            int count = source.Read(buffer, 0, toRead);
+            if (count == 0)
+                break;
+
+            if (destination.Length + count > maxBytes)
+                throw new InvalidDataException($"{label} expanded beyond {maxBytes} bytes.");
+
+            destination.Write(buffer, 0, count);
+        }
+    }
+
+    private static void AddDependencyDeduplicated(
+        List<AssetDependencyRecord> dependencies,
+        HashSet<string> seen,
+        AssetDependencyRecord dependency)
+    {
+        string key = (dependency.NormalizedRelativePath ?? dependency.RawReference) + "|" + dependency.Kind;
+        if (seen.Add(key))
+            dependencies.Add(dependency);
+    }
+
+    private static AssetDependencyStatus ClassifyPathRejection(string? rejectionReason) =>
+        rejectionReason is not null &&
+        (rejectionReason.Contains("escapes", StringComparison.OrdinalIgnoreCase) ||
+         rejectionReason.Contains("traverses", StringComparison.OrdinalIgnoreCase))
+            ? AssetDependencyStatus.OutOfRootRejected
+            : AssetDependencyStatus.SecurityRejected;
 
     private static AssetDependencyRecord ResolvePmdToonDependency(
         string rawReference,
@@ -875,9 +974,7 @@ public static class AssetMetadataExtractor
             };
         }
 
-        AssetDependencyStatus status = rejectionReason is not null && rejectionReason.Contains("escapes", StringComparison.OrdinalIgnoreCase)
-            ? AssetDependencyStatus.OutOfRootRejected
-            : AssetDependencyStatus.SecurityRejected;
+        AssetDependencyStatus status = ClassifyPathRejection(rejectionReason);
 
         return new AssetDependencyRecord
         {
@@ -937,11 +1034,7 @@ public static class AssetMetadataExtractor
             };
         }
 
-        AssetDependencyStatus status = rejectionReason is not null &&
-            (rejectionReason.Contains("escapes", StringComparison.OrdinalIgnoreCase) ||
-             rejectionReason.Contains("traverses", StringComparison.OrdinalIgnoreCase))
-            ? AssetDependencyStatus.OutOfRootRejected
-            : AssetDependencyStatus.SecurityRejected;
+        AssetDependencyStatus status = ClassifyPathRejection(rejectionReason);
 
         return new AssetDependencyRecord
         {

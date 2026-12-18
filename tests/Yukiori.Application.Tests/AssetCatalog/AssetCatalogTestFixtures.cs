@@ -8,6 +8,7 @@ using System.IO.Compression;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
+using Yukiori.Application.AssetCatalog;
 using Yukiori.Core;
 using Yukiori.Formats;
 
@@ -431,4 +432,17 @@ internal static class AssetCatalogTestFixtures
 
     public static byte[] CreateMinimalLightingPresetBytes() =>
         SceneLightingPreset.CreateBuiltin(SceneLightingBuiltinPreset.PortraitSoft).Serialize();
+
+    /// <summary>
+    /// Scoped, thread-isolated reparse-point test fixture that marks the specified canonical paths as
+    /// reparse points without spawning shell processes or requiring elevated OS symlink privileges.
+    /// </summary>
+    public static IDisposable SimulateReparsePoints(params string[] reparsePaths)
+    {
+        var set = new HashSet<string>(AssetCatalogFileSystem.PathComparer);
+        foreach (string path in reparsePaths)
+            set.Add(AssetCatalogFileSystem.NormalizeFullPath(path));
+
+        return AssetCatalogFileSystem.PushReparsePointTestHook(segment => set.Contains(segment));
+    }
 }
