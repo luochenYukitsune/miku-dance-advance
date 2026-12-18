@@ -15,9 +15,8 @@ using Xunit;
 namespace Mda.Integration.Tests;
 
 [Collection(QualityLoadingCollection.Name)]
-public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
+public sealed class EditorPreviewCapabilitiesCacheTests
 {
-    private readonly HeadlessUnitTestSession session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -78,7 +77,7 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
             Assert.Same(largeFirst, cachedLarge);
             Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, 720, out _));
 
-            // Resolution-agnostic lookup returns the most recently accessed entry for the adapter.
+            // Resolution-agnostic lookup returns the most recently accessed (MRU) entry without altering LRU order.
             Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, out var latest));
             Assert.Same(largeFirst, latest);
         }
@@ -218,15 +217,27 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
     }
 
     [Fact]
-    public void ForceRefreshInvalidatesNullAdapterAliasWhenObservedAdapterMatches()
+    public void ForceRefreshInvalidatesNullAndNonEmptyAdapterAliasesWhenObservedAdapterMatches()
     {
         EditorPreviewCapabilities.ClearCapabilityCache();
         try
         {
             var paths = EditorOptionalRuntimePaths.Resolve();
             const string observedAdapter = "CacheTest-GPU-StartupAlias";
+            const string nonEmptyAlias = "CacheTest-GPU-AliasKey";
 
             var initial = EditorPreviewCapabilities.QueryInstalledCached(1280, 720, paths, adapterName: null,
+                (w, h, _, _) => new EditorPreviewCapabilities(
+                    SpatialUpscalingAvailable: true,
+                    XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+                {
+                    AdapterName = observedAdapter,
+                    QueryWidth = w,
+                    QueryHeight = h
+                },
+                cancellationToken: Token);
+
+            var aliasInitial = EditorPreviewCapabilities.QueryInstalledCached(1600, 900, paths, adapterName: nonEmptyAlias,
                 (w, h, _, _) => new EditorPreviewCapabilities(
                     SpatialUpscalingAvailable: true,
                     XeSs: new ViewTemporalUpscalerProbeResult(false, []))
@@ -241,6 +252,8 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
             Assert.Same(initial, nullCached);
             Assert.True(EditorPreviewCapabilities.TryGetCached(paths, observedAdapter, 1280, 720, out var namedCached));
             Assert.Same(initial, namedCached);
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, nonEmptyAlias, 1600, 900, out var aliasCached));
+            Assert.Same(aliasInitial, aliasCached);
 
             var refreshed = EditorPreviewCapabilities.QueryInstalledCached(1920, 1080, paths, adapterName: observedAdapter,
                 (w, h, _, _) => new EditorPreviewCapabilities(
@@ -256,6 +269,8 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
 
             Assert.False(EditorPreviewCapabilities.TryGetCached(paths, null, 1280, 720, out _));
             Assert.False(EditorPreviewCapabilities.TryGetCached(paths, observedAdapter, 1280, 720, out _));
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, nonEmptyAlias, 1600, 900, out _));
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, observedAdapter, 1600, 900, out _));
             Assert.True(EditorPreviewCapabilities.TryGetCached(paths, observedAdapter, 1920, 1080, out var freshCached));
             Assert.Same(refreshed, freshCached);
         }
@@ -306,16 +321,288 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
 
             Assert.Throws<ArgumentOutOfRangeException>(() => EditorPreviewCapabilities.QueryInstalledCached(0, 720, paths, adapter, (_, _, _, _) => initial, cancellationToken: Token));
             Assert.Throws<ArgumentOutOfRangeException>(() => EditorPreviewCapabilities.QueryInstalledCached(1280, 0, paths, adapter, (_, _, _, _) => initial, cancellationToken: Token));
-            Assert.Throws<ArgumentOutOfRangeException>(() => EditorPreviewCapabilities.QueryInstalledCached(4097, 720, paths, adapter, (_, _, _, _) => initial, cancellationToken: Token));
-            Assert.Throws<ArgumentOutOfRangeException>(() => EditorPreviewCapabilities.QueryInstalledCached(1280, 4097, paths, adapter, (_, _, _, _) => initial, cancellationToken: Token));
+            Assert.Throws<ArgumentOutOfRangeException>(() => EditorPreviewCapabilities.QueryInstalledCached(EditorPreviewCapabilities.MaxDisplayDimension + 1, 720, paths, adapter, (_, _, _, _) => initial, cancellationToken: Token));
+            Assert.Throws<ArgumentOutOfRangeException>(() => EditorPreviewCapabilities.QueryInstalledCached(1280, EditorPreviewCapabilities.MaxDisplayDimension + 1, paths, adapter, (_, _, _, _) => initial, cancellationToken: Token));
             Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 0, 720, out _));
-            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, 4097, out _));
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, EditorPreviewCapabilities.MaxDisplayDimension + 1, out _));
         }
         finally
         {
             EditorPreviewCapabilities.ClearCapabilityCache();
         }
     }
+
+    [Fact]
+    public async Task InFlightNormalProbeFinishingAfterForceRefreshDoesNotWriteStaleCache()
+    {
+        EditorPreviewCapabilities.ClearCapabilityCache();
+        try
+        {
+            var paths = EditorOptionalRuntimePaths.Resolve();
+            const string adapter = "CacheTest-GPU-EpochRace";
+
+            using var normal720Entered = new ManualResetEventSlim(false);
+            using var normal1080Entered = new ManualResetEventSlim(false);
+            using var releaseNormalProbes = new ManualResetEventSlim(false);
+
+            var stale720 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            var stale1080 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+            var fresh1080 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality, (int)ViewXeSsQuality.NativeAa]))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+
+            var inFlight720Task = Task.Run(() => EditorPreviewCapabilities.QueryInstalledCached(
+                1280, 720, paths, adapter,
+                (_, _, _, ct) =>
+                {
+                    normal720Entered.Set();
+                    releaseNormalProbes.Wait(ct);
+                    return stale720;
+                },
+                forceRefresh: false,
+                cancellationToken: Token), Token);
+
+            var inFlight1080Task = Task.Run(() => EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, paths, adapter,
+                (_, _, _, ct) =>
+                {
+                    normal1080Entered.Set();
+                    releaseNormalProbes.Wait(ct);
+                    return stale1080;
+                },
+                forceRefresh: false,
+                cancellationToken: Token), Token);
+
+            Assert.True(normal720Entered.Wait(TimeSpan.FromSeconds(5), Token));
+            Assert.True(normal1080Entered.Wait(TimeSpan.FromSeconds(5), Token));
+
+            // Concurrent forceRefresh completes while both normal probes are still in flight.
+            var refreshed = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, paths, adapter,
+                (_, _, _, _) => fresh1080,
+                forceRefresh: true,
+                cancellationToken: Token);
+            Assert.Same(fresh1080, refreshed);
+
+            // Let both older normal probes finish after forceRefresh.
+            releaseNormalProbes.Set();
+            var returned720 = await inFlight720Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            var returned1080 = await inFlight1080Task.WaitAsync(TimeSpan.FromSeconds(5), Token);
+
+            Assert.Same(stale720, returned720);
+            Assert.Same(stale1080, returned1080);
+
+            // Cache must keep fresh1080 and reject both stale normal write-backs.
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out var cached1080));
+            Assert.Same(fresh1080, cached1080);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, 720, out _));
+        }
+        finally
+        {
+            EditorPreviewCapabilities.ClearCapabilityCache();
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentForceRefreshesCompletingOutOfOrderPreserveNewerRefresh()
+    {
+        EditorPreviewCapabilities.ClearCapabilityCache();
+        try
+        {
+            var paths = EditorOptionalRuntimePaths.Resolve();
+            const string adapter = "CacheTest-GPU-RefreshOrder";
+
+            using var firstRefreshEntered = new ManualResetEventSlim(false);
+            using var releaseFirstRefresh = new ManualResetEventSlim(false);
+
+            var olderRefreshResult = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            var newerRefreshResult = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality, (int)ViewXeSsQuality.NativeAa]))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+
+            var olderTask = Task.Run(() => EditorPreviewCapabilities.QueryInstalledCached(
+                1280, 720, paths, adapter,
+                (_, _, _, ct) =>
+                {
+                    firstRefreshEntered.Set();
+                    releaseFirstRefresh.Wait(ct);
+                    return olderRefreshResult;
+                },
+                forceRefresh: true,
+                cancellationToken: Token), Token);
+
+            Assert.True(firstRefreshEntered.Wait(TimeSpan.FromSeconds(5), Token));
+
+            // Newer forceRefresh starts after olderTask and finishes first.
+            var newerReturned = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, paths, adapter,
+                (_, _, _, _) => newerRefreshResult,
+                forceRefresh: true,
+                cancellationToken: Token);
+            Assert.Same(newerRefreshResult, newerReturned);
+
+            // Older forceRefresh now finishes second and must NOT invalidate or overwrite newerRefreshResult.
+            releaseFirstRefresh.Set();
+            var olderReturned = await olderTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Same(olderRefreshResult, olderReturned);
+
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out var cachedNewer));
+            Assert.Same(newerRefreshResult, cachedNewer);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, 720, out _));
+        }
+        finally
+        {
+            EditorPreviewCapabilities.ClearCapabilityCache();
+        }
+    }
+
+    [Fact]
+    public void CacheObservedValidatesParametersAndDimensionsBeforeInvalidation()
+    {
+        EditorPreviewCapabilities.ClearCapabilityCache();
+        try
+        {
+            var paths = EditorOptionalRuntimePaths.Resolve();
+            const string adapter = "CacheTest-GPU-ValidateFirst";
+            var valid720 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            EditorPreviewCapabilities.CacheObserved(paths, adapter, 1280, 720, valid720);
+
+            Assert.Throws<ArgumentNullException>(() =>
+                EditorPreviewCapabilities.CacheObserved(null!, adapter, 1280, 720, valid720, invalidateOtherResolutions: true));
+            Assert.Throws<ArgumentNullException>(() =>
+                EditorPreviewCapabilities.CacheObserved(paths, adapter, 1280, 720, null!, invalidateOtherResolutions: true));
+
+            int overMax = EditorPreviewCapabilities.MaxDisplayDimension + 1;
+            var invalidSizes = new[]
+            {
+                (0, 720),
+                (1280, 0),
+                (-10, 720),
+                (1280, -10),
+                (overMax, 720),
+                (1280, overMax),
+                (5120, 2880)
+            };
+            foreach (var (w, h) in invalidSizes)
+            {
+                EditorPreviewCapabilities.CacheObserved(paths, adapter, w, h, valid720, invalidateOtherResolutions: true);
+                Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, 720, out var stillPresent));
+                Assert.Same(valid720, stillPresent);
+            }
+        }
+        finally
+        {
+            EditorPreviewCapabilities.ClearCapabilityCache();
+        }
+    }
+
+    [Fact]
+    public void ForceRefreshIsolatesDifferentRuntimePathsAndDualKeyWritesRespectCapacityBound()
+    {
+        EditorPreviewCapabilities.ClearCapabilityCache();
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"mda-cap-cache-{Guid.NewGuid():N}");
+        try
+        {
+            string dirA = Path.Combine(tempRoot, "a");
+            string dirB = Path.Combine(tempRoot, "b");
+            Directory.CreateDirectory(dirA);
+            Directory.CreateDirectory(dirB);
+            string xessA = Path.Combine(dirA, "libxess.dll");
+            string xessB = Path.Combine(dirB, "libxess.dll");
+            File.WriteAllBytes(xessA, []);
+            File.WriteAllBytes(xessB, []);
+
+            var pathsA = EditorOptionalRuntimePaths.Resolve(tempRoot, key => key == "MMD_XESS_RUNTIME_PATH" ? xessA : null);
+            var pathsB = EditorOptionalRuntimePaths.Resolve(tempRoot, key => key == "MMD_XESS_RUNTIME_PATH" ? xessB : null);
+            Assert.NotEqual(pathsA.XessLibraryPath, pathsB.XessLibraryPath);
+            const string adapter = "CacheTest-GPU-PathIsolation";
+
+            var entryA = new EditorPreviewCapabilities(SpatialUpscalingAvailable: true) { AdapterName = adapter, QueryWidth = 1280, QueryHeight = 720 };
+            var entryB = new EditorPreviewCapabilities(SpatialUpscalingAvailable: true) { AdapterName = adapter, QueryWidth = 1280, QueryHeight = 720 };
+            EditorPreviewCapabilities.CacheObserved(pathsA, adapter, 1280, 720, entryA);
+            EditorPreviewCapabilities.CacheObserved(pathsB, adapter, 1280, 720, entryB);
+
+            var refreshedA = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, pathsA, adapter,
+                (w, h, _, _) => new EditorPreviewCapabilities(SpatialUpscalingAvailable: true) { AdapterName = adapter, QueryWidth = w, QueryHeight = h },
+                forceRefresh: true,
+                cancellationToken: Token);
+
+            Assert.False(EditorPreviewCapabilities.TryGetCached(pathsA, adapter, 1280, 720, out _));
+            Assert.True(EditorPreviewCapabilities.TryGetCached(pathsA, adapter, 1920, 1080, out var cachedA1080));
+            Assert.Same(refreshedA, cachedA1080);
+            Assert.True(EditorPreviewCapabilities.TryGetCached(pathsB, adapter, 1280, 720, out var cachedB720));
+            Assert.Same(entryB, cachedB720);
+
+            // Dual-key writes (null requested adapter + named observed adapter) must remain strictly bounded.
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            int capacity = EditorPreviewCapabilities.MaxCapabilityCacheEntries;
+            for (int i = 0; i < capacity * 2; i++)
+            {
+                EditorPreviewCapabilities.QueryInstalledCached(
+                    800 + i, 600, pathsA, adapterName: null,
+                    (w, h, _, _) => new EditorPreviewCapabilities(SpatialUpscalingAvailable: true)
+                    {
+                        AdapterName = $"DualKey-GPU-{i}",
+                        QueryWidth = w,
+                        QueryHeight = h
+                    },
+                    cancellationToken: Token);
+                Assert.True(EditorPreviewCapabilities.CapabilityCacheCount <= capacity);
+            }
+        }
+        finally
+        {
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+}
+
+[Collection(QualityLoadingCollection.Name)]
+public sealed class EditorPreviewCapabilitiesUiCacheTests : IAsyncDisposable
+{
+    private readonly HeadlessUnitTestSession session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
     public async Task PreviewSettingsWindowRefreshButtonInvalidatesOtherResolutionsAndUpdatesCurrentResolution() => await session.Dispatch(async () =>
@@ -367,11 +654,13 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
             Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out var cached1080));
             Assert.Same(initial1080, cached1080);
 
-            // Clicking manual Refresh re-probes and invalidates stale 720p for the same adapter.
+            // Clicking manual Refresh synchronously resets readiness, re-probes, and invalidates stale 720p.
             var refreshButton = dialog.FindControl<Button>("RefreshCapabilitiesButton")!;
             refreshButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal([false, true], calls);
+            Assert.True(vm.IsProbingCapabilities);
+            Assert.False(vm.CapabilitiesReady);
 
             var refreshed1080 = new EditorPreviewCapabilities(
                 SpatialUpscalingAvailable: true,
@@ -393,6 +682,116 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
             initialGate.TrySetCanceled();
             refreshGate.TrySetCanceled();
             dialog.Close();
+            Dispatcher.UIThread.RunJobs();
+            EditorPreviewCapabilities.ClearCapabilityCache();
+        }
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(15), Token);
+
+    [Fact]
+    public async Task PreviewSettingsWindowPrefersCapabilityQueryDimensionsSupportsNullRuntimeAndRespectsCacheMode() => await session.Dispatch(async () =>
+    {
+        EditorPreviewCapabilities.ClearCapabilityCache();
+        var paths = EditorOptionalRuntimePaths.Resolve();
+        string adapter = $"ui-dims-gpu-{Guid.NewGuid():N}";
+        EditorPreviewSettingsWindow? clampedDialog = null;
+        EditorPreviewSettingsWindow? nullRuntimeDialog = null;
+        EditorPreviewSettingsWindow? fallbackOnlyDialog = null;
+        try
+        {
+            // 1. Clamped capabilities (4096x2880) take precedence over unclamped 5K runtime (5120x2880).
+            var stale720 = new EditorPreviewCapabilities(SpatialUpscalingAvailable: true)
+            {
+                AdapterName = adapter,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            EditorPreviewCapabilities.CacheObserved(paths, adapter, 1280, 720, stale720);
+
+            var clampedCaps = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = adapter,
+                QueryWidth = EditorPreviewCapabilities.MaxDisplayDimension,
+                QueryHeight = 2880
+            };
+            var runtime5k = new EditorPreviewRuntimeInfo(adapter, false, 5120, 2880);
+            var clampedVm = new EditorPreviewSettingsViewModel(EditorPreferences.DefaultPreviewQuality, capabilities: null, runtime: runtime5k, capabilitiesPending: true);
+            clampedDialog = new EditorPreviewSettingsWindow(clampedVm, (_, _) => Task.FromResult(clampedCaps));
+            clampedDialog.Show();
+            await UntilAsync(() => clampedVm.CapabilitiesReady);
+
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, EditorPreviewCapabilities.MaxDisplayDimension, 2880, out var cachedClamped));
+            Assert.Same(clampedCaps, cachedClamped);
+
+            // Refresh uses capabilities.QueryWidth/Height (4096x2880), invalidating stale 720p while keeping clamped entry.
+            var refreshBtn = clampedDialog.FindControl<Button>("RefreshCapabilitiesButton")!;
+            refreshBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await UntilAsync(() => clampedVm.CapabilitiesReady);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, 720, out _));
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, EditorPreviewCapabilities.MaxDisplayDimension, 2880, out var refreshedClamped));
+            Assert.Same(clampedCaps, refreshedClamped);
+
+            clampedDialog.Close();
+            Dispatcher.UIThread.RunJobs();
+
+            // 2. runtime == null still caches when capabilities carry valid QueryWidth/QueryHeight.
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            string nullRuntimeAdapter = $"ui-null-runtime-{Guid.NewGuid():N}";
+            var nullRuntimeCaps = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = nullRuntimeAdapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+            var nullRuntimeVm = new EditorPreviewSettingsViewModel(EditorPreferences.DefaultPreviewQuality, capabilities: null, runtime: null, capabilitiesPending: true);
+            nullRuntimeDialog = new EditorPreviewSettingsWindow(nullRuntimeVm, (_, _) => Task.FromResult(nullRuntimeCaps));
+            nullRuntimeDialog.Show();
+            await UntilAsync(() => nullRuntimeVm.CapabilitiesReady);
+
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, nullRuntimeAdapter, 1920, 1080, out var cachedNullRuntime));
+            Assert.Same(nullRuntimeCaps, cachedNullRuntime);
+
+            nullRuntimeDialog.Close();
+            Dispatcher.UIThread.RunJobs();
+
+            // 3. CacheFallbackFailuresOnly skips duplicate write on success, but caches synthesized exception failure.
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            string modeAdapter = $"ui-mode-gpu-{Guid.NewGuid():N}";
+            var modeRuntime = new EditorPreviewRuntimeInfo(modeAdapter, false, 1280, 720);
+            bool throwOnNext = false;
+            var modeVm = new EditorPreviewSettingsViewModel(EditorPreferences.DefaultPreviewQuality, capabilities: null, runtime: modeRuntime, capabilitiesPending: true);
+            fallbackOnlyDialog = new EditorPreviewSettingsWindow(modeVm, (_, _) =>
+                throwOnNext
+                    ? Task.FromException<EditorPreviewCapabilities>(new InvalidOperationException("Simulated probe failure"))
+                    : Task.FromResult(new EditorPreviewCapabilities(SpatialUpscalingAvailable: true)
+                    {
+                        AdapterName = modeAdapter,
+                        QueryWidth = 1280,
+                        QueryHeight = 720
+                    }))
+            {
+                CapabilitiesCacheMode = PreviewCapabilitiesWindowCacheMode.CacheFallbackFailuresOnly
+            };
+            fallbackOnlyDialog.Show();
+            await UntilAsync(() => modeVm.CapabilitiesReady);
+            Assert.Equal(0, EditorPreviewCapabilities.CapabilityCacheCount);
+
+            throwOnNext = true;
+            var modeRefreshBtn = fallbackOnlyDialog.FindControl<Button>("RefreshCapabilitiesButton")!;
+            modeRefreshBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await UntilAsync(() => modeVm.CapabilitiesReady);
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, modeAdapter, 1280, 720, out var failedCached));
+            Assert.NotNull(failedCached?.DeviceUnavailableReason);
+        }
+        finally
+        {
+            clampedDialog?.Close();
+            nullRuntimeDialog?.Close();
+            fallbackOnlyDialog?.Close();
             Dispatcher.UIThread.RunJobs();
             EditorPreviewCapabilities.ClearCapabilityCache();
         }
@@ -439,7 +838,7 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
 
             var qualityButton = window.FindControl<Button>("ViewportQualityButton")!;
 
-            // 1. Open at 640x360 -> probes once, XeSS unavailable.
+            // 1. Open at 640x360 -> probes once, XeSS unavailable; override mock must NOT leak into global static cache.
             qualityButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var dialog1 = await WaitForOwnedDialogAsync<EditorPreviewSettingsWindow>(window);
             try
@@ -448,6 +847,7 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
                 Assert.Single(queriedSizes);
                 Assert.Equal((640, 360, false), queriedSizes[0]);
                 Assert.DoesNotContain(dialog1.ViewModel.TemporalModes, mode => mode.Contains("XeSS", StringComparison.Ordinal));
+                Assert.Equal(0, EditorPreviewCapabilities.CapabilityCacheCount);
             }
             finally
             {
@@ -463,6 +863,7 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
                 Dispatcher.UIThread.RunJobs();
                 Assert.True(dialog2.ViewModel.CapabilitiesReady);
                 Assert.Single(queriedSizes);
+                Assert.Equal(0, EditorPreviewCapabilities.CapabilityCacheCount);
             }
             finally
             {
@@ -486,11 +887,111 @@ public sealed class EditorPreviewCapabilitiesCacheTests : IAsyncDisposable
                 Assert.Equal(2, queriedSizes.Count);
                 Assert.Equal((1280, 720, false), queriedSizes[1]);
                 Assert.Contains(dialog3.ViewModel.TemporalModes, mode => mode.Contains("XeSS", StringComparison.Ordinal));
+                Assert.Equal(0, EditorPreviewCapabilities.CapabilityCacheCount);
             }
             finally
             {
                 dialog3.Close();
                 await UntilAsync(() => !window.OwnedWindows.Contains(dialog3));
+            }
+        }
+        finally
+        {
+            if (window is not null)
+            {
+                foreach (var owned in window.OwnedWindows.ToArray()) owned.Close();
+                window.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+            EditorPreviewCapabilities.ClearCapabilityCache();
+        }
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(20), Token);
+
+    [Fact]
+    public async Task EditorWindowProductionCacheBranchServesPerResolutionEntriesWithoutOverride() => await session.Dispatch(async () =>
+    {
+        EditorWindow? window = null;
+        try
+        {
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            var paths = EditorOptionalRuntimePaths.Resolve();
+            var caps640 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                FsrStatus: ViewFsrRuntimeStatus.ContextCreated,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = "ProdBranch-GPU",
+                QueryWidth = 640,
+                QueryHeight = 360
+            };
+            var caps1280 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                FsrStatus: ViewFsrRuntimeStatus.ContextCreated,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = "ProdBranch-GPU",
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            // Headless suspended viewport reports null AdapterName -> seed static cache via production TryGetCached keys.
+            EditorPreviewCapabilities.CacheObserved(paths, adapterName: null, 640, 360, caps640);
+            EditorPreviewCapabilities.CacheObserved(paths, adapterName: null, 1280, 720, caps1280);
+
+            window = new EditorWindow(persistPreferences: false)
+            {
+                Width = 960,
+                Height = 600
+            };
+            Assert.Null(window.PreviewCapabilitiesQueryOverride);
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            viewport.IsSuspended = true;
+            viewport.Width = 640;
+            viewport.Height = 360;
+            window.DataContext = new EditorShellViewModel();
+            window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            var qualityButton = window.FindControl<Button>("ViewportQualityButton")!;
+
+            // 1. Open at 640x360 -> hits static TryGetCached immediately (no override, no hardware probe), XeSS omitted.
+            qualityButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var dialog1 = await WaitForOwnedDialogAsync<EditorPreviewSettingsWindow>(window);
+            try
+            {
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(dialog1.ViewModel.CapabilitiesReady);
+                Assert.False(dialog1.ViewModel.IsProbingCapabilities);
+                Assert.DoesNotContain(dialog1.ViewModel.TemporalModes, mode => mode.Contains("XeSS", StringComparison.Ordinal));
+            }
+            finally
+            {
+                dialog1.Close();
+                await UntilAsync(() => !window.OwnedWindows.Contains(dialog1));
+            }
+
+            // 2. Resize viewport to 1280x720 -> hits distinct static cache entry immediately, XeSS available.
+            window.Width = 1600;
+            window.Height = 1000;
+            viewport.Width = 1280;
+            viewport.Height = 720;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            qualityButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var dialog2 = await WaitForOwnedDialogAsync<EditorPreviewSettingsWindow>(window);
+            try
+            {
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(dialog2.ViewModel.CapabilitiesReady);
+                Assert.False(dialog2.ViewModel.IsProbingCapabilities);
+                Assert.Contains(dialog2.ViewModel.TemporalModes, mode => mode.Contains("XeSS", StringComparison.Ordinal));
+            }
+            finally
+            {
+                dialog2.Close();
+                await UntilAsync(() => !window.OwnedWindows.Contains(dialog2));
             }
         }
         finally
