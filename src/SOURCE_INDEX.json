@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-17T23:15:38.8868127Z",
+    "generatedAtUtc":  "2026-12-17T23:41:27.7462014Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -2444,8 +2444,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  42052,
-                      "sha256":  "7a09b03c9aa46650b7fa3dd53acf41d764ef3234a13026c992aef9f96425199d",
+                      "bytes":  42029,
+                      "sha256":  "b8914b258b2ec7ef8c5bcbe0523cc6b8fb2df64e167a4ea1122f9793e3b99c5d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -2769,8 +2769,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  66791,
-                      "sha256":  "d3023928e5003c8689b95c9ea127afd55113afba9b9226dbb2e379a9cc403aee",
+                      "bytes":  66371,
+                      "sha256":  "05d0aff0736cdd2bd9ef9145e8300b82e218807349059d7c6c616e96589419ed",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -2782,8 +2782,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  33360,
-                      "sha256":  "117a4276e36a1106d6e6894f51e9fe71160f82ea775a1a573bf1f28fd4383583",
+                      "bytes":  33394,
+                      "sha256":  "397177c52c081cae687c4aca4cb8a20d8b46616c75feee476384c751ab0e07ea",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -2821,60 +2821,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  19653,
-                      "sha256":  "2b11556ed931d5c25368158525264f7e90ee5152bdd3007a11c52cdfc7d368de",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "src/Mda.App/EditorProjectWorkspace.PluginApi.Service.cs",
-                      "project":  "Mda.App",
-                      "role":  "product",
-                      "productModule":  "GUI",
-                      "relatedProductModules":  [
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  29774,
-                      "sha256":  "f720efc8d8fc08111e4d2c3bdd7c43ce78e0f56d921b926c7398a6e0be82e538",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "src/Mda.App/EditorProjectWorkspace.PluginApi.Snapshots.cs",
-                      "project":  "Mda.App",
-                      "role":  "product",
-                      "productModule":  "GUI",
-                      "relatedProductModules":  [
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  50041,
-                      "sha256":  "764e991086c31c031a044db4657c2c0aa96f5f355057a61ca09e26279ad421a9",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "src/Mda.App/EditorProjectWorkspace.PluginApi.Storage.cs",
-                      "project":  "Mda.App",
-                      "role":  "product",
-                      "productModule":  "GUI",
-                      "relatedProductModules":  [
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  8269,
-                      "sha256":  "17d31ca2860143f5d0077380ec540b66ac96f5c3054049a231fb491aff97b1e8",
-                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
-                  },
-                  {
-                      "path":  "src/Mda.App/EditorProjectWorkspace.PluginApi.Transaction.cs",
-                      "project":  "Mda.App",
-                      "role":  "product",
-                      "productModule":  "GUI",
-                      "relatedProductModules":  [
-                                                    "GUI"
-                                                ],
-                      "kind":  "csharp",
-                      "bytes":  72588,
-                      "sha256":  "2bf48367e038028acb73da48a6f0b0227fc89ff259cf21b1383203a640047b1e",
+                      "bytes":  13537,
+                      "sha256":  "5c94e54b371569ef2c355a78eb2343837936fcb3667d4ed82ebc48e6953af313",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4214,6 +4162,58 @@
                       "kind":  "csharp",
                       "bytes":  1180,
                       "sha256":  "58b433ef6af55fb1a22ca469a0b54dd412ad3028ba6bcecff83e2a8289c56570",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.App/WorkspacePluginStagedTransaction.cs",
+                      "project":  "Mda.App",
+                      "role":  "product",
+                      "productModule":  "GUI",
+                      "relatedProductModules":  [
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  66562,
+                      "sha256":  "f3bb462571ba844b92ac3f2b2c76f2bb0b003dbb9012b285074172b544d0b905",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.App/WorkspacePluginStorageBackend.cs",
+                      "project":  "Mda.App",
+                      "role":  "product",
+                      "productModule":  "GUI",
+                      "relatedProductModules":  [
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  7741,
+                      "sha256":  "4399326b9f75051ef398f47050d223d10966cf47c0a11e944cc9084876de66d8",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.App/WorkspacePluginTransactionCoordinator.cs",
+                      "project":  "Mda.App",
+                      "role":  "product",
+                      "productModule":  "GUI",
+                      "relatedProductModules":  [
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  51634,
+                      "sha256":  "0e6f222f1379a5b57c2f7cf4db29c6cf5a078b4787629ede399f9d58406c555f",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.App/WorkspaceSnapshotBuilder.cs",
+                      "project":  "Mda.App",
+                      "role":  "product",
+                      "productModule":  "GUI",
+                      "relatedProductModules":  [
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  52592,
+                      "sha256":  "98011db037647ad88d96862cd5e3e3b202775bc5a769f937ac6c5db346920763",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
