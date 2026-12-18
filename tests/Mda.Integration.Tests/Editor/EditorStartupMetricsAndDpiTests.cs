@@ -149,7 +149,8 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 Assert.Equal(metrics.Phases, laterMetrics.Phases);
 
                 // Verify sanitized diagnostic JSON output against strict allow-list schema (no paths/usernames/hardcoded fields).
-                await PumpUntilAsync(() => File.Exists(metricsPath), app.StartupWindow);
+                await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                Assert.True(File.Exists(metricsPath));
                 string jsonText = File.ReadAllText(metricsPath);
                 using var doc = AssertSanitizedDiagnosticJson(jsonText, tempRoot);
                 Assert.Equal("Ready", doc.RootElement.GetProperty("finalPhase").GetString());
@@ -161,6 +162,7 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
             }
             finally
             {
+                if (app is not null) await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
                 CleanupStartup(app, desktop);
                 DeleteTempDirectory(tempRoot);
             }
@@ -715,8 +717,9 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 Assert.Null(failedMetrics.EditorReadyMilliseconds);
                 Assert.Equal(0d, Assert.Single(failedMetrics.Phases, p => p.Phase == EditorStartupPhase.Failed).DurationMilliseconds, 6);
 
-                // Deferred export runs after failure UI presentation and includes brand stop milestones.
-                await PumpUntilAsync(() => File.Exists(metricsPath), app.StartupWindow);
+                // Off-UI-thread export completes after failure UI presentation and includes brand stop milestones.
+                await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                Assert.True(File.Exists(metricsPath));
                 string jsonText = File.ReadAllText(metricsPath);
                 using var doc = AssertSanitizedDiagnosticJson(jsonText, tempRoot);
                 Assert.Equal("Failed", doc.RootElement.GetProperty("finalPhase").GetString());
@@ -741,6 +744,7 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
             }
             finally
             {
+                if (app is not null) await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
                 CleanupStartup(app, desktop);
                 DeleteTempDirectory(tempRoot);
             }
@@ -895,6 +899,212 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
             DeleteTempDirectory(tempRoot);
         }
     }
+
+    [Theory]
+    [InlineData("Ready")]
+    [InlineData("Failed")]
+    [InlineData("Cancelled")]
+    public async Task DiagnosticMetricsExportRunsOffUiThreadAcrossReadyFailedAndCancelledPaths(string terminalPhaseName) =>
+        await session.Dispatch(async () =>
+        {
+            var expectedPhase = Enum.Parse<EditorStartupPhase>(terminalPhaseName);
+            string tempRoot = CreateTempDirectory($"off-ui-export-{terminalPhaseName.ToLowerInvariant()}");
+            string metricsPath = Path.Combine(tempRoot, "nested", "startup-metrics.json");
+            int uiThreadId = Environment.CurrentManagedThreadId;
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var viewportGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowWriteFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int writeCallCount = 0;
+            int writerThreadId = -1;
+            bool writerHadUiAccess = true;
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    MetricsOutputPath = metricsPath,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = async (_, _, cancellationToken) =>
+                    {
+                        await viewportGate.Task.WaitAsync(cancellationToken);
+                        if (expectedPhase == EditorStartupPhase.Failed)
+                            throw new InvalidOperationException("Simulated viewport failure for off-UI export test.");
+                    }
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.MetricsWriterForTesting = (destination, snapshot) =>
+                {
+                    Interlocked.Increment(ref writeCallCount);
+                    Volatile.Write(ref writerThreadId, Environment.CurrentManagedThreadId);
+                    Volatile.Write(ref writerHadUiAccess, Dispatcher.UIThread.CheckAccess());
+                    writerStarted.TrySetResult();
+                    Assert.True(allowWriteFinish.Task.Wait(PumpTimeout), "Timed out waiting for test export release gate.");
+                    return EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, snapshot);
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 60;
+                PumpFrames(app.StartupWindow);
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+                clock.Milliseconds = 240;
+
+                if (expectedPhase == EditorStartupPhase.Cancelled)
+                    app.StartupWindow.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.None, null);
+                else
+                    viewportGate.TrySetResult();
+
+                await PumpUntilAsync(() => app.Phase == expectedPhase, app.StartupWindow);
+                await writerStarted.Task.WaitAsync(PumpTimeout, Token);
+
+                // While simulated disk I/O is blocked on the background worker, the UI thread stays responsive.
+                Assert.False(app.MetricsExportTask.IsCompleted);
+                bool uiResponsiveWhileExportBlocked = false;
+                await Dispatcher.UIThread.InvokeAsync(() => uiResponsiveWhileExportBlocked = true);
+                Assert.True(uiResponsiveWhileExportBlocked);
+
+                if (expectedPhase == EditorStartupPhase.Ready)
+                {
+                    Assert.Same(app.EditorWindow, desktop.MainWindow);
+                    Assert.False(app.StartupWindow.IsVisible);
+                }
+                else if (expectedPhase == EditorStartupPhase.Failed)
+                {
+                    Assert.True(app.StartupWindow.FindControl<StackPanel>("FailureContent")!.IsVisible);
+                    // Closing the failure dialog afterward must remain idempotent and never export twice.
+                    app.StartupWindow.Close();
+                    Dispatcher.UIThread.RunJobs();
+                }
+                else
+                {
+                    Assert.False(app.StartupWindow.IsVisible);
+                    await PumpUntilAsync(() => desktop.ShutdownCount == 1, app.StartupWindow);
+                }
+
+                allowWriteFinish.TrySetResult();
+                await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+
+                Assert.Equal(TaskStatus.RanToCompletion, app.MetricsExportTask.Status);
+                Assert.Equal(1, Volatile.Read(ref writeCallCount));
+                Assert.NotEqual(uiThreadId, Volatile.Read(ref writerThreadId));
+                Assert.False(Volatile.Read(ref writerHadUiAccess));
+                Assert.True(File.Exists(metricsPath));
+
+                string jsonText = File.ReadAllText(metricsPath);
+                using var doc = AssertSanitizedDiagnosticJson(jsonText, tempRoot);
+                Assert.Equal(terminalPhaseName, doc.RootElement.GetProperty("finalPhase").GetString());
+                return true;
+            }
+            finally
+            {
+                allowWriteFinish.TrySetResult();
+                if (app is not null) await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiagnosticMetricsExportFailuresDoNotBlockUiOrSurfaceUnobservedExceptions(bool throwFromWriter) =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory(throwFromWriter ? "export-throw" : "export-dir-fail");
+            // Pointing at an existing directory guarantees a real file-write failure without spawning external processes.
+            string destinationPath = throwFromWriter ? Path.Combine(tempRoot, "throws.json") : tempRoot;
+            int uiThreadId = Environment.CurrentManagedThreadId;
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            int writeCallCount = 0;
+            int writerThreadId = -1;
+            bool writerHadUiAccess = true;
+            var unobservedErrors = new List<Exception>();
+            void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+            {
+                lock (unobservedErrors) unobservedErrors.Add(args.Exception);
+                args.SetObserved();
+            }
+
+            TaskScheduler.UnobservedTaskException += OnUnobserved;
+            EditorStartupApplication? app = null;
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    MetricsOutputPath = destinationPath,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, _) =>
+                    {
+                        clock.Milliseconds = 160;
+                        return Task.CompletedTask;
+                    }
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.MetricsWriterForTesting = (path, snapshot) =>
+                {
+                    Interlocked.Increment(ref writeCallCount);
+                    Volatile.Write(ref writerThreadId, Environment.CurrentManagedThreadId);
+                    Volatile.Write(ref writerHadUiAccess, Dispatcher.UIThread.CheckAccess());
+                    if (throwFromWriter) throw new IOException("Simulated diagnostic metrics write failure.");
+                    return EditorStartupMetricsRecorder.TryWriteDiagnosticJson(path, snapshot);
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 50;
+                PumpFrames(app.StartupWindow);
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+                await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+
+                Assert.Same(app.EditorWindow, desktop.MainWindow);
+                Assert.False(app.StartupWindow.IsVisible);
+                Assert.Equal(TaskStatus.RanToCompletion, app.MetricsExportTask.Status);
+                Assert.False(app.MetricsExportTask.IsFaulted);
+                Assert.Equal(1, Volatile.Read(ref writeCallCount));
+                Assert.NotEqual(uiThreadId, Volatile.Read(ref writerThreadId));
+                Assert.False(Volatile.Read(ref writerHadUiAccess));
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                lock (unobservedErrors)
+                    Assert.DoesNotContain(unobservedErrors, e => e.ToString().Contains("Simulated diagnostic metrics write failure.", StringComparison.Ordinal));
+                return true;
+            }
+            finally
+            {
+                if (app is not null) await app.MetricsExportTask.WaitAsync(PumpTimeout, Token);
+                TaskScheduler.UnobservedTaskException -= OnUnobserved;
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
 
     [Fact]
     public async Task LiveReducedMotionToggleDuringStartupUpdatesMetricsSnapshot() =>

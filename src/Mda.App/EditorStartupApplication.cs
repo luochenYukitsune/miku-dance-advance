@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -53,7 +54,9 @@ internal sealed partial class EditorStartupApplication
     private EditorWindow? observedEditor;
     private EditorViewportHost? observedViewport;
     private EditorShellViewModel? workspace;
-    private bool workspaceAttached, completed, closed, lifetimeExited, metricsExported;
+    private bool workspaceAttached, completed, closed, lifetimeExited;
+    private int metricsExported;
+    private volatile Task metricsExportTask = Task.CompletedTask;
 
     private EditorStartupApplication(IEditorStartupLifetime desktop, EditorStartupConfiguration? configuration = null)
     {
@@ -85,6 +88,8 @@ internal sealed partial class EditorStartupApplication
     internal EditorStartupWindow StartupWindow => startup;
     internal EditorWindow? EditorWindow => editor;
     internal EditorStartupMetricsSnapshot Metrics => metrics.Snapshot();
+    internal Task MetricsExportTask => metricsExportTask;
+    internal Func<string, EditorStartupMetricsSnapshot, bool>? MetricsWriterForTesting { get; set; }
     internal event EventHandler? Changed;
 
     internal static void Start(IClassicDesktopStyleApplicationLifetime desktop, EditorStartupConfiguration? configuration = null) =>
@@ -192,7 +197,7 @@ internal sealed partial class EditorStartupApplication
             DetachMetricsHooks();
             editor.Activate();
             startup.Close();
-            TryExportMetrics(deferUntilAfterRender: true);
+            TryExportMetrics();
             // Recovery choices belong to the visible, fully initialized editor. Errors here
             // retain the editor and its copies rather than re-entering startup failure cleanup.
             await editor.ReviewRecoveryAsync();
@@ -219,7 +224,7 @@ internal sealed partial class EditorStartupApplication
             }
             SetPhase(EditorStartupPhase.Failed);
             DetachMetricsHooks();
-            TryExportMetrics(deferUntilAfterRender: true);
+            TryExportMetrics();
         }
         finally
         {
@@ -417,21 +422,30 @@ internal sealed partial class EditorStartupApplication
             ? configuration.MetricsOutputPath
             : Environment.GetEnvironmentVariable(EditorStartupMetricsRecorder.EnvironmentOutputPathVariable);
 
-    private void TryExportMetrics(bool deferUntilAfterRender = false)
+    private void TryExportMetrics()
     {
-        if (metricsExported) return;
-        metricsExported = true;
+        if (Interlocked.Exchange(ref metricsExported, 1) != 0) return;
         string? destination = ResolveMetricsOutputPath(configuration);
         if (string.IsNullOrWhiteSpace(destination)) return;
         var snapshot = metrics.Snapshot();
-        if (deferUntilAfterRender)
+        var writer = MetricsWriterForTesting ?? EditorStartupMetricsRecorder.TryWriteDiagnosticJson;
+        metricsExportTask = Task.Run(() => WriteMetricsOffUiThread(destination, snapshot, writer));
+    }
+
+    private static bool WriteMetricsOffUiThread(
+        string destination,
+        EditorStartupMetricsSnapshot snapshot,
+        Func<string, EditorStartupMetricsSnapshot, bool> writer)
+    {
+        try
         {
-            Dispatcher.UIThread.Post(
-                () => EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, snapshot),
-                DispatcherPriority.Background);
-            return;
+            return writer(destination, snapshot);
         }
-        EditorStartupMetricsRecorder.TryWriteDiagnosticJson(destination, snapshot);
+        catch (Exception error)
+        {
+            Trace.TraceWarning("MDA startup metrics export skipped: {0}", error.GetType().Name);
+            return false;
+        }
     }
 
     private void SetPhase(EditorStartupPhase phase)
