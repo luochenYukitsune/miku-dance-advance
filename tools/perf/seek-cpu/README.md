@@ -78,6 +78,30 @@ if ($LASTEXITCODE) { throw 'Check failed' }
 - 保留第 1.5 帧，先读第 4 帧末点 (21848,9,1)，释放控制器后才经旧照描边首读末点 (21845.5,9,0.375)，再核旧照全部表面顶点。`successorZ` 和 `retainedZ` 分别记录这两个点的 Z。
 - `truncated` 只截去 PMX 最后一个字节。末尾零关节计数占 4 字节，错误字段应为 `joints.count`，相对偏移为完整 PMX 长度减 4。此时 VMD 尚未读取，两条流仍然打开。
 
+## PMA 工程打包探测与加载
+
+构建后运行 `dotnet $probe open`。成功输出一行 JSON，校验失败返回 1，额外参数返回 2。全程不计时，须先设置指向独占缓存的绝对路径 `ModernCacheRoot`。
+
+- 临时工作目录严格限定在 `$env:ModernCacheRoot/seek-cpu/tmp-open-<guid>`，显式配置 PMA 保存与加载缓存目录，不接触系统 `%TEMP%`，并在 `finally` 块彻底删除，同时核对加载释放后解包目录已被清理。
+- 复用动态球（单骨、质量 1、零阻尼、无地面、共享 BepuMmd、重力 Y 为 −225）及四帧动作，在内存写入源 PMX/VMD 后经 `PmaProjectStore.Save` 打包为 `.pma`，先以 `PmaProjectStore.InspectPackageFormat` 探测封装格式为 `mmd-modern-pma`，再分别通过原生提供者和转发计数提供者执行 `PmaProjectStore.Load`。
+- 核对加载时完成 120 步物理初始化，第 0 帧快照骨心与三顶点高度满足精确 binary32 位型 `C2D2E001`（区别于实数闭式舍入结果），推进 1 帧后满足 124 步位型 `C2E23001`，保留的第 0 帧快照在推进和关闭后仍保持不变，跟踪后端仅释放一次且关闭后拒绝读取。
+
+## 离线 60fps 导出预演
+
+构建后运行 `dotnet $probe export-cpu`。成功输出一行 JSON，校验失败返回 1，额外参数返回 2。全程不计时，无图像或编码器依赖。
+
+- 使用动态球工程会话（动作时长 22 帧）和 `OfflineFrameRunner.RunProjectAsync`，配置 60fps、`startFrame = 15`、`endFrame = 22`、`physicsPreRollFrames = 15`（共 15 帧输出、15 帧物理预演、88 个 120Hz 步进，加上 `Seek(0)` 的 120 步初始化共 208 步）。
+- 分别运行 `serial`（`overlapCapture = false`）与 `overlap`（`overlapCapture = true`），逐帧核对输出索引、呈现时间、采样源帧、骨矩阵与精确 binary32 顶点及顶点字节 SHA-256，校验两路逐帧完全一致、保留帧在会话关闭后不变，并通过转发计数器证明初始与 Seek 重建的两个后端各自仅释放一次且关闭后拒绝使用。
+- 另以 `endFrame = DurationFrames + 1`（23）构造越界计划，验证 `RunProjectAsync` 抛出 `ArgumentOutOfRangeException`，不触发采集回调且不重建物理世界。
+
+## 双骨单关节延迟蒙皮长跑稳态
+
+构建后运行 `dotnet $probe long-run`。成功输出一行 JSON，校验失败返回 1，额外参数返回 2。严禁使用 `Stopwatch` 或输出任何耗时字段。
+
+- 复用 `Pendulum` 两球一六自由度关节夹具（共享 BepuMmd、重力 Y 为 −98、无地面）并开启 `DeferVertexSkinningToRenderer = true`。从第 0 帧稳定 120 步后，连续热身 60 帧，再执行 4 个连续稳态窗、每窗 300 帧（共 1260 帧、累计 5160 步）。
+- 逐帧只核对延迟变形输入、骨矩阵、锚点与关节运动，不触发 CPU 顶点物化，校验全程及关闭后 `SceneDeformation.CpuMaterializations` 增量为 0。
+- 热身结束与每窗末尾执行 FullGC 核对堆留存，校验各窗相对基线的堆留存漂移绝对值均不超过 256 KiB，且四窗按线程分配字节不存在严格单调膨胀或超上限增长；关闭后验证会话与后端拒绝使用且仅释放一次。
+
 ## 离线报告与功能验证
 
 构建后运行 `& ./tools/perf/seek-cpu/Test-Report.ps1`。脚本从 `check` 取得真实的检查行，用固定 ticks 合成 JSONL，逐例调用 `report`，不调用 `sample`。例如在 2000 Hz 下，定位序列 [18, 2, 6, 4, 10] 排序换算后是 [1, 2, 3, 5, 9] ms，均值 4，最大 9，p50、p95、p99 分别是 3、8.2、8.84。另验显式稳定化、单个零值、截断、错序、检查失败及异常退出等。合成值只检验算法。
