@@ -56,7 +56,11 @@ public sealed class UnifiedCommandCoordinator : IDisposable
     private readonly CanonicalJsonOptions _jsonOptions;
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _executionGate = new(1, 1);
-    private int _disposed;
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly Lock _lifecycleLock = new();
+    private int _activeCount;
+    private bool _disposing;
+    private bool _resourcesDisposed;
 
     public UnifiedCommandCoordinator(
         ICommandExecutionTarget target,
@@ -83,66 +87,75 @@ public sealed class UnifiedCommandCoordinator : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(envelope);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        EnterSubmission();
 
-        if (!envelope.TryValidate(out CommandError? validationError))
+        try
         {
-            return CommandResultEnvelope.Failure(
-                envelope.ProtocolVersion,
-                envelope.CommandId,
-                validationError!,
-                _revisionState.Current,
-                _timeProvider.GetUtcNow());
-        }
-
-        if (!CanonicalJsonHasher.TryCanonicalizeAndHash(
-            envelope.PayloadJson,
-            out CanonicalJsonDigest payloadDigest,
-            out CommandError? payloadError,
-            _jsonOptions))
-        {
-            return CommandResultEnvelope.Failure(
-                envelope.ProtocolVersion,
-                envelope.CommandId,
-                payloadError!,
-                _revisionState.Current,
-                _timeProvider.GetUtcNow());
-        }
-
-        string requestHash = CanonicalJsonHasher.ComputeCommandRequestHash(envelope, payloadDigest.CanonicalJson);
-        CommandLedgerAcquisition acquisition = _ledger.Acquire(
-            envelope.CommandId,
-            requestHash,
-            envelope.CallerId,
-            envelope.Scopes);
-
-        switch (acquisition.Kind)
-        {
-            case CommandLedgerAcquisitionKind.ReplayedCompleted:
-                return acquisition.FrozenResult!;
-
-            case CommandLedgerAcquisitionKind.RejectedUnauthorized:
-            case CommandLedgerAcquisitionKind.RejectedConflict:
+            if (!envelope.TryValidate(out CommandError? validationError))
+            {
                 return CommandResultEnvelope.Failure(
                     envelope.ProtocolVersion,
                     envelope.CommandId,
-                    acquisition.Error!,
+                    validationError!,
                     _revisionState.Current,
                     _timeProvider.GetUtcNow());
+            }
 
-            case CommandLedgerAcquisitionKind.JoinedInFlight:
-                return await WaitForJoinedInFlightAsync(envelope, acquisition.InFlightTask!, cancellationToken)
-                    .ConfigureAwait(false);
+            if (!CanonicalJsonHasher.TryCanonicalizeAndHash(
+                envelope.PayloadJson,
+                out CanonicalJsonDigest payloadDigest,
+                out CommandError? payloadError,
+                _jsonOptions))
+            {
+                return CommandResultEnvelope.Failure(
+                    envelope.ProtocolVersion,
+                    envelope.CommandId,
+                    payloadError!,
+                    _revisionState.Current,
+                    _timeProvider.GetUtcNow());
+            }
 
-            case CommandLedgerAcquisitionKind.AcquiredAsLeader:
-                return await ExecuteAsLeaderAsync(
-                    envelope,
-                    payloadDigest.CanonicalJson,
-                    acquisition.LeaseId,
-                    cancellationToken).ConfigureAwait(false);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposing), this);
 
-            default:
-                throw new InvalidOperationException($"Unsupported ledger acquisition kind '{acquisition.Kind}'.");
+            string requestHash = CanonicalJsonHasher.ComputeCommandRequestHash(envelope, payloadDigest.CanonicalJson);
+            CommandLedgerAcquisition acquisition = _ledger.Acquire(
+                envelope.CommandId,
+                requestHash,
+                envelope.CallerId,
+                envelope.Scopes);
+
+            switch (acquisition.Kind)
+            {
+                case CommandLedgerAcquisitionKind.ReplayedCompleted:
+                    return acquisition.FrozenResult!;
+
+                case CommandLedgerAcquisitionKind.RejectedUnauthorized:
+                case CommandLedgerAcquisitionKind.RejectedConflict:
+                    return CommandResultEnvelope.Failure(
+                        envelope.ProtocolVersion,
+                        envelope.CommandId,
+                        acquisition.Error!,
+                        _revisionState.Current,
+                        _timeProvider.GetUtcNow());
+
+                case CommandLedgerAcquisitionKind.JoinedInFlight:
+                    return await WaitForJoinedInFlightAsync(envelope, acquisition.InFlightTask!, cancellationToken)
+                        .ConfigureAwait(false);
+
+                case CommandLedgerAcquisitionKind.AcquiredAsLeader:
+                    return await ExecuteAsLeaderAsync(
+                        envelope,
+                        payloadDigest.CanonicalJson,
+                        acquisition.LeaseId,
+                        cancellationToken).ConfigureAwait(false);
+
+                default:
+                    throw new InvalidOperationException($"Unsupported ledger acquisition kind '{acquisition.Kind}'.");
+            }
+        }
+        finally
+        {
+            ReleaseLifecycleRef();
         }
     }
 
@@ -156,8 +169,57 @@ public sealed class UnifiedCommandCoordinator : IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        bool firstDispose = false;
+        lock (_lifecycleLock)
+        {
+            if (!_disposing)
+            {
+                _disposing = true;
+                _activeCount++;
+                firstDispose = true;
+            }
+        }
+
+        if (!firstDispose)
+            return;
+
+        try
+        {
+            _disposeCts.Cancel();
+        }
+        finally
+        {
+            ReleaseLifecycleRef();
+        }
+    }
+
+    private void EnterSubmission()
+    {
+        lock (_lifecycleLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposing, this);
+            _activeCount++;
+        }
+    }
+
+    private void ReleaseLifecycleRef()
+    {
+        bool shouldDisposeResources = false;
+        lock (_lifecycleLock)
+        {
+            _activeCount--;
+            if (_disposing && _activeCount == 0 && !_resourcesDisposed)
+            {
+                _resourcesDisposed = true;
+                shouldDisposeResources = true;
+            }
+        }
+
+        if (shouldDisposeResources)
+        {
+            _disposeCts.Dispose();
             _executionGate.Dispose();
+        }
     }
 
     private async Task<CommandResultEnvelope> WaitForJoinedInFlightAsync(
@@ -190,11 +252,35 @@ public sealed class UnifiedCommandCoordinator : IDisposable
         CommandExecutionContext? context = null;
         bool targetInvoked = false;
         bool committed = false;
+        bool abandonedForDisposal = false;
 
         try
         {
-            await _executionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            gateAcquired = true;
+            if (Volatile.Read(ref _disposing))
+            {
+                abandonedForDisposal = true;
+                throw AbandonForDisposal(envelope, leaseId);
+            }
+
+            try
+            {
+                using CancellationTokenSource waitCts = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken,
+                    _disposeCts.Token);
+                await _executionGate.WaitAsync(waitCts.Token).ConfigureAwait(false);
+                gateAcquired = true;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && _disposeCts.IsCancellationRequested)
+            {
+                abandonedForDisposal = true;
+                throw AbandonForDisposal(envelope, leaseId);
+            }
+
+            if (Volatile.Read(ref _disposing))
+            {
+                abandonedForDisposal = true;
+                throw AbandonForDisposal(envelope, leaseId);
+            }
 
             ProjectRevision currentRevision = _revisionState.Current;
             if (!_revisionState.MatchesExpected(envelope.DocumentId, envelope.ExpectedRevision))
@@ -247,6 +333,10 @@ public sealed class UnifiedCommandCoordinator : IDisposable
 
             return frozenReceipt;
         }
+        catch (ObjectDisposedException) when (abandonedForDisposal)
+        {
+            throw;
+        }
         catch (OperationCanceledException ex) when (!committed)
         {
             string? rollbackNote = targetInvoked && context is not null
@@ -285,6 +375,21 @@ public sealed class UnifiedCommandCoordinator : IDisposable
             if (gateAcquired)
                 _executionGate.Release();
         }
+    }
+
+    private ObjectDisposedException AbandonForDisposal(CommandEnvelope envelope, long leaseId)
+    {
+        var disposedReceipt = CommandResultEnvelope.Failure(
+            envelope.ProtocolVersion,
+            envelope.CommandId,
+            new CommandError(
+                CommandErrorCode.Cancelled,
+                "Command coordinator was disposed before command execution started."),
+            _revisionState.Current,
+            _timeProvider.GetUtcNow());
+
+        _ledger.AbandonInFlight(envelope.CommandId, leaseId, disposedReceipt);
+        return new ObjectDisposedException(GetType().FullName, "Command coordinator was disposed before command execution started.");
     }
 
     private ProjectRevision ApplyRevisionTransition(CommandTargetOutcome outcome, ProjectRevision currentRevision)

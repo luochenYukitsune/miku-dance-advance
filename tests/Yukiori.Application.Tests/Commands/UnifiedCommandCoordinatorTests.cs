@@ -593,6 +593,149 @@ public sealed class UnifiedCommandCoordinatorTests
         }
     }
 
+    [Fact]
+    public async Task DisposeWhileActiveQueuedAndSingleFlightJoinersArePendingDrainsSafelyWithZeroHangs()
+    {
+        CancellationToken testCt = TestContext.Current.CancellationToken;
+        var activeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseActive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int executionCount = 0;
+
+        var target = new DelegateTarget(
+            executeAsync: async (ctx, ct) =>
+            {
+                Interlocked.Increment(ref executionCount);
+                if (ctx.Envelope.CommandId == "cmd-active")
+                {
+                    activeEntered.TrySetResult();
+                    await releaseActive.Task.WaitAsync(ct);
+                }
+
+                return new CommandTargetOutcome($"{{\"executed\":\"{ctx.Envelope.CommandId}\"}}");
+            },
+            rollbackAsync: (_, _, _) => ValueTask.CompletedTask);
+
+        var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc-1", 0));
+        var scopes = CommandScopeSet.Of("scene.write");
+
+        var cmdActive = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-active", "scene.edit", "caller-1", scopes, "doc-1", 0, "{\"a\":1.0}");
+        var cmdActiveJoiner = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-active", "scene.edit", "caller-1", scopes, "doc-1", 0, "{\"a\":1}");
+        var cmdQueued = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-queued", "scene.edit", "caller-1", scopes, "doc-1", payloadJson: "{\"b\":2.0}");
+        var cmdQueuedJoiner = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-queued", "scene.edit", "caller-1", scopes, "doc-1", payloadJson: "{\"b\":2}");
+        var cmdAfterDispose = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-after-dispose", "scene.edit", "caller-1", scopes, "doc-1", payloadJson: "{\"c\":3}");
+
+        // 1. Start active leader and wait until it holds the serial execution gate.
+        Task<CommandResultEnvelope> activeLeaderTask = coordinator.SubmitAsync(cmdActive, testCt);
+        await activeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), testCt);
+
+        // 2. Attach a single-flight joiner to the active leader.
+        Task<CommandResultEnvelope> activeJoinerTask = coordinator.SubmitAsync(cmdActiveJoiner, testCt);
+
+        // 3. Enqueue a second distinct leader waiting on the execution gate, plus its single-flight joiner.
+        Task<CommandResultEnvelope> queuedLeaderTask = coordinator.SubmitAsync(cmdQueued, testCt);
+        Assert.True(coordinator.Ledger.TryGetState("cmd-queued", out CommandLedgerEntryState queuedState));
+        Assert.Equal(CommandLedgerEntryState.InFlight, queuedState);
+
+        Task<CommandResultEnvelope> queuedJoinerTask = coordinator.SubmitAsync(cmdQueuedJoiner, testCt);
+        Assert.Equal(2, coordinator.Ledger.InFlightCount);
+
+        // 4. Concurrently dispose the coordinator (also verify idempotent repeated Dispose()).
+        coordinator.Dispose();
+        coordinator.Dispose();
+
+        // 5. Queued leader must wake immediately with ObjectDisposedException and release its single-flight joiner.
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => queuedLeaderTask.WaitAsync(TimeSpan.FromSeconds(5), testCt));
+
+        CommandResultEnvelope queuedJoinerResult = await queuedJoinerTask.WaitAsync(TimeSpan.FromSeconds(5), testCt);
+        Assert.False(queuedJoinerResult.Succeeded);
+        Assert.Equal(CommandErrorCode.Cancelled, queuedJoinerResult.Error?.Code);
+        Assert.False(coordinator.Ledger.TryGetState("cmd-queued", out _));
+
+        // 6. Any new submission after Dispose() must immediately throw ObjectDisposedException.
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => coordinator.SubmitAsync(cmdAfterDispose, testCt));
+        Assert.False(coordinator.Ledger.TryGetState("cmd-after-dispose", out _));
+
+        // 7. Release the active leader; it must commit, publish, and release the gate WITHOUT throwing ObjectDisposedException.
+        releaseActive.TrySetResult();
+
+        CommandResultEnvelope[] activeResults = await Task.WhenAll(activeLeaderTask, activeJoinerTask)
+            .WaitAsync(TimeSpan.FromSeconds(5), testCt);
+
+        Assert.True(activeResults[0].Succeeded);
+        Assert.False(activeResults[0].ReplayedFromLedger);
+        Assert.Equal(new ProjectRevision("doc-1", 1), activeResults[0].Revision);
+
+        Assert.True(activeResults[1].Succeeded);
+        Assert.True(activeResults[1].ReplayedFromLedger);
+        Assert.True(activeResults[0].HasSameReceiptPayload(activeResults[1]));
+
+        Assert.Equal(1, Volatile.Read(ref executionCount));
+        Assert.Equal(1, coordinator.EventStream.LatestSequence);
+        Assert.Equal(0, coordinator.Ledger.InFlightCount);
+        Assert.Equal(1, coordinator.Ledger.CompletedCount);
+        Assert.True(coordinator.TryGetCompletedReceipt("cmd-active", "caller-1", scopes, out CommandResultEnvelope? storedReceipt, out CommandError? lookupError));
+        Assert.Null(lookupError);
+        Assert.NotNull(storedReceipt);
+        Assert.True(activeResults[0].HasSameReceiptPayload(storedReceipt));
+    }
+
+    [Fact]
+    public async Task DisposeInvokedFromEventCallbackAndAfterIdleRejectsNewSubmissionsWithoutDeadlock()
+    {
+        CancellationToken testCt = TestContext.Current.CancellationToken;
+        var activeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseActive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int executionCount = 0;
+
+        var target = new DelegateTarget(
+            executeAsync: async (ctx, ct) =>
+            {
+                Interlocked.Increment(ref executionCount);
+                if (ctx.Envelope.CommandId == "cmd-cb-1")
+                {
+                    activeEntered.TrySetResult();
+                    await releaseActive.Task.WaitAsync(ct);
+                }
+
+                return new CommandTargetOutcome("{}");
+            },
+            rollbackAsync: (_, _, _) => ValueTask.CompletedTask);
+
+        var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc-1", 0));
+        var scopes = CommandScopeSet.Of("scene.write");
+        bool callbackDisposed = false;
+
+        using IDisposable sub = coordinator.EventStream.Subscribe(_ =>
+        {
+            coordinator.Dispose();
+            callbackDisposed = true;
+        });
+
+        var cmd1 = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-cb-1", "scene.edit", "caller-1", scopes, "doc-1", 0, "{}");
+        var cmd2 = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-cb-2", "scene.edit", "caller-1", scopes, "doc-1", payloadJson: "{}");
+        var cmd3 = new CommandEnvelope(CommandProtocolVersion.V1, "cmd-cb-3", "scene.edit", "caller-1", scopes, "doc-1", payloadJson: "{}");
+
+        Task<CommandResultEnvelope> firstTask = coordinator.SubmitAsync(cmd1, testCt);
+        await activeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), testCt);
+
+        Task<CommandResultEnvelope> queuedTask = coordinator.SubmitAsync(cmd2, testCt);
+        releaseActive.TrySetResult();
+
+        CommandResultEnvelope firstResult = await firstTask.WaitAsync(TimeSpan.FromSeconds(5), testCt);
+        Assert.True(firstResult.Succeeded);
+        Assert.True(callbackDisposed);
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => queuedTask.WaitAsync(TimeSpan.FromSeconds(5), testCt));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => coordinator.SubmitAsync(cmd3, testCt));
+        Assert.Equal(1, Volatile.Read(ref executionCount));
+        Assert.Equal(0, coordinator.Ledger.InFlightCount);
+
+        // Fresh idle coordinator immediately rejects submissions after Dispose().
+        var idleCoordinator = new UnifiedCommandCoordinator(new RecordingTarget(), new ProjectRevisionState("doc-2", 0));
+        idleCoordinator.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => idleCoordinator.SubmitAsync(cmd3, testCt));
+    }
+
     private static string BuildNestedArray(int depth)
     {
         var sb = new StringBuilder(depth * 2 + 1);

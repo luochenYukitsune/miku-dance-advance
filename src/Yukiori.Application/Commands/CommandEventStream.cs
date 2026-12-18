@@ -81,11 +81,13 @@ public sealed class CommandEventStream
     private readonly object _publishGate = new();
     private readonly CommandEvent?[] _ringBuffer;
     private readonly List<Subscription> _subscriptions = [];
+    private readonly Queue<PendingDelivery> _pendingDeliveries = new();
     private readonly Action<CommandEvent, Exception>? _onSubscriberError;
     private long _latestSequence;
     private int _retainedCount;
     private int _writeIndex;
     private long _subscriberFaultCount;
+    private bool _isDelivering;
 
     public CommandEventStream(
         int ringBufferCapacity = DefaultRingBufferCapacity,
@@ -164,7 +166,7 @@ public sealed class CommandEventStream
         lock (_publishGate)
         {
             CommandEvent publishedEvent;
-            Subscription[] snapshot;
+            bool shouldDrain;
 
             lock (_stateLock)
             {
@@ -184,13 +186,54 @@ public sealed class CommandEventStream
                 if (_retainedCount < _ringBuffer.Length)
                     _retainedCount++;
 
-                snapshot = _subscriptions.Count == 0 ? [] : _subscriptions.ToArray();
+                Subscription[] snapshot = _subscriptions.Count == 0 ? [] : _subscriptions.ToArray();
+                _pendingDeliveries.Enqueue(new PendingDelivery(publishedEvent, snapshot));
+
+                shouldDrain = !_isDelivering;
+                if (shouldDrain)
+                    _isDelivering = true;
             }
 
-            foreach (Subscription subscription in snapshot)
-                subscription.TryDeliver(publishedEvent);
+            if (shouldDrain)
+                DrainPendingDeliveries();
 
             return publishedEvent;
+        }
+    }
+
+    private void DrainPendingDeliveries()
+    {
+        bool clearedDeliveringFlag = false;
+        try
+        {
+            while (true)
+            {
+                PendingDelivery delivery;
+                lock (_stateLock)
+                {
+                    if (_pendingDeliveries.Count == 0)
+                    {
+                        _isDelivering = false;
+                        clearedDeliveringFlag = true;
+                        return;
+                    }
+
+                    delivery = _pendingDeliveries.Dequeue();
+                }
+
+                foreach (Subscription subscription in delivery.Snapshot)
+                    subscription.TryDeliver(delivery.Event);
+            }
+        }
+        finally
+        {
+            if (!clearedDeliveringFlag)
+            {
+                lock (_stateLock)
+                {
+                    _isDelivering = false;
+                }
+            }
         }
     }
 
@@ -265,6 +308,8 @@ public sealed class CommandEventStream
             // Isolate diagnostic hook errors so event delivery cannot break callers or other subscribers.
         }
     }
+
+    private readonly record struct PendingDelivery(CommandEvent Event, Subscription[] Snapshot);
 
     private sealed class Subscription : IDisposable
     {

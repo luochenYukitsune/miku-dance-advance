@@ -192,4 +192,239 @@ public sealed class ProjectRevisionAndEventStreamTests
         Assert.Equal(2, stream.SubscriberFaultCount);
         Assert.Equal(2, reportedErrors.Count);
     }
+
+    [Fact]
+    public void ReentrantPublishInsideCallbackPreservesStrictMonotonicOrderAcrossMultipleSubscribers()
+    {
+        var stream = new CommandEventStream(ringBufferCapacity: 16);
+        var receivedSub1 = new List<long>();
+        var receivedSub2 = new List<long>();
+        var receivedSub3 = new List<long>();
+        var globalDeliveryTrace = new List<(string Subscriber, long Sequence)>();
+
+        using IDisposable s1 = stream.Subscribe(evt =>
+        {
+            receivedSub1.Add(evt.Sequence);
+            globalDeliveryTrace.Add(("s1", evt.Sequence));
+
+            if (evt.Sequence == 1)
+            {
+                CommandEvent nested2 = stream.Publish(
+                    "cmd-2",
+                    "scene.edit",
+                    new ProjectRevision("doc-1", 2),
+                    RevisionMutationKind.Apply,
+                    "{}",
+                    FixedUtc.AddSeconds(2));
+                Assert.Equal(2, nested2.Sequence);
+            }
+            else if (evt.Sequence == 2)
+            {
+                CommandEvent nested4 = stream.Publish(
+                    "cmd-4",
+                    "scene.edit",
+                    new ProjectRevision("doc-1", 4),
+                    RevisionMutationKind.Apply,
+                    "{}",
+                    FixedUtc.AddSeconds(4));
+                Assert.Equal(4, nested4.Sequence);
+            }
+        });
+
+        using IDisposable s2 = stream.Subscribe(evt =>
+        {
+            receivedSub2.Add(evt.Sequence);
+            globalDeliveryTrace.Add(("s2", evt.Sequence));
+
+            if (evt.Sequence == 1)
+            {
+                CommandEvent nested3 = stream.Publish(
+                    "cmd-3",
+                    "scene.edit",
+                    new ProjectRevision("doc-1", 3),
+                    RevisionMutationKind.Apply,
+                    "{}",
+                    FixedUtc.AddSeconds(3));
+                Assert.Equal(3, nested3.Sequence);
+            }
+        });
+
+        using IDisposable s3 = stream.Subscribe(evt =>
+        {
+            receivedSub3.Add(evt.Sequence);
+            globalDeliveryTrace.Add(("s3", evt.Sequence));
+
+            if (evt.Sequence == 3)
+            {
+                CommandEvent nested5 = stream.Publish(
+                    "cmd-5",
+                    "scene.edit",
+                    new ProjectRevision("doc-1", 5),
+                    RevisionMutationKind.Apply,
+                    "{}",
+                    FixedUtc.AddSeconds(5));
+                Assert.Equal(5, nested5.Sequence);
+            }
+        });
+
+        CommandEvent first = stream.Publish(
+            "cmd-1",
+            "scene.edit",
+            new ProjectRevision("doc-1", 1),
+            RevisionMutationKind.Apply,
+            "{}",
+            FixedUtc.AddSeconds(1));
+
+        Assert.Equal(1, first.Sequence);
+        Assert.Equal(5, stream.LatestSequence);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], receivedSub1);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], receivedSub2);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], receivedSub3);
+        Assert.Equal(
+            [1L, 1L, 1L, 2L, 2L, 2L, 3L, 3L, 3L, 4L, 4L, 4L, 5L, 5L, 5L],
+            globalDeliveryTrace.Select(item => item.Sequence).ToArray());
+
+        CommandEventReplayResult replay = stream.ReadSince(0);
+        Assert.False(replay.RequiresSnapshotResync);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], replay.Events.Select(e => e.Sequence).ToArray());
+
+        // Verify subsequent top-level publish still drains normally after nested drain completes.
+        CommandEvent sixth = stream.Publish(
+            "cmd-6",
+            "scene.edit",
+            new ProjectRevision("doc-1", 6),
+            RevisionMutationKind.Apply,
+            "{}",
+            FixedUtc.AddSeconds(6));
+        Assert.Equal(6, sixth.Sequence);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L, 6L], receivedSub1);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L, 6L], receivedSub2);
+        Assert.Equal([1L, 2L, 3L, 4L, 5L, 6L], receivedSub3);
+    }
+
+    [Fact]
+    public void ReentrantPublishWithFaultingSubscribersStillDrainsAllQueuedEventsInOrder()
+    {
+        var reportedErrors = new List<(long Sequence, string Message)>();
+        CommandEventStream? stream = null;
+        stream = new CommandEventStream(
+            ringBufferCapacity: 16,
+            onSubscriberError: (evt, ex) =>
+            {
+                reportedErrors.Add((evt.Sequence, ex.Message));
+                if (evt.Sequence == 1 && ex.Message == "sub1 boom on 1")
+                {
+                    stream!.Publish(
+                        "cmd-3-from-error-hook",
+                        "scene.edit",
+                        new ProjectRevision("doc-1", 3),
+                        RevisionMutationKind.Apply,
+                        "{}",
+                        FixedUtc.AddSeconds(3));
+                }
+            });
+
+        var healthyReceived = new List<long>();
+
+        using IDisposable s1 = stream.Subscribe(evt =>
+        {
+            if (evt.Sequence == 1)
+            {
+                stream.Publish(
+                    "cmd-2",
+                    "scene.edit",
+                    new ProjectRevision("doc-1", 2),
+                    RevisionMutationKind.Apply,
+                    "{}",
+                    FixedUtc.AddSeconds(2));
+                throw new InvalidOperationException("sub1 boom on 1");
+            }
+
+            if (evt.Sequence == 2)
+            {
+                stream.Publish(
+                    "cmd-4",
+                    "scene.edit",
+                    new ProjectRevision("doc-1", 4),
+                    RevisionMutationKind.Apply,
+                    "{}",
+                    FixedUtc.AddSeconds(4));
+                throw new InvalidOperationException("sub1 boom on 2");
+            }
+        });
+
+        using IDisposable s2 = stream.Subscribe(_ => throw new InvalidOperationException("sub2 always boom"));
+        using IDisposable s3 = stream.Subscribe(evt => healthyReceived.Add(evt.Sequence));
+
+        stream.Publish(
+            "cmd-1",
+            "scene.edit",
+            new ProjectRevision("doc-1", 1),
+            RevisionMutationKind.Apply,
+            "{}",
+            FixedUtc.AddSeconds(1));
+
+        Assert.Equal([1L, 2L, 3L, 4L], healthyReceived);
+        Assert.Equal(4, stream.LatestSequence);
+        Assert.Equal(6, stream.SubscriberFaultCount);
+        Assert.Equal(6, reportedErrors.Count);
+
+        CommandEventReplayResult replay = stream.ReadSince(0);
+        Assert.Equal([1L, 2L, 3L, 4L], replay.Events.Select(e => e.Sequence).ToArray());
+
+        // Subsequent publish still works after faulting reentrant drain.
+        stream.Publish(
+            "cmd-5",
+            "scene.edit",
+            new ProjectRevision("doc-1", 5),
+            RevisionMutationKind.Apply,
+            "{}",
+            FixedUtc.AddSeconds(5));
+        Assert.Equal([1L, 2L, 3L, 4L, 5L], healthyReceived);
+    }
+
+    [Fact]
+    public void ReentrantPublishWithUnsubscribeDeliversZeroLateCallbacksToDisposedSubscribers()
+    {
+        var stream = new CommandEventStream(ringBufferCapacity: 8);
+        var receivedSub1 = new List<long>();
+        var receivedSub2 = new List<long>();
+        var receivedSub3 = new List<long>();
+
+        IDisposable? s1 = null;
+        IDisposable? s2 = null;
+
+        s1 = stream.Subscribe(evt =>
+        {
+            receivedSub1.Add(evt.Sequence);
+            if (evt.Sequence == 1)
+            {
+                stream.Publish(
+                    "cmd-2",
+                    "scene.edit",
+                    new ProjectRevision("doc-1", 2),
+                    RevisionMutationKind.Apply,
+                    "{}",
+                    FixedUtc.AddSeconds(2));
+                s1?.Dispose();
+                s2?.Dispose();
+            }
+        });
+
+        s2 = stream.Subscribe(evt => receivedSub2.Add(evt.Sequence));
+        using IDisposable s3 = stream.Subscribe(evt => receivedSub3.Add(evt.Sequence));
+
+        stream.Publish(
+            "cmd-1",
+            "scene.edit",
+            new ProjectRevision("doc-1", 1),
+            RevisionMutationKind.Apply,
+            "{}",
+            FixedUtc.AddSeconds(1));
+
+        Assert.Equal([1L], receivedSub1);
+        Assert.Empty(receivedSub2);
+        Assert.Equal([1L, 2L], receivedSub3);
+        Assert.Equal(1, stream.ActiveSubscriberCount);
+    }
 }
