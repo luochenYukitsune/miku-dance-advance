@@ -267,21 +267,56 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SelectedMorphNode));
     }
 
-    /// <summary>Applies a pure read-only draft/keyframe/IK status snapshot onto all bone and morph nodes.</summary>
+    /// <summary>
+    /// Applies a pure read-only draft/keyframe/IK status snapshot onto all bone and morph nodes.
+    /// When no model is selected, always resets to <see cref="EditorModelBrowserStatusSnapshot.Empty"/>.
+    /// Passing <see langword="null"/> or <see cref="EditorModelBrowserStatusSnapshot.Empty"/> with a selected model
+    /// restores its static PMX status projection. Snapshots targeting another <see cref="EditorModelItem.ObjectId"/>
+    /// or containing out-of-range bone/morph indices are ignored so foreign state never pollutes the active model.
+    /// Snapshots with a <see langword="null"/> <see cref="EditorModelBrowserStatusSnapshot.ObjectId"/> are normalized
+    /// to the currently selected model's identity.
+    /// </summary>
     public void ApplyStatusProjection(EditorModelBrowserStatusSnapshot? snapshot)
     {
-        var boundModel = snapshot is null || ReferenceEquals(snapshot, EditorModelBrowserStatusSnapshot.Empty)
-            ? null
-            : SelectedModel is { } selected && (snapshot.ObjectId is null || snapshot.ObjectId == selected.ObjectId)
-                ? selected.PmxModel
-                : null;
-        ApplyStatusProjectionCore(snapshot, boundModel);
+        if (SelectedModel is not { } selected)
+        {
+            ApplyStatusProjectionCore(EditorModelBrowserStatusSnapshot.Empty, null);
+            return;
+        }
+
+        if (snapshot is null || ReferenceEquals(snapshot, EditorModelBrowserStatusSnapshot.Empty))
+        {
+            ApplyStatusProjectionCore(CreateStaticStatusProjection(selected), selected.PmxModel);
+            return;
+        }
+
+        if ((snapshot.ObjectId is { } id && id != selected.ObjectId)
+            || HasOutOfRangeStatusIndices(snapshot, selected.PmxModel))
+        {
+            return;
+        }
+
+        var normalized = snapshot.ObjectId is null
+            ? snapshot with { ObjectId = selected.ObjectId }
+            : snapshot;
+        ApplyStatusProjectionCore(normalized, selected.PmxModel);
     }
 
     private void ApplyStatusProjectionCore(EditorModelBrowserStatusSnapshot? snapshot, PmxModel? snapshotModel)
     {
-        _statusSnapshot = snapshot ?? EditorModelBrowserStatusSnapshot.Empty;
-        _statusSnapshotModel = ReferenceEquals(_statusSnapshot, EditorModelBrowserStatusSnapshot.Empty) ? null : snapshotModel;
+        var previousSnapshot = _statusSnapshot;
+        var previousModel = _statusSnapshotModel;
+        var nextSnapshot = snapshot ?? EditorModelBrowserStatusSnapshot.Empty;
+        var nextModel = ReferenceEquals(nextSnapshot, EditorModelBrowserStatusSnapshot.Empty) ? null : snapshotModel;
+        if (ReferenceEquals(previousSnapshot, nextSnapshot)
+            && ReferenceEquals(previousModel, nextModel)
+            && ReferenceEquals(nextSnapshot, EditorModelBrowserStatusSnapshot.Empty))
+        {
+            return;
+        }
+
+        _statusSnapshot = nextSnapshot;
+        _statusSnapshotModel = nextModel;
         ApplyStatusesToGroups(_allBoneGroups, isBone: true);
         ApplyStatusesToGroups(_allMorphGroups, isBone: false);
         if (!ReferenceEquals(BoneGroups, _allBoneGroups)) ApplyGroupRollups(BoneGroups);
@@ -292,12 +327,16 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
     /// <summary>Projects current draft, keyframe, and IK status indicators from <paramref name="animation"/> without mutating it.</summary>
     public void SyncStatusProjection(EditorAnimationViewModel? animation)
     {
-        var model = SelectedModel?.PmxModel;
-        var objectId = SelectedModel?.ObjectId;
+        if (SelectedModel is not { } selected)
+        {
+            ApplyStatusProjectionCore(EditorModelBrowserStatusSnapshot.Empty, null);
+            return;
+        }
+
         var snapshot = animation is not null
-            ? EditorModelBrowserStatusProjector.Project(animation, model, objectId)
-            : EditorModelBrowserStatusProjector.Project(model, effectiveMotion: null, currentFrame: 0, objectId: objectId);
-        ApplyStatusProjectionCore(snapshot, model);
+            ? EditorModelBrowserStatusProjector.Project(animation, selected.PmxModel, selected.ObjectId)
+            : CreateStaticStatusProjection(selected);
+        ApplyStatusProjectionCore(snapshot, selected.PmxModel);
     }
 
     /// <summary>Locates and expands the display group containing the currently selected bone or morph.</summary>
@@ -420,11 +459,7 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
             || !ReferenceEquals(_statusSnapshotModel, SelectedModel.PmxModel)
             || HasOutOfRangeStatusIndices(_statusSnapshot, SelectedModel.PmxModel))
         {
-            _statusSnapshot = EditorModelBrowserStatusProjector.Project(
-                SelectedModel.PmxModel,
-                effectiveMotion: null,
-                currentFrame: 0,
-                objectId: SelectedModel.ObjectId);
+            _statusSnapshot = CreateStaticStatusProjection(SelectedModel);
             _statusSnapshotModel = SelectedModel.PmxModel;
             snapshotChanged = true;
         }
@@ -437,8 +472,16 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
         if (snapshotChanged) OnPropertyChanged(nameof(StatusSnapshot));
     }
 
+    private static EditorModelBrowserStatusSnapshot CreateStaticStatusProjection(EditorModelItem selected) =>
+        EditorModelBrowserStatusProjector.Project(
+            selected.PmxModel,
+            effectiveMotion: null,
+            currentFrame: 0,
+            objectId: selected.ObjectId);
+
     private static bool HasOutOfRangeStatusIndices(EditorModelBrowserStatusSnapshot snapshot, PmxModel model)
     {
+        if (snapshot.BoneStatuses is null || snapshot.MorphStatuses is null) return true;
         foreach (int boneIndex in snapshot.BoneStatuses.Keys)
             if ((uint)boneIndex >= (uint)model.Bones.Count) return true;
         foreach (int morphIndex in snapshot.MorphStatuses.Keys)

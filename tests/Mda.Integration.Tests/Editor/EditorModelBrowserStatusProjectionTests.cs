@@ -546,6 +546,255 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
         finally { shell.Dispose(); }
     }, Token);
 
+    [Fact]
+    public async Task EmptySelectionSyncAndApplyStatusProjectionStayEmptyWithoutRedundantNotifications() => await session.Dispatch(() =>
+    {
+        var (shell, _) = CreateShellWithFixture();
+        try
+        {
+            shell.CurrentFrame = 5;
+            shell.Browser.HierarchyTab = 0;
+            shell.Browser.SelectedBoneIndex = 1;
+            shell.Animation.PositionX = 1.25m;
+            shell.Browser.HierarchyTab = 1;
+            shell.Browser.SelectedMorphIndex = 1;
+            shell.Animation.MorphWeight = 0.65m;
+            shell.Browser.SyncStatusProjection(shell.Animation);
+
+            var activeSnapshot = shell.Browser.StatusSnapshot;
+            Assert.NotEqual(EditorModelBrowserStatusSnapshot.Empty, activeSnapshot);
+            Assert.Equal(5, activeSnapshot.Frame);
+            Assert.NotEmpty(activeSnapshot.BoneStatuses);
+            Assert.NotEmpty(activeSnapshot.MorphStatuses);
+
+            int statusNotifications = 0;
+            shell.Browser.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorModelBrowserViewModel.StatusSnapshot))
+                    statusNotifications++;
+            };
+
+            // Clearing SelectedModel resets StatusSnapshot to Empty with exactly one notification.
+            shell.Browser.SelectedModel = null;
+            Assert.Equal(1, statusNotifications);
+            Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
+
+            // SyncStatusProjection(animation) must NOT fall back to animation.CurrentModel when SelectedModel is null.
+            shell.Browser.SyncStatusProjection(shell.Animation);
+            Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
+            Assert.Equal(1, statusNotifications);
+
+            shell.Browser.SyncStatusProjection(null);
+            Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
+            Assert.Equal(1, statusNotifications);
+
+            // ApplyStatusProjection must also enforce Empty when SelectedModel is null and suppress Empty->Empty noise.
+            shell.Browser.ApplyStatusProjection(activeSnapshot);
+            Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
+            Assert.Equal(1, statusNotifications);
+
+            shell.Browser.ApplyStatusProjection(null);
+            shell.Browser.ApplyStatusProjection(EditorModelBrowserStatusSnapshot.Empty);
+            Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, shell.Browser.StatusSnapshot);
+            Assert.Equal(1, statusNotifications);
+
+            // A freshly constructed browser with no model selected must also ignore animation/non-empty snapshots silently.
+            var emptyBrowser = new EditorModelBrowserViewModel();
+            int emptyNotifications = 0;
+            emptyBrowser.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorModelBrowserViewModel.StatusSnapshot))
+                    emptyNotifications++;
+            };
+            emptyBrowser.SyncStatusProjection(shell.Animation);
+            emptyBrowser.ApplyStatusProjection(activeSnapshot);
+            Assert.Equal(EditorModelBrowserStatusSnapshot.Empty, emptyBrowser.StatusSnapshot);
+            Assert.Equal(0, emptyNotifications);
+            return true;
+        }
+        finally { shell.Dispose(); }
+    }, Token);
+
+    [Fact]
+    public async Task ApplyStatusProjectionRejectsForeignActorAndOutOfRangeIndicesAndNormalizesNullObjectId() => await session.Dispatch(() =>
+    {
+        var (shell, actorA) = CreateShellWithFixture();
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        try
+        {
+            var browser = shell.Browser;
+            var modelA = browser.SelectedModel!.PmxModel;
+            var motionA = shell.Workspace.Motions.Single(item => item.ObjectId == actorA).Motion;
+
+            shell.CurrentFrame = 5;
+            browser.HierarchyTab = 0;
+            browser.SelectedBoneIndex = 1;
+            shell.Animation.PositionX = 1.0m;
+            browser.HierarchyTab = 1;
+            browser.SelectedMorphIndex = 1;
+            shell.Animation.MorphWeight = 0.7m;
+            browser.SyncStatusProjection(shell.Animation);
+
+            var baselineSnapshot = browser.StatusSnapshot;
+            Assert.Equal(actorA, baselineSnapshot.ObjectId);
+            Assert.Equal(5, baselineSnapshot.Frame);
+            Assert.True(FindLeaf(browser.BoneGroups, 0).HasKeyframeAtCurrentFrame);
+            Assert.False(FindLeaf(browser.BoneGroups, 0).HasDraft);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).HasDraft);
+            Assert.False(FindLeaf(browser.BoneGroups, 1).IsIkEnabledAtCurrentFrame);
+            Assert.False(FindLeaf(browser.BoneGroups, 3).HasStatusIndicator);
+            Assert.True(FindLeaf(browser.MorphGroups, 1).HasDraft);
+            Assert.False(FindLeaf(browser.MorphGroups, 2).HasStatusIndicator);
+
+            int statusNotifications = 0;
+            browser.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorModelBrowserViewModel.StatusSnapshot))
+                    statusNotifications++;
+            };
+
+            // 1. Foreign ObjectId snapshot must be rejected completely without painting any node on actorA.
+            var foreignSnapshot = new EditorModelBrowserStatusSnapshot(
+                Guid.NewGuid(),
+                Frame: 12,
+                BoneStatuses: new Dictionary<int, EditorElementStatus>
+                {
+                    [0] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null),
+                    [3] = new(HasDraft: true, HasKeyframeAtCurrentFrame: true, IsIkBone: true, IsIkEnabledAtCurrentFrame: false)
+                },
+                MorphStatuses: new Dictionary<int, EditorElementStatus>
+                {
+                    [2] = new(HasDraft: true, HasKeyframeAtCurrentFrame: true, IsIkBone: false, IsIkEnabledAtCurrentFrame: null)
+                });
+            browser.ApplyStatusProjection(foreignSnapshot);
+
+            Assert.Equal(0, statusNotifications);
+            Assert.Same(baselineSnapshot, browser.StatusSnapshot);
+            Assert.True(FindLeaf(browser.BoneGroups, 0).HasKeyframeAtCurrentFrame);
+            Assert.False(FindLeaf(browser.BoneGroups, 0).HasDraft);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).HasDraft);
+            Assert.False(FindLeaf(browser.BoneGroups, 1).IsIkEnabledAtCurrentFrame);
+            Assert.False(FindLeaf(browser.BoneGroups, 3).HasStatusIndicator);
+            Assert.False(FindLeaf(browser.MorphGroups, 2).HasStatusIndicator);
+            var legsGroup = browser.BoneGroups.Single(group => group.DisplayName == "足");
+            Assert.Equal(1, legsGroup.DraftChildCount);
+            Assert.Equal(0, legsGroup.KeyframeChildCount);
+            Assert.Equal(2, legsGroup.IkChildCount);
+
+            // 2. Out-of-range bone indices (high and negative) must be rejected atomically without partial pollution.
+            var highBoneSnapshot = new EditorModelBrowserStatusSnapshot(
+                actorA,
+                Frame: 9,
+                BoneStatuses: new Dictionary<int, EditorElementStatus>
+                {
+                    [3] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null),
+                    [modelA.Bones.Count] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null)
+                },
+                MorphStatuses: new Dictionary<int, EditorElementStatus>());
+            browser.ApplyStatusProjection(highBoneSnapshot);
+
+            var negativeBoneSnapshot = new EditorModelBrowserStatusSnapshot(
+                actorA,
+                Frame: 9,
+                BoneStatuses: new Dictionary<int, EditorElementStatus>
+                {
+                    [3] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null),
+                    [-1] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null)
+                },
+                MorphStatuses: new Dictionary<int, EditorElementStatus>());
+            browser.ApplyStatusProjection(negativeBoneSnapshot);
+
+            Assert.Equal(0, statusNotifications);
+            Assert.Same(baselineSnapshot, browser.StatusSnapshot);
+            Assert.False(FindLeaf(browser.BoneGroups, 3).HasStatusIndicator);
+
+            // 3. Out-of-range morph indices (high and negative, even with null ObjectId) must also be rejected atomically.
+            var highMorphSnapshot = new EditorModelBrowserStatusSnapshot(
+                ObjectId: null,
+                Frame: 9,
+                BoneStatuses: new Dictionary<int, EditorElementStatus>(),
+                MorphStatuses: new Dictionary<int, EditorElementStatus>
+                {
+                    [2] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null),
+                    [modelA.Morphs.Count] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null)
+                });
+            browser.ApplyStatusProjection(highMorphSnapshot);
+
+            var negativeMorphSnapshot = new EditorModelBrowserStatusSnapshot(
+                ObjectId: null,
+                Frame: 9,
+                BoneStatuses: new Dictionary<int, EditorElementStatus>(),
+                MorphStatuses: new Dictionary<int, EditorElementStatus>
+                {
+                    [2] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null),
+                    [-1] = new(HasDraft: true, HasKeyframeAtCurrentFrame: false, IsIkBone: false, IsIkEnabledAtCurrentFrame: null)
+                });
+            browser.ApplyStatusProjection(negativeMorphSnapshot);
+
+            Assert.Equal(0, statusNotifications);
+            Assert.Same(baselineSnapshot, browser.StatusSnapshot);
+            Assert.False(FindLeaf(browser.MorphGroups, 2).HasStatusIndicator);
+
+            // 4. Valid snapshot with null ObjectId is normalized to SelectedModel.ObjectId and survives localization switches.
+            var untaggedSnapshot = EditorModelBrowserStatusProjector.Project(
+                modelA,
+                motionA,
+                currentFrame: 5,
+                boneDraftIndices: new HashSet<int> { 3 },
+                morphDraftIndices: new HashSet<int> { 2 });
+            Assert.Null(untaggedSnapshot.ObjectId);
+
+            browser.ApplyStatusProjection(untaggedSnapshot);
+            Assert.Equal(1, statusNotifications);
+            Assert.Equal(actorA, browser.StatusSnapshot.ObjectId);
+            Assert.Equal(5, browser.StatusSnapshot.Frame);
+            Assert.True(FindLeaf(browser.BoneGroups, 3).HasDraft);
+            Assert.True(FindLeaf(browser.MorphGroups, 2).HasDraft);
+
+            foreach (string language in new[] { "en", "ja", "zh-CN" })
+            {
+                EditorLocalization.SetLanguage(language);
+                Assert.Equal(actorA, browser.StatusSnapshot.ObjectId);
+                Assert.Equal(5, browser.StatusSnapshot.Frame);
+                Assert.True(FindLeaf(browser.BoneGroups, 3).HasDraft);
+                Assert.True(FindLeaf(browser.MorphGroups, 2).HasDraft);
+            }
+
+            // 5. Passing null or Empty with a selected model restores static PMX flags consistently across localization switches.
+            browser.ApplyStatusProjection(null);
+            Assert.Equal(actorA, browser.StatusSnapshot.ObjectId);
+            Assert.Equal(0, browser.StatusSnapshot.Frame);
+            Assert.False(FindLeaf(browser.BoneGroups, 0).HasKeyframeAtCurrentFrame);
+            Assert.False(FindLeaf(browser.BoneGroups, 3).HasDraft);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).IsIkBone);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).IsIkEnabledAtCurrentFrame);
+            Assert.False(FindLeaf(browser.MorphGroups, 2).HasDraft);
+
+            EditorLocalization.SetLanguage("en");
+            Assert.Equal(actorA, browser.StatusSnapshot.ObjectId);
+            Assert.Equal(0, browser.StatusSnapshot.Frame);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).IsIkBone);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).IsIkEnabledAtCurrentFrame);
+
+            browser.ApplyStatusProjection(untaggedSnapshot);
+            Assert.Equal(5, browser.StatusSnapshot.Frame);
+            Assert.True(FindLeaf(browser.BoneGroups, 3).HasDraft);
+
+            browser.ApplyStatusProjection(EditorModelBrowserStatusSnapshot.Empty);
+            Assert.Equal(actorA, browser.StatusSnapshot.ObjectId);
+            Assert.Equal(0, browser.StatusSnapshot.Frame);
+            Assert.False(FindLeaf(browser.BoneGroups, 3).HasDraft);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).IsIkBone);
+            Assert.True(FindLeaf(browser.BoneGroups, 1).IsIkEnabledAtCurrentFrame);
+            return true;
+        }
+        finally
+        {
+            EditorLocalization.SetLanguage(previousLanguage);
+            shell.Dispose();
+        }
+    }, Token);
+
     private static EditorElementNode FindLeaf(IReadOnlyList<EditorElementNode> groups, int index)
         => groups.SelectMany(group => group.Children).Single(node => node.Index == index);
 
