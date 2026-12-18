@@ -76,15 +76,30 @@ public static class PmdPmxAdapter
             };
         }).ToArray();
         var ikByBone = new Dictionary<int, PmdIkChain>();
-        foreach (var ik in source.IkChains)
+        var ikLinkLayers = new int[source.Bones.Length]; Array.Fill(ikLinkLayers, -1);
+        for (int i = 0; i < source.IkChains.Length; i++)
         {
-            if (ik.BoneIndex < 0 || ik.BoneIndex >= source.Bones.Length || !ikByBone.TryAdd(ik.BoneIndex, ik))
+            var ik = source.IkChains[i];
+            if (ik is null || ik.BoneIndex < 0 || ik.BoneIndex >= source.Bones.Length
+                || ik.TargetBoneIndex < 0 || ik.TargetBoneIndex >= source.Bones.Length
+                || !float.IsFinite(ik.AngleLimit) || ik.AngleLimit < 0
+                || ik.Links is null
+                || !ikByBone.TryAdd(ik.BoneIndex, ik))
                 throw new InvalidDataException("Invalid or duplicate PMD IK controller.");
+            int ikLayer = source.Bones.Length + i;
+            foreach (int link in ik.Links)
+            {
+                if ((uint)link >= (uint)source.Bones.Length)
+                    throw new InvalidDataException("Invalid PMD IK link.");
+                ikLinkLayers[link] = Math.Max(ikLinkLayers[link], ikLayer);
+            }
         }
         var appendSources = new int[source.Bones.Length]; Array.Fill(appendSources, -1);
         for (int i = 0; i < source.Bones.Length; i++)
         {
             var b = source.Bones[i];
+            if (b.Parent < -1 || b.Parent >= source.Bones.Length || b.Parent == i)
+                throw new InvalidDataException("Invalid PMD bone parent.");
             int parent = b.Type switch { 5 => b.IkParent, 9 => b.TailIndex, _ => -1 };
             if (b.Type is 5 or 9)
             {
@@ -93,9 +108,9 @@ public static class PmdPmxAdapter
                 appendSources[i] = parent;
             }
         }
-        // Preserve IK-list order, and make inherited local rotations available before
-        // their recipients. Exact original PMD IK/append interleaving still needs a
-        // runtime golden comparison; this is a conversion into the shared PMX path.
+        // Preserve IK-list order (starting at Bones.Length so pure pre-IK append chains stay below),
+        // and ensure recipients of IK links or IK controllers evaluate strictly after the driving IK
+        // chain(s) so inherited local rotations observe solved IK poses in both Mmd and Saba schedules.
         var layers = new int[source.Bones.Length];
         for (int i = 0; i < source.IkChains.Length; i++) layers[source.IkChains[i].BoneIndex] = source.Bones.Length + i;
         var recipients = Enumerable.Range(0, source.Bones.Length).Select(_ => new List<int>()).ToArray();
@@ -107,9 +122,10 @@ public static class PmdPmxAdapter
         while (ready.TryDequeue(out int index))
         {
             visited++;
+            int sourceReadyLayer = Math.Max(layers[index], ikLinkLayers[index]);
             foreach (int recipient in recipients[index])
             {
-                layers[recipient] = Math.Max(layers[recipient], layers[index] + 1);
+                layers[recipient] = Math.Max(layers[recipient], sourceReadyLayer + 1);
                 if (--incoming[recipient] == 0) ready.Enqueue(recipient);
             }
         }
