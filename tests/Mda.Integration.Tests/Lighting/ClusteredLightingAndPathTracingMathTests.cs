@@ -271,6 +271,115 @@ public sealed class ClusteredLightingAndPathTracingMathTests
         var bgFrame = new OriginalFrameScene(baseFrame.Surface,
             options: baseFrame.Options! with { BackgroundColor = new Vector4(0.5f, 0.5f, 0.5f, 1f) }, materials: baseFrame.Materials, lighting: baseFrame.Lighting);
         Assert.Equal("BackgroundChanged", PathTracingHistoryKey.EvaluateResetReason(key0, PathTracingHistoryKey.Create(bgFrame, 640, 360, options), false));
+
+        // Interactive downsampling -> non-interactive full sampling resets history; same-budget or reverse does not.
+        var interactiveDownsampled = PathTracingHistoryKey.Create(baseFrame, 640, 360, options with { SamplesPerFrame = 4, InteractiveSamplesPerFrame = 1, Interactive = true });
+        var fullNonInteractive = PathTracingHistoryKey.Create(baseFrame, 640, 360, options with { SamplesPerFrame = 4, InteractiveSamplesPerFrame = 1, Interactive = false });
+        Assert.True(interactiveDownsampled.InteractiveDownsampled);
+        Assert.False(fullNonInteractive.InteractiveDownsampled);
+        Assert.Equal(PathTracingHistoryKey.InteractiveSampleUpgradeResetReason, PathTracingHistoryKey.EvaluateResetReason(interactiveDownsampled, fullNonInteractive, false));
+        Assert.Null(PathTracingHistoryKey.EvaluateResetReason(interactiveDownsampled, interactiveDownsampled, false));
+        Assert.Null(PathTracingHistoryKey.EvaluateResetReason(fullNonInteractive, interactiveDownsampled, false));
+    }
+
+    [Fact]
+    public void D3D12PathTracingHistoryDecisionResetsCappedInteractiveHistoryAndConvergesCleanly()
+    {
+        var baseFrame = CreateUnitTestFrame();
+
+        // 1) MaxAccumulatedFrames = 1: interactive 1 spp reaches cap, release to 4 spp MUST reset and trace.
+        var cap1Full = new PathTracingOptions(
+            ShadingMode: PathTracingShadingMode.Physical,
+            SamplesPerFrame: 4,
+            MaxBounces: 4,
+            ProgressiveAccumulation: true,
+            MaxAccumulatedFrames: 1,
+            InteractiveSamplesPerFrame: 1);
+        var cap1Interactive = cap1Full with { Interactive = true };
+
+        var f1 = D3D12PathTracingRenderer.EvaluateFrameHistory(baseFrame, 320, 180, cap1Interactive, capture: false, committedKey: null, committedAccumulatedFrames: 0);
+        Assert.True(f1.ResetHistory);
+        Assert.Equal("FirstFrame", f1.ResetReason);
+        Assert.False(f1.AlreadyConverged);
+        Assert.Equal(1, f1.EffectiveSamplesPerFrame);
+        Assert.Equal(1, f1.NextAccumulatedFrames);
+        Assert.True(f1.NextCommittedKey.InteractiveDownsampled);
+
+        var f2 = D3D12PathTracingRenderer.EvaluateFrameHistory(baseFrame, 320, 180, cap1Full, capture: false, f1.NextCommittedKey, f1.NextAccumulatedFrames);
+        Assert.True(f2.ResetHistory);
+        Assert.Equal(PathTracingHistoryKey.InteractiveSampleUpgradeResetReason, f2.ResetReason);
+        Assert.False(f2.AlreadyConverged);
+        Assert.Equal(4, f2.EffectiveSamplesPerFrame);
+        Assert.Equal(0, f2.PreviousAccumulatedFrames);
+        Assert.Equal(1, f2.NextAccumulatedFrames);
+        Assert.False(f2.NextCommittedKey.InteractiveDownsampled);
+
+        // Subsequent stationary full-sample request at cap must converge and skip tracing cleanly.
+        var f3 = D3D12PathTracingRenderer.EvaluateFrameHistory(baseFrame, 320, 180, cap1Full, capture: false, f2.NextCommittedKey, f2.NextAccumulatedFrames);
+        Assert.False(f3.ResetHistory);
+        Assert.Null(f3.ResetReason);
+        Assert.True(f3.AlreadyConverged);
+        Assert.Equal(4, f3.EffectiveSamplesPerFrame);
+        Assert.Equal(1, f3.NextAccumulatedFrames);
+
+        // Non-interactive camera change with MaxAccumulatedFrames = 1 must trace full samples immediately.
+        var movedCamera = baseFrame.Surface.Snapshot.Camera with { Eye = new Vector3(2, 10, -45) };
+        var movedFrame = new OriginalFrameScene(baseFrame.Surface,
+            options: baseFrame.Options! with { CameraOverride = movedCamera }, materials: baseFrame.Materials, lighting: baseFrame.Lighting);
+        var movedSingle = D3D12PathTracingRenderer.EvaluateFrameHistory(movedFrame, 320, 180, cap1Full, capture: false, f3.NextCommittedKey, f3.NextAccumulatedFrames);
+        Assert.True(movedSingle.ResetHistory);
+        Assert.Equal("CameraChanged", movedSingle.ResetReason);
+        Assert.False(movedSingle.AlreadyConverged);
+        Assert.Equal(4, movedSingle.EffectiveSamplesPerFrame);
+
+        // 2) Multi-frame cap (MaxAccumulatedFrames = 3): interactive frames reach cap 3, stay capped on extra
+        // interactive frames, then release resets and converges 1 -> 2 -> 3 at full 4 spp before stopping.
+        var cap3Full = cap1Full with { MaxAccumulatedFrames = 3 };
+        var cap3Interactive = cap3Full with { Interactive = true };
+        PathTracingHistoryKey? committedKey = null;
+        int accumulated = 0;
+        for (int i = 1; i <= 3; i++)
+        {
+            var step = D3D12PathTracingRenderer.EvaluateFrameHistory(baseFrame, 320, 180, cap3Interactive, capture: false, committedKey, accumulated);
+            Assert.False(step.AlreadyConverged);
+            Assert.Equal(1, step.EffectiveSamplesPerFrame);
+            Assert.Equal(i, step.NextAccumulatedFrames);
+            Assert.True(step.NextCommittedKey.InteractiveDownsampled);
+            committedKey = step.NextCommittedKey;
+            accumulated = step.NextAccumulatedFrames;
+        }
+
+        // Extra stationary interactive frame at cap skips tracing while preserving downsampled provenance.
+        var cappedInteractive = D3D12PathTracingRenderer.EvaluateFrameHistory(baseFrame, 320, 180, cap3Interactive, capture: false, committedKey, accumulated);
+        Assert.True(cappedInteractive.AlreadyConverged);
+        Assert.True(cappedInteractive.NextCommittedKey.InteractiveDownsampled);
+        committedKey = cappedInteractive.NextCommittedKey;
+        accumulated = cappedInteractive.NextAccumulatedFrames;
+
+        // Release to full sampling resets capped interactive history and converges cleanly to cap 3.
+        for (int i = 1; i <= 3; i++)
+        {
+            var step = D3D12PathTracingRenderer.EvaluateFrameHistory(baseFrame, 320, 180, cap3Full, capture: false, committedKey, accumulated);
+            Assert.Equal(i == 1, step.ResetHistory);
+            Assert.Equal(i == 1 ? PathTracingHistoryKey.InteractiveSampleUpgradeResetReason : null, step.ResetReason);
+            Assert.False(step.AlreadyConverged);
+            Assert.Equal(4, step.EffectiveSamplesPerFrame);
+            Assert.Equal(i, step.NextAccumulatedFrames);
+            Assert.False(step.NextCommittedKey.InteractiveDownsampled);
+            committedKey = step.NextCommittedKey;
+            accumulated = step.NextAccumulatedFrames;
+        }
+
+        // Converged full-sample history remains clean across a stationary interactive click + release.
+        var stationaryClick = D3D12PathTracingRenderer.EvaluateFrameHistory(baseFrame, 320, 180, cap3Interactive, capture: false, committedKey, accumulated);
+        Assert.False(stationaryClick.ResetHistory);
+        Assert.True(stationaryClick.AlreadyConverged);
+        Assert.False(stationaryClick.NextCommittedKey.InteractiveDownsampled);
+
+        var stationaryRelease = D3D12PathTracingRenderer.EvaluateFrameHistory(baseFrame, 320, 180, cap3Full, capture: false, stationaryClick.NextCommittedKey, stationaryClick.NextAccumulatedFrames);
+        Assert.False(stationaryRelease.ResetHistory);
+        Assert.True(stationaryRelease.AlreadyConverged);
+        Assert.Equal(3, stationaryRelease.NextAccumulatedFrames);
     }
 
     [Fact]

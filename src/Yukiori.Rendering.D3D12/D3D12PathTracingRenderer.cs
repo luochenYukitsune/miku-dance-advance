@@ -34,7 +34,12 @@ public sealed record D3D12PathTracingStatistics(
     RayGiDenoiser Denoiser,
     int Width,
     int Height,
-    int DispatchCount);
+    int DispatchCount)
+{
+    public bool CanContinueProgressiveAccumulation =>
+        PathTracingHistoryKey.CanContinueProgressiveAccumulation(
+            Active, ProgressiveAccumulation, AccumulatedFrames, MaxAccumulatedFrames, HistoryResetReason);
+}
 
 /// <summary>Full multi-bounce Monte Carlo path tracer supporting both DXR RayQuery 1.1 hardware
 /// ray tracing and Software BVH Compute fallback, with progressive accumulation, firefly clamping,
@@ -266,6 +271,70 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         invalidationReason = reason;
     }
 
+    internal readonly record struct FrameHistoryDecision(
+        PathTracingHistoryKey CurrentKey,
+        PathTracingHistoryKey NextCommittedKey,
+        string? ResetReason,
+        bool ResetHistory,
+        int EffectiveSamplesPerFrame,
+        int PreviousAccumulatedFrames,
+        int NextAccumulatedFrames,
+        bool AlreadyConverged);
+
+    internal static FrameHistoryDecision EvaluateFrameHistory(
+        OriginalFrameScene frame,
+        int width,
+        int height,
+        PathTracingOptions options,
+        bool capture,
+        PathTracingHistoryKey? committedKey,
+        int committedAccumulatedFrames,
+        string invalidationReason = "FirstFrame",
+        string? committedSkyHash = null,
+        string? currentSkyHash = null,
+        AutoEmissiveOptions? committedAutoEmissive = null,
+        AutoEmissiveOptions? currentAutoEmissive = null)
+    {
+        var currentKey = PathTracingHistoryKey.Create(frame, width, height, options);
+        if (capture && currentKey.InteractiveDownsampled)
+            currentKey = currentKey with { InteractiveDownsampled = false };
+
+        string? resetReason = committedKey is null && !options.ResetHistory && options.ProgressiveAccumulation
+            ? invalidationReason
+            : PathTracingHistoryKey.EvaluateResetReason(committedKey, currentKey, options.ResetHistory);
+        if (resetReason is null && options.ProgressiveAccumulation
+            && !string.Equals(committedSkyHash, currentSkyHash, StringComparison.Ordinal))
+            resetReason = "LightingChanged";
+        if (resetReason is null && options.ProgressiveAccumulation && committedAutoEmissive != currentAutoEmissive)
+            resetReason = "SceneMaterialChanged";
+        bool resetHistory = resetReason is not null;
+
+        bool interactiveMotion = !capture && (options.Interactive
+            || (options.ProgressiveAccumulation && options.MaxAccumulatedFrames > 1
+                && resetReason is "CameraChanged" or "SceneGeometryChanged" or "SceneMaterialChanged" or "LightingChanged"));
+        int effectiveSpp = interactiveMotion
+            ? Math.Min(options.SamplesPerFrame, options.InteractiveSamplesPerFrame)
+            : (capture ? options.SamplesPerFrame : options.EffectiveSamplesPerFrame);
+
+        int previousAccumulated = resetHistory ? 0 : committedAccumulatedFrames;
+        bool alreadyConverged = !resetHistory && options.ProgressiveAccumulation && previousAccumulated >= options.MaxAccumulatedFrames;
+        int nextAccumulated = alreadyConverged ? previousAccumulated : Math.Min(previousAccumulated + 1, options.MaxAccumulatedFrames);
+        // Preserve committed history provenance when alreadyConverged skips tracing so a stationary
+        // interactive click over already-converged full-sample history keeps clean history intact,
+        // while capped interactive history remains marked downsampled until upgraded.
+        var nextCommittedKey = alreadyConverged && committedKey is not null ? committedKey : currentKey;
+
+        return new FrameHistoryDecision(
+            CurrentKey: currentKey,
+            NextCommittedKey: nextCommittedKey,
+            ResetReason: resetReason,
+            ResetHistory: resetHistory,
+            EffectiveSamplesPerFrame: effectiveSpp,
+            PreviousAccumulatedFrames: previousAccumulated,
+            NextAccumulatedFrames: nextAccumulated,
+            AlreadyConverged: alreadyConverged);
+    }
+
     internal void Record(
         D3D12RecordingContext context,
         OriginalFrameScene frame,
@@ -296,23 +365,25 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         if (!useHardware && (!caps.Compute || caps.ShaderModel < 60 || !caps.CompilerAvailable))
             throw new NotSupportedException(caps.UnavailableReason ?? "Path tracing requires Shader Model 6.0 compute and DXC.");
 
-        var currentKey = PathTracingHistoryKey.Create(frame, width, height, options);
         string currentSkyHash = sky?.Descriptor.ComputeFullIdentityHash() ?? "off";
         var autoEmissive = frame.Options?.AutoEmissive ?? frame.Options?.ModernV2?.AutoEmissive;
-        string? resetReason = committedKey is null && !options.ResetHistory && options.ProgressiveAccumulation
-            ? invalidationReason
-            : PathTracingHistoryKey.EvaluateResetReason(committedKey, currentKey, options.ResetHistory);
-        if (resetReason is null && options.ProgressiveAccumulation && !string.Equals(committedSkyHash, currentSkyHash, StringComparison.Ordinal))
-            resetReason = "LightingChanged";
-        if (resetReason is null && options.ProgressiveAccumulation && committedAutoEmissive != autoEmissive)
-            resetReason = "SceneMaterialChanged";
-        bool resetHistory = resetReason is not null;
-
-        bool interactiveMotion = !capture && (options.Interactive
-            || (options.ProgressiveAccumulation && resetReason is "CameraChanged" or "SceneGeometryChanged" or "SceneMaterialChanged" or "LightingChanged"));
-        int effectiveSpp = interactiveMotion
-            ? Math.Min(options.SamplesPerFrame, options.InteractiveSamplesPerFrame)
-            : options.EffectiveSamplesPerFrame;
+        var decision = EvaluateFrameHistory(
+            frame,
+            width,
+            height,
+            options,
+            capture,
+            committedKey,
+            committedAccumulatedFrames,
+            invalidationReason,
+            committedSkyHash,
+            currentSkyHash,
+            committedAutoEmissive,
+            autoEmissive);
+        var currentKey = decision.CurrentKey;
+        string? resetReason = decision.ResetReason;
+        bool resetHistory = decision.ResetHistory;
+        int effectiveSpp = decision.EffectiveSamplesPerFrame;
 
         if (sceneSnapshot.Indices.Length == 0)
         {
@@ -342,7 +413,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 AccumulatedFrames: 1,
                 MaxAccumulatedFrames: options.MaxAccumulatedFrames,
                 HistoryReset: true,
-                HistoryResetReason: "EmptyScene",
+                HistoryResetReason: PathTracingHistoryKey.EmptySceneResetReason,
                 FireflyClamp: options.FireflyClamp,
                 Denoiser: options.Denoiser,
                 Width: width,
@@ -352,9 +423,9 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         }
 
         var buffers = AcquireHistoryBuffers(context, width, height);
-        int previousAccumulated = resetHistory ? 0 : committedAccumulatedFrames;
-        bool alreadyConverged = !resetHistory && options.ProgressiveAccumulation && previousAccumulated >= options.MaxAccumulatedFrames;
-        int nextAccumulated = alreadyConverged ? previousAccumulated : Math.Min(previousAccumulated + 1, options.MaxAccumulatedFrames);
+        int previousAccumulated = decision.PreviousAccumulatedFrames;
+        bool alreadyConverged = decision.AlreadyConverged;
+        int nextAccumulated = decision.NextAccumulatedFrames;
 
         string backendIdentity = runtime.IsWarp ? "PathTracing-SoftwareBVH-WARP" : "PathTracing-SoftwareBVH";
         int dispatches = 0;
@@ -597,7 +668,7 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
         output.Initialized = true;
         depth.Initialized = true;
 
-        pendingKey = currentKey;
+        pendingKey = decision.NextCommittedKey;
         pendingSkyHash = currentSkyHash;
         pendingAutoEmissive = autoEmissive;
         pendingAccumulatedFrames = nextAccumulated;
