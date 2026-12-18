@@ -496,29 +496,31 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
         else MorphWeight = 0;
     }
 
-    private async Task ApplyAsync(Func<MotionEditor, MotionEditPlan> prepare, string success, IReadOnlyList<KeyframeAddress> selection,
-        bool? registerBones = null)
+    private async Task<bool> ApplyAsync(Func<MotionEditor, MotionEditPlan> prepare, string success, IReadOnlyList<KeyframeAddress> selection,
+        bool? registerBones = null, Func<Guid, Action<bool>?>? customRegistrationHistory = null)
     {
-        if (!HasActor || IsBusy || CanMutateProject?.Invoke() == false || ValidateInput?.Invoke() == false) return;
+        if (!HasActor || IsBusy || CanMutateProject?.Invoke() == false || ValidateInput?.Invoke() == false) return false;
         isBusy = true; Changed(nameof(IsBusy)); RefreshCommands();
         var revision = contextRevision; var actor = objectId!.Value;
         try
         {
-            if (CommitMotion is null) { SetStatus("关键帧尚未连接工程保存，请先完成工程接线"); return; }
+            if (CommitMotion is null) { SetStatus("关键帧尚未连接工程保存，请先完成工程接线"); return false; }
             // Stage on an isolated editor: confirmation/commit failure cannot advance local history or motion.
             var staged = new MotionEditor(motion);
             var plan = prepare(staged);
             if (plan.Conflicts.Count != 0)
             {
-                if (ConfirmOverwriteAsync is null || !await ConfirmOverwriteAsync(plan)) { SetStatus("已取消覆盖关键帧"); return; }
+                if (ConfirmOverwriteAsync is null || !await ConfirmOverwriteAsync(plan)) { SetStatus("已取消覆盖关键帧"); return false; }
             }
-            if (revision != contextRevision || actor != objectId) { SetStatus("编辑对象已变化，请重新操作"); return; }
-            if (CanMutateProject?.Invoke() == false || ValidateInput?.Invoke() == false) return;
+            if (revision != contextRevision || actor != objectId) { SetStatus("编辑对象已变化，请重新操作"); return false; }
+            if (CanMutateProject?.Invoke() == false || ValidateInput?.Invoke() == false) return false;
             staged.Apply(plan, confirmOverwrite: plan.Conflicts.Count != 0);
-            if (staged.Revision == 0) return;
+            if (staged.Revision == 0) return false;
             var candidate = staged.ExportMotion();
-            preservingRegisterDrafts = registerBones.HasValue;
-            RegistrationHistory = registerBones is { } boneRegistration ? CreateRegistrationHistory(actor, boneRegistration) : null;
+            preservingRegisterDrafts = registerBones.HasValue || customRegistrationHistory is not null;
+            RegistrationHistory = customRegistrationHistory is not null
+                ? customRegistrationHistory(actor)
+                : registerBones is { } boneRegistration ? CreateRegistrationHistory(actor, boneRegistration) : null;
             try
             {
                 CommitMotion(actor, candidate);
@@ -528,8 +530,9 @@ public sealed partial class EditorAnimationViewModel : INotifyPropertyChanged
             finally { preservingRegisterDrafts = false; RegistrationHistory = null; }
             if (objectId == actor) SelectedKeyframes = selection;
             SetStatus(success);
+            return true;
         }
-        catch (Exception ex) { SetFailure("关键帧编辑失败：", ex); }
+        catch (Exception ex) { SetFailure("关键帧编辑失败：", ex); return false; }
         finally { isBusy = false; Changed(nameof(IsBusy)); RefreshCommands(); }
     }
 
