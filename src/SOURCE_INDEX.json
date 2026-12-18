@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T09:47:10.7954352Z",
+    "generatedAtUtc":  "2026-12-18T14:23:29.5069431Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,15 +58,15 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1824,
-                     "indexedCsharpAndProjectFiles":  1824,
+                     "expectedCsharpAndProjectFiles":  1825,
+                     "indexedCsharpAndProjectFiles":  1825,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  860,
+                     "srcCsharpAndProjectFiles":  861,
                      "testCsharpAndProjectFiles":  945,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
@@ -404,7 +404,7 @@
                                                    ],
                          "purpose":  "复用D3D12捕获与原生GPU呈现",
                          "status":  "first-milestone-verified; limited scope",
-                         "sourceAndProjectFileCount":  35,
+                         "sourceAndProjectFileCount":  36,
                          "projectReferences":  [
                                                    "src/Yukiori.ViewOutput/Yukiori.ViewOutput.csproj",
                                                    "src/Yukiori.Rendering.D3D12/Yukiori.Rendering.D3D12.csproj",
@@ -11463,8 +11463,8 @@
                                                     "视图模块"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  16078,
-                      "sha256":  "16725b8c0af58f49eb18a0ce99dbd882b679f328a21507c274de3b323d745dd5",
+                      "bytes":  11493,
+                      "sha256":  "f7c60baee0b5aed746f4fbfb624c6b983bb8ababbfc19fd150b9b6695e69eb00",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -11476,8 +11476,8 @@
                                                     "视图模块"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  2812,
-                      "sha256":  "ae46ccf9dc491ecafc6b3971b1ae8a2c5477bd5fc83a48ca22db19a24c5a76a6",
+                      "bytes":  1778,
+                      "sha256":  "089125717e0d9b248eed745f02acde61e41ec4b3acbedf4b3f6fce84d1735c87",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -11489,8 +11489,21 @@
                                                     "视图模块"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  13436,
-                      "sha256":  "28d80571defc6f72034734a2fe3994bdaa9239982f71fb5fca14a6321410f3ca",
+                      "bytes":  11524,
+                      "sha256":  "126ec6a2880d656b61375d5da9628efd190d873cefd0ca1a8c568db71ef251b2",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.ViewOutput.D3D12/MaterialBindings/D3D12GeneratedMaterialShared.cs",
+                      "project":  "Yukiori.ViewOutput.D3D12",
+                      "role":  "product",
+                      "productModule":  "视图模块",
+                      "relatedProductModules":  [
+                                                    "视图模块"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  14550,
+                      "sha256":  "9888582b90aca5e1fbe31adad727e3425f459c19ec258c24edfc981beb0433d5",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -11502,8 +11515,8 @@
                                                     "视图模块"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  2387,
-                      "sha256":  "b22403ba30789c7fb06f89b0d36ef6e108ca64427299bb4e75378346cb4f8d54",
+                      "bytes":  1493,
+                      "sha256":  "f80b0c6c17063a6c91df51d7279a4440beaf5c6ab326ee0c000aa85e0c45b531",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -11515,8 +11528,8 @@
                                                     "视图模块"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  26566,
-                      "sha256":  "e4be4a42a12ccb0df1014211fd85ffe79e062bdffd50729505147ce3a30364b7",
+                      "bytes":  18973,
+                      "sha256":  "25f2053a24c5bd7a29cbde908f55042b50d91cdb1d1dfaca456035dd99eecedd",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -20585,8 +20598,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11997,
-                      "sha256":  "40543dde042910c53b6ac562b776059da32b491fdc74c1283b77109536091d2e",
+                      "bytes":  21318,
+                      "sha256":  "be77a5d8ff42b1c63974c0266daaad4b9d59bbfac15c306ab5866fed87b448fc",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

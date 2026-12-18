@@ -4,13 +4,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Collections.ObjectModel;
 using System.Numerics;
 using System.Text.Json;
 using Yukiori.Core;
 using Yukiori.Plugins.Contracts;
 using Yukiori.Rendering.D3D12;
-using SceneSnapshot = Yukiori.Core.SceneSnapshot;
 
 namespace Yukiori.ViewOutput.D3D12;
 
@@ -43,19 +41,13 @@ public sealed class D3D12GeneratedEndfieldMaterialPreparationResult
         if (index < 0) throw new ArgumentOutOfRangeException(nameof(localMaterialIndex), "Select a material prepared by this result.");
         if (normal is null && p is null && matcap is null)
             throw new ArgumentException("Supply at least one edited derived map.");
-        var source = SourceRest.Surface.Snapshot;
-        var textures = source.Textures.ToArray();
+        var textures = SourceRest.Surface.Snapshot.Textures.ToArray();
         var entry = provenance[index];
         Replace(entry.NormalOrdinal, normal); Replace(entry.POrdinal, p); Replace(entry.MatcapOrdinal, matcap);
         void Replace(int ordinal, SceneTexture? replacement)
         {
             if (replacement is null) return;
-            if (ordinal < entry.FirstGeneratedOrdinal || ordinal >= textures.Length)
-                throw new ArgumentException("Only appended generated texture slots can be edited.");
-            if (replacement.Kind != SceneTextureKind.Image || replacement.Width != textures[ordinal].Width
-                || replacement.Height != textures[ordinal].Height)
-                throw new ArgumentException("An edited map must be an Image with the generated map's exact dimensions.");
-            textures[ordinal] = replacement;
+            D3D12GeneratedMaterialShared.ReplaceGeneratedSlot(textures, entry.FirstGeneratedOrdinal, ordinal, replacement);
         }
         var updated = provenance.ToArray();
         updated[index] = entry with
@@ -64,13 +56,7 @@ public sealed class D3D12GeneratedEndfieldMaterialPreparationResult
             PUserEdited = entry.PUserEdited || p is not null,
             MatcapUserEdited = entry.MatcapUserEdited || matcap is not null
         };
-        var frame = D3D12GeneratedEndfieldMaterialPreparation.ReplaceTextures(SourceRest, textures);
-        var layout = D3D12MaterialBindingLayout.Capture(frame);
-        // A reopened profile can also use a generated slot in its palette/base-image inputs.
-        // Refresh the complete selected image graph rather than only the three root guards.
-        var rows = Profile.Materials.Select(row => D3D12GeneratedStyleMaterialResult.RefreshGuards(row, layout));
-        var profile = new D3D12MaterialBindingProfile(Profile.StableId, Profile.Name, layout.Fingerprint, rows, layout.Version,
-            Profile.OutlineWidths, Profile.PipelineId, Profile.GuessMaterialRoles);
+        var (frame, _, profile) = D3D12GeneratedMaterialShared.ApplyEditedTextures(SourceRest, Profile, textures);
         return new(frame, profile, updated);
     }
 }
@@ -80,54 +66,22 @@ public sealed class D3D12GeneratedEndfieldMaterialPreparationResult
 public static class D3D12GeneratedEndfieldMaterialPreparation
 {
     /// <summary>Aggregate bytes of the three generated RGBA8 images, before allocating any output.</summary>
-    public const long MaxGeneratedBytes = 256L * 1024 * 1024;
-    public const int MaxPreparedTextures = 4096;
+    public const long MaxGeneratedBytes = D3D12GeneratedMaterialShared.MaxGeneratedBytes;
+    public const int MaxPreparedTextures = D3D12GeneratedMaterialShared.MaxPreparedTextures;
 
     public static D3D12GeneratedEndfieldMaterialPreparationResult Prepare(OriginalFrameScene sourceRest,
         IEnumerable<D3D12GeneratedEndfieldMaterialSelection> selections, string stableId, string name,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(sourceRest); ArgumentNullException.ThrowIfNull(selections);
-        cancellationToken.ThrowIfCancellationRequested();
+        var selected = D3D12GeneratedMaterialShared.ValidateAndSortSelections(
+            sourceRest, selections, stableId, name, mapsPerMaterial: 3,
+            static item => item.LocalMaterialIndex, static item => item.Options, cancellationToken);
         var source = sourceRest.Surface.Snapshot;
-        // Capture rejects evaluated/deformed geometry. Never strip a dynamic flag to disguise posed inputs as rest.
-        var originalLayout = D3D12MaterialBindingLayout.Capture(sourceRest);
-        _ = new D3D12MaterialBindingProfile(stableId, name, originalLayout.Fingerprint, []);
-        var selected = selections.Take(D3D12MaterialBindingProfile.MaxMaterials + 1).ToArray();
-        if (selected.Length is 0 or > D3D12MaterialBindingProfile.MaxMaterials)
-            throw new ArgumentException("Select 1 to 4096 explicit source-local materials.", nameof(selections));
-        if ((long)source.Textures.Count + 3L * selected.Length > MaxPreparedTextures)
-            throw new ArgumentException("The prepared source cannot exceed 4096 texture slots.", nameof(selections));
-        var seen = new HashSet<int>();
-        long generatedBytes = 0;
-        foreach (var item in selected)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            ArgumentNullException.ThrowIfNull(item); ArgumentNullException.ThrowIfNull(item.Options);
-            item.Options.Validate();
-            generatedBytes += (long)item.Options.MapSize * item.Options.MapSize * 12;
-            if (generatedBytes > MaxGeneratedBytes)
-                throw new ArgumentException("Selected generated maps exceed the aggregate 256 MiB RGBA8 budget.", nameof(selections));
-            if ((uint)item.LocalMaterialIndex >= (uint)source.Materials.Count)
-                throw new ArgumentOutOfRangeException(nameof(selections), "A selected source-local material does not exist.");
-            if (!seen.Add(item.LocalMaterialIndex))
-                throw new ArgumentException("Select each material only once.", nameof(selections));
-            int ordinal = source.Materials[item.LocalMaterialIndex].DiffuseTexture;
-            if (ordinal >= 0 && source.Textures[ordinal].Kind != SceneTextureKind.Image)
-                throw new ArgumentException("Auxiliary generation requires an Image diffuse input; procedural toons are not source images.", nameof(selections));
-        }
-        Array.Sort(selected, (left, right) => left.LocalMaterialIndex.CompareTo(right.LocalMaterialIndex));
         var textures = source.Textures.ToList();
-        var provenance = new List<Provenance>();
-        var rows = new List<D3D12MaterialBindingProfileRow>();
+        var provenance = new List<Provenance>(selected.Length);
         foreach (var item in selected)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var material = source.Materials[item.LocalMaterialIndex];
-            int ordinal = material.DiffuseTexture;
-            var input = ordinal < 0 ? new SceneTexture("generated-white-diffuse-input", 1, 1, [255, 255, 255, 255])
-                : source.Textures[ordinal];
-            var generated = D3D12GeneratedPmxMaterialMaps.Generate(input, item.Options, cancellationToken);
+            var (ordinal, input, generated) = D3D12GeneratedMaterialShared.GenerateBaseMaps(source, item, cancellationToken);
             int start = textures.Count;
             textures.Add(generated.Normal); textures.Add(generated.P); textures.Add(generated.Matcap);
             provenance.Add(new(item.LocalMaterialIndex, ordinal, generated.SourceRgbaSha256,
@@ -136,50 +90,38 @@ public static class D3D12GeneratedEndfieldMaterialPreparation
         }
         var frame = ReplaceTextures(sourceRest, textures);
         var layout = D3D12MaterialBindingLayout.Capture(frame);
+        var rows = new List<D3D12MaterialBindingProfileRow>(provenance.Count);
+        var light = Vector3.Normalize(source.LightDirection);
         foreach (var item in provenance)
         {
-            var eg = OriginalStyleMath.ResolveHostColors(source.Materials[item.LocalMaterialIndex], sourceRest.Surface.Profile).EgColor;
-            var baseColor = Vector3.Clamp(new(eg.X, eg.Y, eg.Z), Vector3.Zero, Vector3.One);
-            var light = Vector3.Normalize(source.LightDirection);
+            var baseColor = D3D12GeneratedMaterialShared.ResolveBaseColor(sourceRest, item.LocalMaterialIndex);
             var normalGuard = layout.CaptureTexture(item.NormalOrdinal);
             var pGuard = layout.CaptureTexture(item.POrdinal);
             var matcapGuard = layout.CaptureTexture(item.MatcapOrdinal);
 
-            var slots = new ReadOnlyDictionary<string, int>(new Dictionary<string, int>(StringComparer.Ordinal)
-            {
-                ["normal"] = item.NormalOrdinal,
-                ["p"] = item.POrdinal,
-                ["matcap"] = item.MatcapOrdinal
-            });
-            var numbers = new ReadOnlyDictionary<string, double>(new Dictionary<string, double>(StringComparer.Ordinal)
-            {
-                ["uvChannel"] = 0,
-                ["normalStrength"] = 1,
-                ["rotationRadians"] = 0,
-                ["highlightCoefficient"] = 0,
-                ["shadowHardness"] = 0.5,
-                ["baselineStrength"] = 0.35
-            });
-            var bools = new ReadOnlyDictionary<string, bool>(new Dictionary<string, bool>(StringComparer.Ordinal)
-            {
-                ["coupleEndfieldPalette"] = false
-            });
-            var vectors = new ReadOnlyDictionary<string, float[]>(new Dictionary<string, float[]>(StringComparer.Ordinal)
-            {
-                ["baseColor"] = [baseColor.X, baseColor.Y, baseColor.Z],
-                ["highlightColor"] = [0f, 0f, 0f],
-                ["lightControlDirection"] = [light.X, light.Y, light.Z]
-            });
-            var strings = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["matcapEncoding"] = "LinearRgb",
-                ["generatorRevision"] = "mikk-v1"
-            });
+            var binding = new StyleMaterialBindingData(
+                "endfield",
+                "matcap",
+                D3D12GeneratedMaterialShared.Slots(("normal", normalGuard), ("p", pGuard), ("matcap", matcapGuard)),
+                D3D12GeneratedMaterialShared.Numbers(
+                    ("uvChannel", 0),
+                    ("normalStrength", 1),
+                    ("rotationRadians", 0),
+                    ("highlightCoefficient", 0),
+                    ("shadowHardness", 0.5),
+                    ("baselineStrength", 0.35)),
+                D3D12GeneratedMaterialShared.Bools(("coupleEndfieldPalette", false)),
+                D3D12GeneratedMaterialShared.Vectors(
+                    ("baseColor", baseColor),
+                    ("highlightColor", Vector3.Zero),
+                    ("lightControlDirection", light)),
+                D3D12GeneratedMaterialShared.Strings(
+                    ("matcapEncoding", "LinearRgb"),
+                    ("generatorRevision", "mikk-v1")));
 
-            var binding = new StyleMaterialBindingData("endfield", "matcap", slots, numbers, bools, vectors, strings);
             rows.Add(new(
                 item.LocalMaterialIndex,
-                item.Options.Kind == D3D12GeneratedPmxSurfaceKind.Hair ? D3D12CharacterMaterialRole.Hair : D3D12CharacterMaterialRole.Body,
+                D3D12GeneratedMaterialShared.ResolveRole(item.Options.Kind),
                 pluginBindings: [binding],
                 textureGuards: [normalGuard, pGuard, matcapGuard]));
         }
@@ -188,13 +130,7 @@ public static class D3D12GeneratedEndfieldMaterialPreparation
     }
 
     internal static OriginalFrameScene ReplaceTextures(OriginalFrameScene original, IEnumerable<SceneTexture> textures)
-    {
-        var source = original.Surface.Snapshot;
-        var snapshot = new SceneSnapshot(source.Vertices, source.Indices, source.Materials, textures,
-            source.World, source.Camera, source.LightDirection, source.AdditionalUvs, source.RawRadialSeeds);
-        return new(new(snapshot, original.Surface.Materials, original.Surface.Profile), original.Outline,
-            original.OutlineOptions, original.Options, original.Materials, original.Lighting, original.EditorOverlay);
-    }
+        => D3D12GeneratedMaterialShared.ReplaceTextures(original, textures);
 
     internal sealed record Provenance(int LocalMaterialIndex, int SourceSceneTextureOrdinal, string SourceRgbaSha256,
         string GeneratorRevision, D3D12GeneratedPmxMapOptions Options, int FirstGeneratedOrdinal,
