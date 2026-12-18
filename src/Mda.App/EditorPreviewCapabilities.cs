@@ -80,16 +80,27 @@ public sealed record EditorPreviewCapabilities(
         int DisplayWidth,
         int DisplayHeight);
 
+    private readonly record struct CapabilityRefreshScopeKey(
+        string FsrPath,
+        string XessPath,
+        string AdapterName);
+
     private sealed record CapabilityCacheEntry(
         CapabilityCacheKey Key,
         EditorPreviewCapabilities Capabilities);
 
+    private sealed record ScopeRefreshTicketEntry(
+        CapabilityRefreshScopeKey Scope,
+        long Ticket);
+
     private static readonly object CacheGate = new();
     private static readonly Dictionary<CapabilityCacheKey, LinkedListNode<CapabilityCacheEntry>> CapabilityCache = new();
     private static readonly LinkedList<CapabilityCacheEntry> CapabilityCacheLru = new();
+    private static readonly Dictionary<CapabilityRefreshScopeKey, LinkedListNode<ScopeRefreshTicketEntry>> ScopeRefreshTickets = new();
+    private static readonly LinkedList<ScopeRefreshTicketEntry> ScopeRefreshTicketsLru = new();
     private static long _cacheGeneration;
     private static long _refreshTicketSequence;
-    private static long _latestAppliedRefreshTicket;
+    private static long _clearBarrierTicket;
 
     private static string NormalizeKeyPart(string? value)
         => string.IsNullOrWhiteSpace(value) ? "" : value.Trim().ToUpperInvariant();
@@ -178,14 +189,25 @@ public sealed record EditorPreviewCapabilities(
         }
     }
 
+    internal static int ScopeRefreshTicketCount
+    {
+        get
+        {
+            lock (CacheGate)
+                return ScopeRefreshTickets.Count;
+        }
+    }
+
     internal static void ClearCapabilityCache()
     {
         lock (CacheGate)
         {
             CapabilityCache.Clear();
             CapabilityCacheLru.Clear();
+            ScopeRefreshTickets.Clear();
+            ScopeRefreshTicketsLru.Clear();
             _cacheGeneration++;
-            _latestAppliedRefreshTicket = ++_refreshTicketSequence;
+            _clearBarrierTicket = ++_refreshTicketSequence;
         }
     }
 
@@ -233,20 +255,30 @@ public sealed record EditorPreviewCapabilities(
             && result.FsrStatus is null
             && result.XeSs is null);
 
+        var requestedScope = new CapabilityRefreshScopeKey(fsr, xess, requestedAdapter);
+        CapabilityRefreshScopeKey? observedScope = observedAdapter is not null && observedAdapter != requestedAdapter
+            ? new CapabilityRefreshScopeKey(fsr, xess, observedAdapter)
+            : null;
+
         lock (CacheGate)
         {
             if (invalidateOtherResolutions)
             {
+                long effectiveTicket;
                 if (refreshTicket is { } ticket)
                 {
-                    if (ticket <= _latestAppliedRefreshTicket)
+                    if (IsStaleRefreshTicketLocked(ticket, requestedScope, observedScope))
                         return;
-                    _latestAppliedRefreshTicket = ticket;
+                    effectiveTicket = ticket;
                 }
                 else
                 {
-                    _latestAppliedRefreshTicket = ++_refreshTicketSequence;
+                    effectiveTicket = ++_refreshTicketSequence;
                 }
+
+                RecordScopeRefreshTicketLocked(requestedScope, effectiveTicket);
+                if (observedScope is { } observed)
+                    RecordScopeRefreshTicketLocked(observed, effectiveTicket);
 
                 InvalidateAdapterEntriesLocked(fsr, xess, requestedAdapter, observedAdapter);
             }
@@ -291,6 +323,48 @@ public sealed record EditorPreviewCapabilities(
         {
             CapabilityCacheLru.RemoveLast();
             CapabilityCache.Remove(oldest.Value.Key);
+        }
+    }
+
+    private static bool IsStaleRefreshTicketLocked(
+        long ticket,
+        CapabilityRefreshScopeKey requestedScope,
+        CapabilityRefreshScopeKey? observedScope)
+    {
+        if (ticket <= _clearBarrierTicket)
+            return true;
+        if (ScopeRefreshTickets.TryGetValue(requestedScope, out var requestedNode)
+            && ticket <= requestedNode.Value.Ticket)
+            return true;
+        if (observedScope is { } observed
+            && ScopeRefreshTickets.TryGetValue(observed, out var observedNode)
+            && ticket <= observedNode.Value.Ticket)
+            return true;
+        return false;
+    }
+
+    private static void RecordScopeRefreshTicketLocked(CapabilityRefreshScopeKey scope, long ticket)
+    {
+        if (ScopeRefreshTickets.TryGetValue(scope, out var existing))
+        {
+            long latestTicket = Math.Max(existing.Value.Ticket, ticket);
+            existing.Value = new ScopeRefreshTicketEntry(scope, latestTicket);
+            if (!ReferenceEquals(ScopeRefreshTicketsLru.First, existing))
+            {
+                ScopeRefreshTicketsLru.Remove(existing);
+                ScopeRefreshTicketsLru.AddFirst(existing);
+            }
+            return;
+        }
+
+        var node = new LinkedListNode<ScopeRefreshTicketEntry>(new ScopeRefreshTicketEntry(scope, ticket));
+        ScopeRefreshTicketsLru.AddFirst(node);
+        ScopeRefreshTickets[scope] = node;
+
+        while (ScopeRefreshTickets.Count > MaxCapabilityCacheEntries && ScopeRefreshTicketsLru.Last is { } oldest)
+        {
+            ScopeRefreshTicketsLru.RemoveLast();
+            ScopeRefreshTickets.Remove(oldest.Value.Scope);
         }
     }
 

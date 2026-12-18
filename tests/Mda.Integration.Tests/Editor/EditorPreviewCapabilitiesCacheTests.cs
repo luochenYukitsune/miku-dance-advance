@@ -488,6 +488,368 @@ public sealed class EditorPreviewCapabilitiesCacheTests
     }
 
     [Fact]
+    public async Task ConcurrentForceRefreshesAcrossAdaptersAndRuntimePathsDoNotSuppressEachOther()
+    {
+        EditorPreviewCapabilities.ClearCapabilityCache();
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"mda-cap-scope-{Guid.NewGuid():N}");
+        try
+        {
+            // 1. Cross-adapter overlapping forceRefresh: B starts after A and completes first;
+            //    A must still invalidate its stale 720p entry and persist its fresh 1080p result.
+            var sharedPaths = EditorOptionalRuntimePaths.Resolve();
+            const string adapterA = "CacheTest-GPU-Scope-A";
+            const string adapterB = "CacheTest-GPU-Scope-B";
+
+            var staleA720 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = adapterA,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            var staleB720 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = adapterB,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            EditorPreviewCapabilities.CacheObserved(sharedPaths, adapterA, 1280, 720, staleA720);
+            EditorPreviewCapabilities.CacheObserved(sharedPaths, adapterB, 1280, 720, staleB720);
+
+            var freshA1080 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = adapterA,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+            var freshB1080 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality, (int)ViewXeSsQuality.NativeAa]))
+            {
+                AdapterName = adapterB,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+
+            using var refreshAEntered = new ManualResetEventSlim(false);
+            using var releaseRefreshA = new ManualResetEventSlim(false);
+
+            var refreshATask = Task.Run(() => EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, sharedPaths, adapterA,
+                (_, _, _, ct) =>
+                {
+                    refreshAEntered.Set();
+                    releaseRefreshA.Wait(ct);
+                    return freshA1080;
+                },
+                forceRefresh: true,
+                cancellationToken: Token), Token);
+
+            Assert.True(refreshAEntered.Wait(TimeSpan.FromSeconds(5), Token));
+
+            // Adapter B refresh starts after A and completes first.
+            var returnedB = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, sharedPaths, adapterB,
+                (_, _, _, _) => freshB1080,
+                forceRefresh: true,
+                cancellationToken: Token);
+            Assert.Same(freshB1080, returnedB);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(sharedPaths, adapterB, 1280, 720, out _));
+            Assert.True(EditorPreviewCapabilities.TryGetCached(sharedPaths, adapterB, 1920, 1080, out var cachedB1080BeforeA));
+            Assert.Same(freshB1080, cachedB1080BeforeA);
+            Assert.True(EditorPreviewCapabilities.TryGetCached(sharedPaths, adapterA, 1280, 720, out var cachedA720BeforeA));
+            Assert.Same(staleA720, cachedA720BeforeA);
+
+            // Release A so it completes after B; A must still refresh its own scope.
+            releaseRefreshA.Set();
+            var returnedA = await refreshATask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Same(freshA1080, returnedA);
+
+            Assert.False(EditorPreviewCapabilities.TryGetCached(sharedPaths, adapterA, 1280, 720, out _));
+            Assert.True(EditorPreviewCapabilities.TryGetCached(sharedPaths, adapterA, 1920, 1080, out var cachedA1080));
+            Assert.Same(freshA1080, cachedA1080);
+            Assert.True(EditorPreviewCapabilities.TryGetCached(sharedPaths, adapterB, 1920, 1080, out var cachedB1080));
+            Assert.Same(freshB1080, cachedB1080);
+
+            // Subsequent non-forced lookup for A at 1080p hits freshA1080, and 720p re-probes instead of serving staleA720.
+            int unexpectedHitCalls = 0;
+            var hitA1080 = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, sharedPaths, adapterA,
+                (_, _, _, _) =>
+                {
+                    unexpectedHitCalls++;
+                    return staleA720;
+                },
+                forceRefresh: false,
+                cancellationToken: Token);
+            Assert.Same(freshA1080, hitA1080);
+            Assert.Equal(0, unexpectedHitCalls);
+
+            int reprobeA720Calls = 0;
+            var reprobedA720 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = adapterA,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            var queriedA720 = EditorPreviewCapabilities.QueryInstalledCached(
+                1280, 720, sharedPaths, adapterA,
+                (_, _, _, _) =>
+                {
+                    reprobeA720Calls++;
+                    return reprobedA720;
+                },
+                forceRefresh: false,
+                cancellationToken: Token);
+            Assert.Same(reprobedA720, queriedA720);
+            Assert.Equal(1, reprobeA720Calls);
+
+            // 2. Cross-runtime-path overlapping forceRefresh for the same adapter: pathB finishes before pathA;
+            //    pathA must still invalidate its stale 720p entry and persist its fresh 1080p result.
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            string dirA = Path.Combine(tempRoot, "runtime-a");
+            string dirB = Path.Combine(tempRoot, "runtime-b");
+            Directory.CreateDirectory(dirA);
+            Directory.CreateDirectory(dirB);
+            string xessA = Path.Combine(dirA, "libxess.dll");
+            string xessB = Path.Combine(dirB, "libxess.dll");
+            File.WriteAllBytes(xessA, []);
+            File.WriteAllBytes(xessB, []);
+
+            var pathsA = EditorOptionalRuntimePaths.Resolve(tempRoot, key => key == "MMD_XESS_RUNTIME_PATH" ? xessA : null);
+            var pathsB = EditorOptionalRuntimePaths.Resolve(tempRoot, key => key == "MMD_XESS_RUNTIME_PATH" ? xessB : null);
+            Assert.NotEqual(pathsA.XessLibraryPath, pathsB.XessLibraryPath);
+            const string sameAdapter = "CacheTest-GPU-SameAdapterDiffPaths";
+
+            var stalePathA720 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = sameAdapter,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            var stalePathB720 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = sameAdapter,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            EditorPreviewCapabilities.CacheObserved(pathsA, sameAdapter, 1280, 720, stalePathA720);
+            EditorPreviewCapabilities.CacheObserved(pathsB, sameAdapter, 1280, 720, stalePathB720);
+
+            var freshPathA1080 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = sameAdapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+            var freshPathB1080 = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality, (int)ViewXeSsQuality.NativeAa]))
+            {
+                AdapterName = sameAdapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+
+            using var pathAEntered = new ManualResetEventSlim(false);
+            using var releasePathA = new ManualResetEventSlim(false);
+
+            var pathATask = Task.Run(() => EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, pathsA, sameAdapter,
+                (_, _, _, ct) =>
+                {
+                    pathAEntered.Set();
+                    releasePathA.Wait(ct);
+                    return freshPathA1080;
+                },
+                forceRefresh: true,
+                cancellationToken: Token), Token);
+
+            Assert.True(pathAEntered.Wait(TimeSpan.FromSeconds(5), Token));
+
+            var returnedPathB = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, pathsB, sameAdapter,
+                (_, _, _, _) => freshPathB1080,
+                forceRefresh: true,
+                cancellationToken: Token);
+            Assert.Same(freshPathB1080, returnedPathB);
+
+            releasePathA.Set();
+            var returnedPathA = await pathATask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Same(freshPathA1080, returnedPathA);
+
+            Assert.False(EditorPreviewCapabilities.TryGetCached(pathsA, sameAdapter, 1280, 720, out _));
+            Assert.True(EditorPreviewCapabilities.TryGetCached(pathsA, sameAdapter, 1920, 1080, out var cachedPathA1080));
+            Assert.Same(freshPathA1080, cachedPathA1080);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(pathsB, sameAdapter, 1280, 720, out _));
+            Assert.True(EditorPreviewCapabilities.TryGetCached(pathsB, sameAdapter, 1920, 1080, out var cachedPathB1080));
+            Assert.Same(freshPathB1080, cachedPathB1080);
+        }
+        finally
+        {
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ClearCapabilityCacheBarrierBlocksInFlightForceRefreshAndBoundsScopeTickets()
+    {
+        EditorPreviewCapabilities.ClearCapabilityCache();
+        try
+        {
+            var paths = EditorOptionalRuntimePaths.Resolve();
+            const string adapter = "CacheTest-GPU-ClearBarrier";
+
+            // 1. Global ClearCapabilityCache barrier blocks pre-clear in-flight forceRefresh from writing back.
+            var stalePreClear = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+            using var preClearEntered = new ManualResetEventSlim(false);
+            using var releasePreClear = new ManualResetEventSlim(false);
+
+            var preClearTask = Task.Run(() => EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, paths, adapter,
+                (_, _, _, ct) =>
+                {
+                    preClearEntered.Set();
+                    releasePreClear.Wait(ct);
+                    return stalePreClear;
+                },
+                forceRefresh: true,
+                cancellationToken: Token), Token);
+
+            Assert.True(preClearEntered.Wait(TimeSpan.FromSeconds(5), Token));
+
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            Assert.Equal(0, EditorPreviewCapabilities.CapabilityCacheCount);
+            Assert.Equal(0, EditorPreviewCapabilities.ScopeRefreshTicketCount);
+
+            releasePreClear.Set();
+            var preClearReturned = await preClearTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Same(stalePreClear, preClearReturned);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out _));
+            Assert.Equal(0, EditorPreviewCapabilities.CapabilityCacheCount);
+            Assert.Equal(0, EditorPreviewCapabilities.ScopeRefreshTicketCount);
+
+            // Post-clear forceRefresh succeeds normally.
+            var postClearFresh = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+            var postClearReturned = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, paths, adapter,
+                (_, _, _, _) => postClearFresh,
+                forceRefresh: true,
+                cancellationToken: Token);
+            Assert.Same(postClearFresh, postClearReturned);
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out var cachedPostClear));
+            Assert.Same(postClearFresh, cachedPostClear);
+
+            // 2. Same-scope alias out-of-order forceRefresh (null requested adapter observing same adapter vs named adapter).
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            var olderNullAliasResult = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(false, []))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1280,
+                QueryHeight = 720
+            };
+            var newerNamedResult = new EditorPreviewCapabilities(
+                SpatialUpscalingAvailable: true,
+                XeSs: new ViewTemporalUpscalerProbeResult(true, [(int)ViewXeSsQuality.Quality]))
+            {
+                AdapterName = adapter,
+                QueryWidth = 1920,
+                QueryHeight = 1080
+            };
+
+            using var aliasEntered = new ManualResetEventSlim(false);
+            using var releaseAlias = new ManualResetEventSlim(false);
+            var olderAliasTask = Task.Run(() => EditorPreviewCapabilities.QueryInstalledCached(
+                1280, 720, paths, adapterName: null,
+                (_, _, _, ct) =>
+                {
+                    aliasEntered.Set();
+                    releaseAlias.Wait(ct);
+                    return olderNullAliasResult;
+                },
+                forceRefresh: true,
+                cancellationToken: Token), Token);
+
+            Assert.True(aliasEntered.Wait(TimeSpan.FromSeconds(5), Token));
+
+            var newerNamedReturned = EditorPreviewCapabilities.QueryInstalledCached(
+                1920, 1080, paths, adapter,
+                (_, _, _, _) => newerNamedResult,
+                forceRefresh: true,
+                cancellationToken: Token);
+            Assert.Same(newerNamedResult, newerNamedReturned);
+
+            releaseAlias.Set();
+            var olderAliasReturned = await olderAliasTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+            Assert.Same(olderNullAliasResult, olderAliasReturned);
+
+            Assert.True(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1920, 1080, out var preservedNamed));
+            Assert.Same(newerNamedResult, preservedNamed);
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, null, 1280, 720, out _));
+            Assert.False(EditorPreviewCapabilities.TryGetCached(paths, adapter, 1280, 720, out _));
+
+            // 3. Per-scope refresh ticket tracking stays strictly bounded and clears with ClearCapabilityCache.
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            int capacity = EditorPreviewCapabilities.MaxCapabilityCacheEntries;
+            for (int i = 0; i < capacity * 2; i++)
+            {
+                string scopedAdapter = $"CacheTest-GPU-BoundedScope-{i}";
+                EditorPreviewCapabilities.QueryInstalledCached(
+                    1280, 720, paths, scopedAdapter,
+                    (w, h, _, _) => new EditorPreviewCapabilities(SpatialUpscalingAvailable: true)
+                    {
+                        AdapterName = scopedAdapter,
+                        QueryWidth = w,
+                        QueryHeight = h
+                    },
+                    forceRefresh: true,
+                    cancellationToken: Token);
+                Assert.True(EditorPreviewCapabilities.ScopeRefreshTicketCount <= capacity);
+                Assert.True(EditorPreviewCapabilities.CapabilityCacheCount <= capacity);
+            }
+
+            EditorPreviewCapabilities.ClearCapabilityCache();
+            Assert.Equal(0, EditorPreviewCapabilities.ScopeRefreshTicketCount);
+            Assert.Equal(0, EditorPreviewCapabilities.CapabilityCacheCount);
+        }
+        finally
+        {
+            EditorPreviewCapabilities.ClearCapabilityCache();
+        }
+    }
+
+    [Fact]
     public void CacheObservedValidatesParametersAndDimensionsBeforeInvalidation()
     {
         EditorPreviewCapabilities.ClearCapabilityCache();
