@@ -30,7 +30,15 @@ static const uint MDA_SURFACE_CLASS_METAL      = 9u;
 static const uint MDA_SURFACE_CLASS_GEM_GLASS  = 10u;
 static const uint MDA_SURFACE_CLASS_STAGE      = 11u;
 
+static const float3 MDA_V2_SKIN_SHADE = float3(0.84, 0.67, 0.64);
 static const float MDA_LEATHER_COAT_ROUGHNESS  = 0.16;
+
+bool MdaV2UsesAutomaticShading(DrawConstantsData mat)
+{
+    uint flags = mat.MaterialMeta.z;
+    return mat.OutlineParams.w <= 0.5 && mat.StylizedLightParams.z <= 0.5
+        && ((flags & MDA_MAT_USE_PMX_TOON_RAMP) == 0u || (flags & MDA_MAT_GENERATED_COMMON_TOON) != 0u);
+}
 
 bool MdaV2HasSpecularSky(bool isCharacter)
 {
@@ -61,7 +69,7 @@ float MdaV2ComputeDiffuseMetalScale(uint surfaceClass, float metallic, float pig
 }
 
 // Crisp 2-zone anime cel with gentle fold rounding; preserves authored dark ramps and exact lit endpoint.
-void MdaV2ShapeCharacterToon(uint surfaceClass, float nl, float visibility, float response,
+void MdaV2ShapeCharacterToon(DrawConstantsData mat, uint surfaceClass, float nl, float visibility, float response, bool generatedCommon,
     inout float3 toon, inout float lit)
 {
     bool hair = surfaceClass == MDA_SURFACE_CLASS_HAIR;
@@ -71,12 +79,35 @@ void MdaV2ShapeCharacterToon(uint surfaceClass, float nl, float visibility, floa
     float cel = smoothstep(0.02, 0.24, nl);
     float form = smoothstep(-0.18, 0.68, nl);
     float shaped = lerp(cel, form, hair ? 0.26 : 0.20) * visibility;
-    float3 shade = skin ? float3(0.84, 0.67, 0.64)
+    float3 shade = skin ? MDA_V2_SKIN_SHADE
         : hair ? float3(0.64, 0.59, 0.72)
         : sheer ? float3(0.66, 0.64, 0.76)
         : hard ? float3(0.38, 0.38, 0.48) : float3(0.54, 0.54, 0.64);
+    float materialWeight = skin ? 0.36 : hard ? 0.78 : hair ? 0.62 : 0.64;
+    if (generatedCommon)
+    {
+        // The shared PMX preset supplies tinted endpoints. Reconstruct the transition
+        // once from the material planes so a quantized step cannot split a lock.
+        float3 low = MdaV2SampleToonRamp(mat, 0.0);
+        float3 high = MdaV2SampleToonRamp(mat, 1.0);
+        // An unclassified Body may contain exposed shoulders as well as clothes.
+        // Keep its preset hue instead of imposing the violet textile shadow.
+        float3 shadow = surfaceClass == MDA_SURFACE_CLASS_DEFAULT
+            ? low : lerp(low, shade * high, materialWeight);
+        // A fully quantized lit band loses the orientation of folds and locks.
+        // Wrap the diffuse cosine inside the lit region, leaving the terminator
+        // and the normal-facing endpoint fixed.
+        float wrapped = saturate(nl * 0.5 + 0.5);
+        // Keep variation within the shadow on hair as well. Do not
+        // let the back of a lock fall below the two-endpoint product.
+        if (hair)
+            shadow *= lerp(shadow, 1.0, wrapped);
+        toon = lerp(toon, lerp(shadow, high, shaped * wrapped), response);
+        lit = lerp(lit, shaped, response);
+        return;
+    }
     // Fade out before the original lit endpoint, even for a partially visible key.
-    float weight = response * (1.0 - lit) * (skin ? 0.36 : hard ? 0.78 : hair ? 0.62 : 0.64);
+    float weight = response * (1.0 - lit) * materialWeight;
     toon = lerp(toon, min(toon, lerp(shade, 1.0, shaped)), weight);
     lit = lerp(lit, shaped, weight);
 }
@@ -448,17 +479,55 @@ float3 MdaV2EvaluateDirectionCHairAngelRing(
     float wave = sin(az * 6.0 + 0.8 * dot(strand, up)) * 0.014 + cos(az * 11.0 - 0.5 * dot(N, up)) * 0.008;
     float center = clamp(0.40 + 0.26 * dot(H, up), 0.28, 0.64);
     float localBend = dot(strand, H) * 0.065 + dot(N - radial, up) * 0.045;
+    // A crown sets the broad shape. Individual locks deflect the reflection
+    // within the width of that ribbon, remaining continuous at material seams.
+    float roughness = clamp(mat.SurfacePbrParams0.y, 0.08, 0.95);
+    float slope = dot(N - radial, up);
+    float strandWeight = mat.StylizedLightParams.z <= 0.5 ? saturate(mat.SurfacePbrParams0.w) : 0.0;
+    const float ribbonWidth = 0.068;
+    localBend += strandWeight * ribbonWidth * slope * rsqrt(slope * slope + roughness * roughness);
     float d = abs(elevation - center - localBend + 0.085 * side * side + wave);
-    float core = 1.0 - smoothstep(0.016, 0.068, d);
+    float core = 1.0 - smoothstep(0.016, ribbonWidth, d);
     float secondary = 1.0 - smoothstep(0.022, 0.095, abs(elevation - (center - 0.085) - localBend * 0.7 + 0.075 * side * side + wave * 0.8));
     float falloff = smoothstep(-0.35, 0.45, dot(radial, L)) * smoothstep(-0.08, 0.48, dot(radial, V));
     float locks = lerp(0.55, 1.0, smoothstep(-0.05, 0.65, dot(N, H)));
+    if (mat.StylizedLightParams.z <= 0.5)
+    {
+        // The crown gives a continuous envelope, but a strand reflects most
+        // strongly perpendicular to its tangent. Keep the secondary lobe soft.
+        float th = dot(strand, H);
+        float fiber = pow(saturate(1.0 - th * th), rcp(roughness * roughness));
+        float alignment = saturate(dot(N, H));
+        float lobe = fiber * pow(alignment, rcp(roughness * roughness));
+        float envelope = saturate(dot(SafeNormalize(lerp(N, radial, roughness), N), H));
+        float alignmentWeight = envelope * envelope;
+        core *= lerp(1.0, lobe * alignmentWeight, strandWeight);
+        secondary *= lerp(1.0, sqrt(lobe), strandWeight);
+        locks *= lerp(1.0, alignmentWeight, strandWeight);
+    }
     float strength = g_LightingFeedback.w * falloff * locks;
     hairShade = 1.0 - (1.0 - core) * secondary * saturate(strength)
         * saturate(LuminanceRec709(lightColor)) * smoothstep(0.0, 0.12, dot(N, V)) * 0.14;
     float3 coreTint = lerp(float3(1.0, 0.99, 0.98), saturate(albedo) * 0.35 + 0.65, 0.25);
     float3 secTint = lerp(float3(1.0, 0.98, 0.97), saturate(albedo) * 0.55 + 0.45, 0.45);
     return lightColor * (coreTint * (core * 1.85) + secTint * (secondary * 0.32)) * strength;
+}
+
+// Broad dyed reflection from a curved bundle. Resolve the half-vector
+// around the strand separately from its elevation along the strand.
+float3 MdaV2HairFiberReflection(DrawConstantsData mat, float3 N, float3 T, float3 V,
+    float3 L, float3 albedo, float3 incident)
+{
+    float3 H = SafeNormalize(L + V, N);
+    float ht = dot(H, T);
+    float3 transverse = SafeNormalize(H - T * ht, N);
+    float roughness = clamp(mat.SurfacePbrParams0.y, 0.08, 0.95);
+    float across = pow(saturate(dot(N, transverse)), rcp(roughness * roughness));
+    float along = pow(saturate(1.0 - ht * ht), rcp(roughness));
+    float illuminated = smoothstep(-0.08, 0.34, dot(N, L));
+    float3 fiberTint = sqrt(saturate(albedo));
+    float strength = mat.SurfacePbrParams0.w * g_LightingFeedback.w;
+    return incident * fiberTint * (across * along * illuminated * strength);
 }
 
 float3 MdaV2EvaluateHairStrandIbl(
@@ -499,7 +568,9 @@ float3 MdaV2EvaluateClassSpecularIbl(
     float litFactor,
     float pigment,
     bool isCharacter,
-    MdaV2ReflectionLight source)
+    MdaV2ReflectionLight source,
+    bool automaticCloth,
+    float3 sphereSpec)
 {
     float rawNdotv = dot(shadingN, viewDir);
     float charIblScale = isCharacter ? g_PbrIblParams.y : 1.0;
@@ -553,6 +624,31 @@ float3 MdaV2EvaluateClassSpecularIbl(
         float clothFresnel = pow(saturate(1.0 - ndotv), 3.5);
         float darkClothGuard = lerp(0.35, 1.0, smoothstep(0.03, 0.30, albedoLuma));
         iblSpec = iblSpec * 0.45 + envRadiance * (0.06 * clothFresnel * sheen * darkClothGuard);
+        if (automaticCloth)
+        {
+            // Dark fibres show a broad grazing reflection. The authored additive
+            // sphere and base IBL already spend part of the same reflection budget.
+            float band = 1.0 - smoothstep(0.0, softness * 2.4, abs(horizon - 0.27));
+            // The hemispherical Schlick average F0 + (1 - F0) / 21 sets the
+            // broad fibre response. A multiply map masks this lobe once, at
+            // composition. A stronger additive-sphere cue may raise its budget.
+            float fiberF0 = LuminanceRec709(f0);
+            float reflectance = max(specularIblWeight, fiberF0 + (1.0 - fiberF0) / 21.0);
+            // The horizon alone cannot describe a vertical fold. Evaluate
+            // the orientation of each fold against the dominant reflection
+            // using the same GGX width as the textile, normalized at its peak.
+            float3 H = SafeNormalize(source.Direction + viewDir, shadingN);
+            float nh = saturate(dot(shadingN, H));
+            float fold = MdaV2DistributionGgx(nh, roughness) / MdaV2DistributionGgx(1.0, roughness);
+            float weave = sheen * reflectance * (1.0 - darkClothGuard);
+            float gain = iblLitMod * charIblScale;
+            float3 horizonLight = envRadiance * (band * (1.0 - roughness * roughness));
+            float3 foldLight = source.Color * (fold * saturate(litFactor));
+            float3 target = max(horizonLight, foldLight) * (weave * gain);
+            float3 base = iblSpec * gain;
+            float spent = LuminanceRec709(base + sphereSpec);
+            return base + target * saturate(1.0 - spent / max(LuminanceRec709(target), 1e-5));
+        }
     }
     else if (surfaceClass == MDA_SURFACE_CLASS_SKIN)
     {
@@ -659,11 +755,15 @@ float3 MdaV2EvaluateSurfacePbr(
     }
 
     // Specular IBL (prefiltered sky cubemap or studio fallback)
+    float3 sphereSpec = sphere * sphereResidualScale;
+    // Preserve the authored specular accent handled above. Only supply a
+    // missing textile lobe, never stack a second one on top of that accent.
+    bool automaticCloth = isCharacter && surfaceClass == MDA_SURFACE_CLASS_CLOTH
+        && specColorLuma <= 1e-4 && MdaV2UsesAutomaticShading(mat);
     float3 iblSpec = MdaV2EvaluateClassSpecularIbl(
         surfaceClass, shadingN, viewDir, T, f0, baseAlbedo, albedoLuma, roughness,
-        specularIblWeight, anisotropy, sheen, clearCoat, litFactor, pigment, isCharacter, source);
+        specularIblWeight, anisotropy, sheen, clearCoat, litFactor, pigment, isCharacter, source, automaticCloth, sphereSpec);
 
-    float3 sphereSpec = sphere * sphereResidualScale;
     float3 totalRawSpec = directSpec + iblSpec + nativePbrSpec;
     if (isCharacter)
     {

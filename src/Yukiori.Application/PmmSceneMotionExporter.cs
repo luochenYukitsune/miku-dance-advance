@@ -85,7 +85,7 @@ public static class PmmSceneMotionExporter
             {
                 fov = pose.Fov;
                 var parent = retained?.CameraAt(currentFrame);
-                settings = WithCameraParent(source.Settings, parent?.ParentModelIndex ?? -1, parent?.ParentBoneIndex ?? -1);
+                settings = source.Settings.WithCameraParent(parent?.ParentModelIndex ?? -1, parent?.ParentBoneIndex ?? -1);
             }
         }
         if (motion.LightKeyframes.Count != 0)
@@ -152,22 +152,4 @@ public static class PmmSceneMotionExporter
         }
         return records.ToArray();
     }
-
-    static PmmSettings WithCameraParent(PmmSettings s, int modelIndex, int boneIndex) => new()
-    {
-        Offset = s.Offset, HorizontalScroll = s.HorizontalScroll, HorizontalScrollThumb = s.HorizontalScrollThumb,
-        EditingMode = s.EditingMode, CameraLookMode = s.CameraLookMode, LoopEnabled = s.LoopEnabled,
-        BeginFrameEnabled = s.BeginFrameEnabled, EndFrameEnabled = s.EndFrameEnabled, BeginFrame = s.BeginFrame, EndFrame = s.EndFrame,
-        AudioEnabled = s.AudioEnabled, AudioPath = s.AudioPath, VideoOffsetX = s.VideoOffsetX, VideoOffsetY = s.VideoOffsetY,
-        VideoScale = s.VideoScale, VideoPath = s.VideoPath, VideoEnabledRaw = s.VideoEnabledRaw,
-        ImageOffsetX = s.ImageOffsetX, ImageOffsetY = s.ImageOffsetY, ImageScale = s.ImageScale, ImagePath = s.ImagePath, ImageEnabled = s.ImageEnabled,
-        InformationShown = s.InformationShown, GridAndAxisShown = s.GridAndAxisShown, GroundShadowShown = s.GroundShadowShown,
-        PreferredFps = s.PreferredFps, ScreenCaptureMode = s.ScreenCaptureMode, AccessoryIndexAfterModels = s.AccessoryIndexAfterModels,
-        GroundShadowBrightness = s.GroundShadowBrightness, TranslucentGroundShadowEnabled = s.TranslucentGroundShadowEnabled,
-        PhysicsSimulationMode = s.PhysicsSimulationMode, EdgeColorRgb = s.EdgeColorRgb, BlackBackgroundEnabled = s.BlackBackgroundEnabled,
-        CameraLookAtModelIndex = modelIndex, CameraLookAtBoneIndex = boneIndex, UnknownMatrix = s.UnknownMatrix,
-        FollowingLookAtRaw = s.FollowingLookAtRaw, UnknownBooleanRaw = s.UnknownBooleanRaw,
-        PhysicsGroundEnabled = s.PhysicsGroundEnabled, CurrentFrameText = s.CurrentFrameText,
-        SelectionTrailerFlag = s.SelectionTrailerFlag, ModelSelections = s.ModelSelections,
-    };
 }

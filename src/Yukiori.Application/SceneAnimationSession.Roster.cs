@@ -66,6 +66,7 @@ public sealed partial class SceneAnimationSession
             published = frame;
             states = nextStates;
             DurationFrames = duration;
+            previewLeaves.Clear();
             cachedBoundaryTopology = null;
             placedFrames.Clear();
         }

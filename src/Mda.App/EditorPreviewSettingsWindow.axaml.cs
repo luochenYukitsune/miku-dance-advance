@@ -10,11 +10,16 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Styling;
-using Avalonia.VisualTree;
-using Mda.App.Controls;
 using Yukiori.ViewOutput;
 
 namespace Mda.App;
+
+internal enum PreviewCapabilitiesWindowCacheMode
+{
+    CacheAllOutcomes,
+    CacheFallbackFailuresOnly,
+    Disabled
+}
 
 /// <summary>Returns a detached ViewQualityOptions on Apply; Cancel and window close return null.</summary>
 public partial class EditorPreviewSettingsWindow : Window
@@ -24,6 +29,8 @@ public partial class EditorPreviewSettingsWindow : Window
     private Task<bool>? activeProbe;
     private int probeGeneration;
     private bool closed;
+
+    internal PreviewCapabilitiesWindowCacheMode CapabilitiesCacheMode { get; init; } = PreviewCapabilitiesWindowCacheMode.CacheAllOutcomes;
 
     public EditorPreviewSettingsWindow() : this(new EditorPreviewSettingsViewModel()) { }
 
@@ -88,8 +95,8 @@ public partial class EditorPreviewSettingsWindow : Window
             ViewModel.BeginCapabilitiesProbe();
 
         var runtime = ViewModel.RuntimeInfo;
-        var paths = runtime is null ? null : EditorOptionalRuntimePaths.Resolve();
         EditorPreviewCapabilities capabilities;
+        bool synthesizedFailure = false;
         try
         {
             capabilities = await queryCapabilities(forceRefresh, cts.Token);
@@ -100,6 +107,7 @@ public partial class EditorPreviewSettingsWindow : Window
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
+            synthesizedFailure = true;
             capabilities = new() { DeviceUnavailableReason = "D3D12 设备检查未完成，可重试或检查显卡驱动。" };
         }
         finally
@@ -109,8 +117,20 @@ public partial class EditorPreviewSettingsWindow : Window
             cts.Dispose();
         }
         if (closed || cts.IsCancellationRequested || generation != probeGeneration) return false;
-        if (paths is not null)
-            EditorPreviewCapabilities.CacheObserved(paths, runtime?.AdapterName, capabilities);
+        bool shouldCache = CapabilitiesCacheMode == PreviewCapabilitiesWindowCacheMode.CacheAllOutcomes
+            || (CapabilitiesCacheMode == PreviewCapabilitiesWindowCacheMode.CacheFallbackFailuresOnly && synthesizedFailure);
+        if (shouldCache)
+        {
+            int width = capabilities.QueryWidth > 0 ? capabilities.QueryWidth : (runtime?.Width ?? 0);
+            int height = capabilities.QueryHeight > 0 ? capabilities.QueryHeight : (runtime?.Height ?? 0);
+            EditorPreviewCapabilities.CacheObserved(
+                EditorOptionalRuntimePaths.Resolve(),
+                runtime?.AdapterName,
+                width,
+                height,
+                capabilities,
+                invalidateOtherResolutions: forceRefresh);
+        }
         ViewModel.ApplyCapabilities(capabilities);
         return true;
     }
@@ -129,39 +149,18 @@ public partial class EditorPreviewSettingsWindow : Window
 
     private bool RejectInvalidInputs()
     {
-        Control? firstInvalid = null;
-        foreach (var control in this.GetLogicalDescendants().OfType<Control>()
-            .Concat(this.GetVisualDescendants().OfType<Control>()))
-        {
-            if (!control.IsEffectivelyEnabled) continue;
-            bool invalid = (control is EditorNumericUpDown numeric && !numeric.IsInputValid)
-                || DataValidationErrors.GetHasErrors(control);
-            if (!invalid) continue;
-            firstInvalid = control;
-            break;
-        }
-        if (firstInvalid is null) return false;
+        if (!EditorDialogValidation.TryRevealInvalidInput(
+            this,
+            ancestor =>
+            {
+                if (ancestor is Control panel && TryCategoryIndex(panel.Name, out int categoryIndex))
+                    ViewModel.SelectedCategoryIndex = categoryIndex;
+            },
+            ancestor => TryCategoryIndex(ancestor.Name, out _)))
+            return false;
 
-        RevealInvalidControl(firstInvalid);
         ViewModel.SetValidationMessage("请先修正标出的输入值，再应用设置。");
         return true;
-    }
-
-    private void RevealInvalidControl(Control control)
-    {
-        for (ILogical? ancestor = control; ancestor is not null; ancestor = ancestor.GetLogicalParent())
-            ApplyRevealToAncestor(ancestor);
-        for (Visual? ancestor = control; ancestor is not null; ancestor = ancestor.GetVisualParent())
-            ApplyRevealToAncestor(ancestor);
-        control.Focus();
-    }
-
-    private void ApplyRevealToAncestor(object ancestor)
-    {
-        if (ancestor is Expander expander && !expander.IsExpanded)
-            expander.IsExpanded = true;
-        if (ancestor is Control panel && TryCategoryIndex(panel.Name, out int categoryIndex))
-            ViewModel.SelectedCategoryIndex = categoryIndex;
     }
 
     private static bool TryCategoryIndex(string? panelName, out int categoryIndex)

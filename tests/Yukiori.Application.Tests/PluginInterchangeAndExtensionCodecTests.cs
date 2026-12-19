@@ -9,6 +9,7 @@ using System.Numerics;
 using System.Text.Json;
 using Yukiori.Core;
 using Yukiori.Formats;
+using Yukiori.Formats.Interchange;
 using Yukiori.Physics;
 using Xunit;
 
@@ -330,6 +331,57 @@ public sealed class PluginInterchangeAndExtensionCodecTests : IDisposable
                 new NeutralImportedBone("B3", 0, Vector3.UnitZ)
             ]);
         Assert.Throws<ArgumentOutOfRangeException>(() => PluginAssetInterchangeConverters.ConvertMeshToPmx(badMesh));
+    }
+
+    [Fact]
+    public void LegacyNeutralImportedMeshAdapter_DelegatesToNeutralMeshConversionCoreForMorphDiagnosticsAndSubmeshes()
+    {
+        var legacyMesh = new NeutralImportedMesh(
+            "LegacyAvatar",
+            [
+                new NeutralImportedVertex(new Vector3(0, 0, 0), Vector3.UnitZ, Vector2.Zero, [0], [1f]),
+                new NeutralImportedVertex(new Vector3(1, 0, 0), Vector3.UnitZ, Vector2.UnitX, [0], [1f]),
+                new NeutralImportedVertex(new Vector3(0, 1, 0), Vector3.UnitZ, Vector2.UnitY, [0], [1f]),
+                new NeutralImportedVertex(new Vector3(1, 1, 0), Vector3.UnitZ, Vector2.One, [0], [1f])
+            ],
+            [0, 1, 2, 2, 1, 3],
+            [
+                new NeutralImportedMaterial("Upper", Vector4.One, Vector3.Zero, 5f, new Vector3(0.5f)),
+                new NeutralImportedMaterial("Lower", new Vector4(0.8f, 0.8f, 0.9f, 1f), Vector3.Zero, 5f, new Vector3(0.5f))
+            ],
+            [],
+            [new NeutralImportedBone("Root", -1, Vector3.Zero, true, true)],
+            [
+                new NeutralImportedMorph("HeadBoneMorph", 3, (byte)PmxMorphType.Bone, new Dictionary<int, Vector3> { [1] = new Vector3(0, 0.2f, 0) }),
+                new NeutralImportedMorph("BlinkPos", 2, (byte)PmxMorphType.Position, new Dictionary<int, Vector3> { [0] = new Vector3(0, -0.1f, 0) })
+            ]);
+
+        var result = PluginAssetInterchangeConverters.ConvertMeshToPmxWithDiagnostics(
+            legacyMesh,
+            submeshes:
+            [
+                new SubmeshMaterialRange(0, 0, 3),
+                new SubmeshMaterialRange(1, 3, 3)
+            ]);
+
+        byte[] pmxBytes = PmxWriter.ToBytes(result.Package.Model);
+        using var ms = new MemoryStream(pmxBytes, writable: false);
+        PmxModel pmx = PmxReader.Read(ms);
+
+        Assert.Equal(3, pmx.Materials[0].FaceVertexCount);
+        Assert.Equal(3, pmx.Materials[1].FaceVertexCount);
+        var keptMorph = Assert.Single(pmx.Morphs);
+        Assert.Equal("BlinkPos", keptMorph.Name);
+        Assert.Equal(PmxMorphType.Position, keptMorph.Type);
+
+        var lost = Assert.Single(result.Diagnostics.GetByFidelity(ConversionFidelity.Lost));
+        Assert.Equal(ConversionDiagnosticCodes.MorphPayloadMismatchLost, lost.Code);
+        Assert.Equal("Morph[HeadBoneMorph]", lost.Target);
+
+        // Verify legacy ConvertMeshToPmx also routes through the same core (no silent coercion of non-Position morph)
+        ConvertedPmxModelPackage legacyPkg = PluginAssetInterchangeConverters.ConvertMeshToPmx(legacyMesh);
+        var legacyKeptMorph = Assert.Single(legacyPkg.Model.Morphs);
+        Assert.Equal("BlinkPos", legacyKeptMorph.Name);
     }
 
     private SceneProjectSession CreateSimpleProject()

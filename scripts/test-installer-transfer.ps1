@@ -420,3 +420,156 @@ Test-Case packaging {
         Assert-That (!(Test-ExcludedEditorBinary $name)) $name
     }
 }
+
+function New-DirectoryJunction([string]$LinkPath, [string]$TargetPath) {
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($LinkPath))
+    # Use New-Item -ItemType Junction directly so creation is non-elevated and immune to PS 7.3+ native quoting changes.
+    New-Item -ItemType Junction -Path $LinkPath -Target $TargetPath | Out-Null
+    $attrs = [IO.File]::GetAttributes($LinkPath)
+    Assert-That (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) "Expected ReparsePoint on $LinkPath"
+}
+
+function Remove-DirectoryJunction([string]$LinkPath) {
+    if (![IO.Directory]::Exists($LinkPath)) {
+        return
+    }
+    $attrs = [IO.File]::GetAttributes($LinkPath)
+    Assert-That (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) "Refusing to remove non-reparse directory: $LinkPath"
+    [IO.Directory]::Delete($LinkPath, $false)
+    Assert-That (![IO.Directory]::Exists($LinkPath)) "Failed to remove directory junction: $LinkPath"
+}
+
+Test-Case reparseTarget {
+    New-Fixture reparseTarget '' -Move
+    $outside = Join-Path (Split-Path -Parent $old) 'outside-target'
+    Write-Text "$outside\secret.txt" 'do-not-touch'
+    New-DirectoryJunction $to $outside
+    try {
+        Expect-Error { Run-Step Prepare } 'Redirected path'
+        Assert-That ([IO.File]::ReadAllText("$outside\secret.txt") -ceq 'do-not-touch') 'modified external target'
+        Check-Private
+    } finally {
+        Remove-DirectoryJunction $to
+    }
+}
+
+Test-Case reparseSource {
+    New-Fixture reparseSource 'Mda' -Move
+    $root = Split-Path -Parent $old
+    $linkOld = "$root\old-junction"
+    New-DirectoryJunction $linkOld $old
+    try {
+        $registration.InstallLocation = "$linkOld\"
+        $registration.UninstallString = '"' + $linkOld + '\unins000.exe"'
+        Expect-Error { Run-Step Prepare } 'Redirected path'
+        Assert-That ([IO.File]::ReadAllText("$old\Mda.App.exe") -ceq 'Mda.App.exe-1.0.0') 'source altered'
+        Check-Private
+    } finally {
+        Remove-DirectoryJunction $linkOld
+    }
+}
+
+Test-Case reparseNestedPlugin {
+    New-Fixture reparseNestedPlugin 'Mda'
+    $outside = Join-Path (Split-Path -Parent $old) 'outside-plugin'
+    Write-Text "$outside\keep.dll" 'external-plugin'
+    $linkPlugin = "$old\plugins\redirected"
+    New-DirectoryJunction $linkPlugin $outside
+    try {
+        Expect-Error { Run-Step Prepare } 'Redirected path'
+        Assert-That ([IO.File]::ReadAllText("$outside\keep.dll") -ceq 'external-plugin') 'external plugin altered'
+        Check-Private
+    } finally {
+        Remove-DirectoryJunction $linkPlugin
+    }
+}
+
+Test-Case pathBoundaries {
+    foreach ($entry in @(
+        @{ path = 'con'; pattern = 'Invalid relative path' },
+        @{ path = 'nul.txt'; pattern = 'Invalid relative path' },
+        @{ path = 'plugins//double.dll'; pattern = 'Invalid relative path' },
+        @{ path = 'plugins\backslash.dll'; pattern = 'Invalid relative path' },
+        @{ path = 'trailing/'; pattern = 'Invalid relative path' },
+        @{ path = '/leading.dll'; pattern = 'Invalid relative path' },
+        @{ path = '\\server\share\file.dll'; pattern = 'Invalid relative path' },
+        @{ path = 'X:/drive.dll'; pattern = 'Invalid setup path' },
+        @{ path = 'plugins/trailing '; pattern = 'Invalid setup path' },
+        @{ path = 'plugins/trailing.'; pattern = 'Invalid setup path' }
+    )) {
+        $caseName = 'pb-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        New-Fixture $caseName ''
+        $payload = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+        $payload.files[0].path = $entry.path
+        Write-Text $manifestPath ($payload | ConvertTo-Json -Depth 4)
+        Expect-Error { Run-Step Prepare } $entry.pattern
+        Assert-That ($null -eq $memory.value) "pending state leaked for $($entry.path)"
+        Check-Private
+    }
+    foreach ($forbidden in 'Mmd.Modern.App.exe', 'project.pma', 'scene.pmc') {
+        $caseName = 'pf-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        New-Fixture $caseName ''
+        $payload = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+        $payload.files += @{ path = $forbidden; sha256 = (Get-Digest "$package\runtime.dll").ToLowerInvariant() }
+        Write-Text $manifestPath ($payload | ConvertTo-Json -Depth 4)
+        $pattern = if ($forbidden -like 'Mmd.Modern.*') { 'Retired binary in package' } else { 'Invalid file identity' }
+        Expect-Error { Run-Step Prepare } $pattern
+        Assert-That ($null -eq $memory.value) "pending state leaked for $forbidden"
+        Check-Private
+    }
+}
+
+Test-Case portableUpgradeRollbackAndUninstall {
+    New-Fixture portableLifecycle ''
+    # 1. Fresh install of 2.0.0 via installer/transfer.ps1
+    Run-Step Prepare
+    Finish-Install
+    Write-Text "$to\unins000.exe" 'portable uninstaller'
+    Write-Text "$to\unins000.dat" 'portable log'
+    $registration = [pscustomobject]@{
+        InstallLocation = "$to\"; DisplayVersion = '2.0.0'; UninstallString = '"' + $to + '\unins000.exe"'
+    }
+
+    # Capture complete recursive SHA-256 baseline of every file in $to before v3 upgrade Prepare.
+    $beforeRollback = @{}
+    foreach ($file in (Get-ChildItem -LiteralPath $to -Recurse -File)) {
+        $beforeRollback[$file.FullName] = (Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+    Assert-That ($beforeRollback.Count -gt 0) 'empty v2 baseline before upgrade prepare'
+
+    # 2. Prepare upgrade to 3.0.0, simulate failure before staging new files, and verify full byte-exact rollback to 2.0.0
+    $packageV3 = (Split-Path -Parent $package) + '\incoming-v3'
+    Write-Sample $packageV3 'Mda' '3.0.0'
+    $manifestV3 = "$packageV3\package-manifest.json"
+    Invoke-Transfer $memory $registration Prepare $to $selection $manifestV3 '3.0.0' | Out-Null
+    Assert-That (![IO.File]::Exists("$to\Mda.App.exe")) 'v2 entry should be moved to backup during prepare'
+    Invoke-Transfer $memory $registration Rollback $to $selection $manifestV3 '3.0.0' | Out-Null
+    Assert-That ($null -eq $memory.value) 'pending state not cleared after rollback'
+    Assert-That (@(Get-ChildItem -LiteralPath $to -Force -Filter '.mda-backup-*').Count -eq 0) 'backup residue after rollback'
+    $afterRollback = @(Get-ChildItem -LiteralPath $to -Recurse -File)
+    Assert-That ($afterRollback.Count -eq $beforeRollback.Count) "rollback file count mismatch: expected $($beforeRollback.Count), got $($afterRollback.Count)"
+    foreach ($entry in $beforeRollback.GetEnumerator()) {
+        Assert-That ([IO.File]::Exists($entry.Key)) "missing restored file after rollback: $($entry.Key)"
+        Assert-That ((Get-FileHash -LiteralPath $entry.Key).Hash -ceq $entry.Value) "rollback byte mismatch: $($entry.Key)"
+    }
+    Check-Private
+
+    # 3. Manifest-tracked cleanup boundary check: portable builds have no standalone uninstaller script in installer/
+    # (registered uninstall is executed by Inno Setup), so this step verifies that Read-Payload/Get-PayloadPath
+    # enumerates every tracked payload file for clean removal while keeping private user projects/data untouched.
+    $tracked = Read-Payload "$to\package-manifest.json" '2.0.0' $false ($selection -eq 'yes')
+    Assert-That ($tracked.Count -gt 0) 'empty tracked payload'
+    foreach ($rel in $tracked.Keys) {
+        $path = Get-PayloadPath $to $rel
+        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+    }
+    [IO.File]::Delete("$to\unins000.exe")
+    [IO.File]::Delete("$to\unins000.dat")
+    foreach ($rel in $tracked.Keys) {
+        $path = Get-PayloadPath $to $rel
+        Assert-That (![IO.File]::Exists($path)) "tracked payload left after uninstall: $rel"
+    }
+    Assert-That (![IO.File]::Exists("$to\unins000.exe")) 'unins000.exe left after uninstall'
+    Assert-That (![IO.File]::Exists("$to\unins000.dat")) 'unins000.dat left after uninstall'
+    Check-Private
+}

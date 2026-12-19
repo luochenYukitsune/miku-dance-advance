@@ -59,8 +59,10 @@ public partial class EditorWindow
     {
         var viewport = this.FindControl<EditorViewportHost>("SceneViewport")!;
         double scaling = TopLevel.GetTopLevel(viewport)?.RenderScaling ?? 1;
-        int width = Math.Clamp((int)Math.Ceiling(viewport.Bounds.Width * scaling), 1, 4096);
-        int height = Math.Clamp((int)Math.Ceiling(viewport.Bounds.Height * scaling), 1, 4096);
+        int width = Math.Clamp((int)Math.Ceiling(viewport.Bounds.Width * scaling),
+            EditorPreviewCapabilities.MinDisplayDimension, EditorPreviewCapabilities.MaxDisplayDimension);
+        int height = Math.Clamp((int)Math.Ceiling(viewport.Bounds.Height * scaling),
+            EditorPreviewCapabilities.MinDisplayDimension, EditorPreviewCapabilities.MaxDisplayDimension);
         ulong? budget = viewport.AdapterLuid != 0
             ? EditorPreviewCapabilities.QueryLocalVideoMemoryBudget(viewport.AdapterLuid, viewport.IsWarp)
             : null;
@@ -75,11 +77,13 @@ public partial class EditorWindow
         var viewport = this.FindControl<EditorViewportHost>("SceneViewport")!;
         var runtime = CapturePreviewRuntimeInfo();
         bool isClassic = !EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine);
-        var cached = ObservedPreviewCapabilities(runtime.AdapterName);
-        ViewQualityOptions? GetExportQuality() =>
-            shell.OutputSettings?.Preset.Export.Quality
-            ?? (_persistPreferences ? EditorPreferences.LoadOutputSettings(out _)?.Preset.Export.Quality : null)
-            ?? EditorRenderEngineOptions.DefaultExportQuality(shell.Workspace.RenderEngine);
+        var cached = ObservedPreviewCapabilities(runtime);
+        ViewQualityOptions? GetExportQuality()
+        {
+            var draft = shell.OutputSettings ?? (_persistPreferences ? EditorPreferences.LoadOutputSettings(out _) : null);
+            var quality = draft?.Preset.Export.Quality ?? EditorRenderEngineOptions.DefaultExportQuality(shell.Workspace.RenderEngine);
+            return EditorRenderEngineOptions.ResolveExportAa(shell.Workspace, draft, quality);
+        }
         void CopyToExportQuality(ViewQualityOptions previewQuality)
             => CopyPreviewQualityToExport(shell, previewQuality, _persistPreferences, isClassic);
         var (inheritedAa, inheritedSpatial) = CaptureInheritedSceneQuality(shell.Workspace.Session);
@@ -100,7 +104,12 @@ public partial class EditorWindow
             InheritedSpatialSamples = inheritedSpatial
         };
         var dialog = new EditorPreviewSettingsWindow(viewModel,
-            (forceRefresh, token) => QueryPreviewCapabilitiesAsync(runtime, forceRefresh, token));
+            (forceRefresh, token) => QueryPreviewCapabilitiesAsync(runtime, forceRefresh, token))
+        {
+            CapabilitiesCacheMode = PreviewCapabilitiesQueryOverride is not null
+                ? PreviewCapabilitiesWindowCacheMode.Disabled
+                : PreviewCapabilitiesWindowCacheMode.CacheFallbackFailuresOnly
+        };
         var quality = await dialog.ShowDialog<ViewQualityOptions?>(owner);
         if (quality is null)
         {
@@ -145,7 +154,7 @@ public partial class EditorWindow
             baseDraft.Preset.Preview, nextExport, baseDraft.Preset.Encoding, baseDraft.Preset.SchemaVersion);
         var nextRequest = baseDraft.Request with { Quality = exportQuality };
         nextRequest.Validate();
-        var updatedDraft = baseDraft with { Preset = nextPreset, Request = nextRequest };
+        var updatedDraft = baseDraft with { Preset = nextPreset, Request = nextRequest, AutomaticAntialiasing = false };
         updatedDraft.Validate();
         if (persistPreferences && !isClassic)
             EditorPreferences.SaveOutputSettings(updatedDraft, outputSettingsPath);
@@ -212,22 +221,56 @@ public partial class EditorWindow
             viewport.Quality, hasPhysicalStage, ptAvailable, inheritedAa, inheritedSpatial);
     }
 
+    // Resolution-independent lookup retained for adapter-level GI/PT checks
+    // (EvaluateWindowPhysicalStageConflict and OpenOutputSettings).
     private EditorPreviewCapabilities? ObservedPreviewCapabilities(string? adapterName)
         => PreviewCapabilitiesQueryOverride is not null
-            ? _overrideCachedCapabilities
+            ? (_overrideCachedCapabilities is { } cached && MatchesOverrideAdapter(cached, adapterName)
+                ? cached.Capabilities : null)
             : EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), adapterName, out var capabilities)
                 ? capabilities : null;
+
+    private EditorPreviewCapabilities? ObservedPreviewCapabilities(EditorPreviewRuntimeInfo runtime)
+        => PreviewCapabilitiesQueryOverride is not null
+            ? (_overrideCachedCapabilities is { } cached
+                && cached.Width == runtime.Width
+                && cached.Height == runtime.Height
+                && MatchesOverrideAdapter(cached, runtime.AdapterName)
+                ? cached.Capabilities : null)
+            : EditorPreviewCapabilities.TryGetCached(EditorOptionalRuntimePaths.Resolve(), runtime.AdapterName, runtime.Width, runtime.Height, out var capabilities)
+                ? capabilities : null;
+
+    private static bool MatchesOverrideAdapter(
+        (EditorPreviewCapabilities Capabilities, string RequestedAdapter, string? ObservedAdapter, int Width, int Height) cached,
+        string? adapterName)
+    {
+        string normalized = EditorPreviewCapabilities.NormalizeAdapterName(adapterName);
+        return normalized == cached.RequestedAdapter
+            || (cached.ObservedAdapter is not null && normalized == cached.ObservedAdapter);
+    }
 
     private async Task<EditorPreviewCapabilities> QueryPreviewCapabilitiesAsync(
         EditorPreviewRuntimeInfo runtime, bool forceRefresh, CancellationToken token)
     {
         if (PreviewCapabilitiesQueryOverride is { } queryOverride)
         {
-            if (!forceRefresh && _overrideCachedCapabilities is { } cachedOverride)
-                return cachedOverride;
+            if (!forceRefresh && _overrideCachedCapabilities is { } cachedOverride
+                && cachedOverride.Width == runtime.Width
+                && cachedOverride.Height == runtime.Height
+                && MatchesOverrideAdapter(cachedOverride, runtime.AdapterName))
+                return cachedOverride.Capabilities;
             var resolved = await queryOverride(runtime, forceRefresh, token);
             if (!token.IsCancellationRequested)
-                _overrideCachedCapabilities = resolved;
+            {
+                _overrideCachedCapabilities = (
+                    resolved,
+                    EditorPreviewCapabilities.NormalizeAdapterName(runtime.AdapterName),
+                    string.IsNullOrWhiteSpace(resolved.AdapterName)
+                        ? null
+                        : EditorPreviewCapabilities.NormalizeAdapterName(resolved.AdapterName),
+                    runtime.Width,
+                    runtime.Height);
+            }
             return resolved;
         }
         return await Task.Run(() =>
@@ -255,7 +298,8 @@ public partial class EditorWindow
         ViewQualityOptions loadedQuality,
         ViewOutputPresetMigrationInfo previewMigration)
     {
-        if (ObservedPreviewCapabilities(viewport.AdapterName) is { } cached)
+        var runtime = CapturePreviewRuntimeInfo();
+        if (ObservedPreviewCapabilities(runtime) is { } cached)
         {
             ApplyStartupRetiredDlssFallback(viewport, shell, loadedQuality, previewMigration, cached);
             _startupPreviewMigrationTask = Task.CompletedTask;
@@ -264,7 +308,6 @@ public partial class EditorWindow
         CancelStartupPreviewMigrationProbe();
         var cts = new CancellationTokenSource();
         _startupPreviewMigrationProbeCts = cts;
-        var runtime = CapturePreviewRuntimeInfo();
         _startupPreviewMigrationTask = ProbeStartupRetiredDlssFallbackAsync(viewport, shell, loadedQuality, previewMigration, runtime, cts);
     }
 

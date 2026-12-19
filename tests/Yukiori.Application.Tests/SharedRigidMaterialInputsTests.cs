@@ -21,8 +21,7 @@ public sealed partial class SharedRigidPlaybackTests
     [InlineData(true)]
     public void CurrentMaterialCaptureDoesNotCompleteVisualOrPhysicalPreviewLeaves(bool physicalLeaf)
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = MaterialDemandModel(); var rest = SharedPhysicsFixture.Rest(model); var layout = new SceneCompositionEditor();
             var driver = layout.Add("driver", "material-driver.pmx", ModelRole.Character, rest);
@@ -39,7 +38,7 @@ public sealed partial class SharedRigidPlaybackTests
             var deferredField = typeof(CharacterAnimationController).GetField("deferredRigidPose", BindingFlags.NonPublic | BindingFlags.Instance)!;
             var recipeFrameProperty = typeof(CharacterAnimationController).GetProperty("PreparedMorphsFrame", BindingFlags.NonPublic | BindingFlags.Instance)!;
             var sampled = sampledField.GetValue(controller); var deferred = deferredField.GetValue(controller);
-            var pending = (Dictionary<Guid, double>)typeof(SceneAnimationSession).GetField("previewLeaves", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(animation)!;
+            var pending = PendingPreviewLeaves(animation);
             Assert.Equal(1, pending[leaf.Id]);
             if (physicalLeaf) Assert.NotNull(deferred);
             else { Assert.Null(deferred); Assert.NotEqual(1.0, (double)recipeFrameProperty.GetValue(controller)!); }
@@ -59,8 +58,7 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.Equal(1, animation.CurrentFrame); Assert.Equal(1, input.LocalFrame); Assert.Equal(1, input.SourceFrame);
             Assert.False(input.Visible); Assert.Equal(model.Materials.Count, input.MaterialCount);
             Assert.Same(bones, controller.BoneWorldMatrices); Assert.Equal(sampled, sampledField.GetValue(controller));
-            Assert.Same(deferred, deferredField.GetValue(controller)); Assert.Same(pending,
-                typeof(SceneAnimationSession).GetField("previewLeaves", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(animation));
+            Assert.Same(deferred, deferredField.GetValue(controller)); Assert.Same(pending, PendingPreviewLeaves(animation));
             Assert.Equal(boundaries, backend.Boundaries); Assert.Equal(targets, backend.Targets);
             Assert.Equal(impulses, backend.Impulses); Assert.Equal(initializations, backend.Inner.Initializations);
             Assert.Equal(steps, animation.SharedPhysicsStepCount);
@@ -74,15 +72,13 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.Equal(boundaries, backend.Boundaries); Assert.Equal(impulses, backend.Impulses);
 
             SceneProjectSession Create(Factory factory) => new(layout, new(), motions, factory.Provider(), settings, cancellationToken: Token);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Fact]
     public void CurrentMaterialCaptureRejectsCancelledFaultedAndMismatchedDeferredBoundaries()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = MaterialDemandModel(); var layout = new SceneCompositionEditor();
             var actor = layout.Add("physical", "material-fault.pmx", ModelRole.Character, SharedPhysicsFixture.Rest(model));
@@ -95,7 +91,7 @@ public sealed partial class SharedRigidPlaybackTests
             using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
             Assert.ThrowsAny<OperationCanceledException>(() => CaptureCurrentMaterialInputs(animation, actor.Id, cancelled.Token));
             Assert.False(project.IsFaulted);
-            var pending = (Dictionary<Guid, double>)typeof(SceneAnimationSession).GetField("previewLeaves", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(animation)!;
+            var pending = PendingPreviewLeaves(animation);
             double accepted = pending[actor.Id]; pending[actor.Id] = accepted + .25;
             Assert.Throws<InvalidOperationException>(() => CaptureCurrentMaterialInputs(animation, actor.Id));
             pending[actor.Id] = accepted;
@@ -106,8 +102,13 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.Throws<InvalidOperationException>(() => CaptureCurrentMaterialInputs(animation, actor.Id));
             backend.BeforeStep = null; project.Seek(0, Token);
             Assert.Equal(old.Materials, CaptureCurrentMaterialInputs(PreviewAnimation(project), actor.Id).Materials);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
+    }
+
+    private static Dictionary<Guid, double> PendingPreviewLeaves(SceneAnimationSession animation)
+    {
+        object state = typeof(SceneAnimationSession).GetField("previewLeaves", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(animation)!;
+        return (Dictionary<Guid, double>)state.GetType().GetField("pending", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(state)!;
     }
 
     internal static SceneObjectMaterialInputs CaptureCurrentMaterialInputs(SceneAnimationSession owner, Guid id, CancellationToken? token = null)
