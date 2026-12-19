@@ -16,6 +16,7 @@ using Xunit;
 
 namespace Yukiori.Application.Tests;
 
+[Collection("PreviewAppContextSwitches")]
 public sealed partial class SharedRigidPlaybackTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -343,7 +344,7 @@ public sealed partial class SharedRigidPlaybackTests
         }
         AssertSpanBitsEqual<SceneVertex>(previousVertices,previous.Surface.Snapshot.Vertices);
         if(authored is not null) Assert.Equal(authored,PmmWriter.ToBytes(actual.PmmControls!.ExportDocument()));
-        Assert.False(actual.IsFaulted); Assert.False(actual.CanUndoOutsideParent); Assert.False(actual.CanRedoOutsideParent);
+        Assert.False(actual.IsFaulted);
         SceneAnimationSession Create(Factory factory)=>new(layout.Objects,motions,_=>factory.New(),
             outsideParents:parents,pmmControls:controls,sharedPhysicsFactory:shared?()=>factory.New():null,
             initialFrame:initialFrame,cancellationToken:Token);

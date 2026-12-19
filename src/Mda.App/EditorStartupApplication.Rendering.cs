@@ -57,6 +57,7 @@ internal sealed partial class EditorStartupApplication
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        metrics.RecordFirstInteractive(EditorStartupInteractiveSource.RenderEngineSelection);
         startup.SetUpdateMessage(EditorLocalization.Text("Mda.Text.RenderEngineSelection.Title"));
         startup.StopAnimation(); // Waiting for the user is not background initialization work.
         var selection = new EditorRenderEngineSelectionWindow(choices);

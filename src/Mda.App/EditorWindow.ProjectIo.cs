@@ -23,10 +23,23 @@ public partial class EditorWindow
     private async Task<bool> ImportModelAsync(string? requestedPath)
     {
         if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync()) return false;
-        string[] paths = requestedPath is not null ? [requestedPath] :
-            (await StorageProvider.OpenFilePickerAsync(new() { Title = EditorLocalization.Text("载入模型"), AllowMultiple = true,
-                FileTypeFilter = [new(EditorLocalization.Text("MMD 模型")) { Patterns = ["*.pmx", "*.pmd"] }] }))
-            .Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
+        string[] paths;
+        if (requestedPath is not null)
+        {
+            paths = [requestedPath];
+        }
+        else
+        {
+            using var startFolder = await TryGetStartLocationAsync(
+                _recentProjects.Current.LastOpenDirectory, CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+            paths = await PickOpenFilesAsync(new()
+            {
+                Title = EditorLocalization.Text("载入模型"),
+                AllowMultiple = true,
+                SuggestedStartLocation = startFolder,
+                FileTypeFilter = [new(EditorLocalization.Text("MMD 模型")) { Patterns = ["*.pmx", "*.pmd"] }]
+            });
+        }
         bool committed = false;
         foreach (string path in paths)
         {
@@ -59,6 +72,7 @@ public partial class EditorWindow
                     _ => EditorLocalization.Text("模型已载入。选择骨骼或表情后开始编辑。")
                 };
                 committed = true;
+                RememberOpenDirectory(path);
             });
             if (importedId != Guid.Empty) await ReviewOrphanRestorationAsync(importedId);
         }
@@ -78,9 +92,16 @@ public partial class EditorWindow
         string? path = requestedPath;
         if (path is null)
         {
-            var files = await StorageProvider.OpenFilePickerAsync(new() { Title = sceneOnly ? EditorLocalization.Text("Mda.Text.SceneVmd.Import") : EditorLocalization.Text("载入动作"), AllowMultiple = false,
-                FileTypeFilter = [new(EditorLocalization.Text("VMD 动作")) { Patterns = ["*.vmd"] }] });
-            path = files.FirstOrDefault()?.TryGetLocalPath();
+            using var startFolder = await TryGetStartLocationAsync(
+                _recentProjects.Current.LastOpenDirectory, CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+            var files = await PickOpenFilesAsync(new()
+            {
+                Title = sceneOnly ? EditorLocalization.Text("Mda.Text.SceneVmd.Import") : EditorLocalization.Text("载入动作"),
+                AllowMultiple = false,
+                SuggestedStartLocation = startFolder,
+                FileTypeFilter = [new(EditorLocalization.Text("VMD 动作")) { Patterns = ["*.vmd"] }]
+            });
+            path = files.FirstOrDefault();
         }
         if (path is null) return false;
         SceneMotionAsset? prepared = null;
@@ -113,7 +134,7 @@ public partial class EditorWindow
         bool toScene = sceneOnly || EditorProjectInterchange.IsStandaloneSceneMotion(motion.Motion);
         if (toScene && !EditorProjectInterchange.HasSceneKeys(motion.Motion))
         {
-            await ShowErrorAsync(new InvalidDataException(EditorLocalization.Text("Mda.Text.SceneVmd.NoTracks")));
+            await ShowErrorAsync(EditorLocalization.InvalidData("Mda.Text.SceneVmd.NoTracks"));
             return false;
         }
         if (!toScene && selected is null)
@@ -157,7 +178,7 @@ public partial class EditorWindow
             }
             else
             {
-                if (selected is null) throw new InvalidOperationException(EditorLocalization.Text("请选择动作所属的模型。"));
+                if (selected is null) throw EditorLocalization.InvalidOperation("请选择动作所属的模型。");
                 var old = shell.Workspace.Motions.First(item => item.ObjectId == selected.ObjectId).Motion;
                 if ((old.BoneKeyframes.Count != 0 || old.MorphKeyframes.Count != 0 || old.IkKeyframes.Count != 0)
                     && !await EditorDialogs.ConfirmAsync(this, EditorLocalization.Text("替换模型动作"),
@@ -171,6 +192,7 @@ public partial class EditorWindow
                 await Task.Run(() => shell.Workspace.BindMotion(selected.ObjectId, motion));
             }
             shell.OperationStatus = EditorLocalization.Text("动作已载入：") + Path.GetFileName(path);
+            RememberOpenDirectory(path);
             committed = true;
         });
         return committed;
@@ -180,16 +202,28 @@ public partial class EditorWindow
     {
         if (!await CheckUnsavedAsync() || _shell is not { } shell) return;
         string extension = shell.Workspace.ProjectFormat.Extension;
-        var files = await StorageProvider.OpenFilePickerAsync(new() { Title = EditorLocalization.Text("打开工程"), AllowMultiple = false,
-            FileTypeFilter = [new(EditorLocalization.Text("MDA / MMD 工程")) { Patterns = ["*" + extension, "*.pmm"] }] });
-        if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+        using var startFolder = await TryGetStartLocationAsync(
+            CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory, _recentProjects.Current.LastOpenDirectory);
+        var files = await PickOpenFilesAsync(new()
+        {
+            Title = EditorLocalization.Text("打开工程"),
+            AllowMultiple = false,
+            SuggestedStartLocation = startFolder,
+            FileTypeFilter = [new(EditorLocalization.Text("MDA / MMD 工程")) { Patterns = ["*" + extension, "*.pmm"] }]
+        });
+        if (files.FirstOrDefault() is not { } path) return;
         await OpenProjectPathAsync(path);
     }
 
     private async Task<bool> OpenProjectPathAsync(string path)
     {
         if (_shell is not { } shell) return false;
-        if (Path.GetExtension(path).Equals(".pmm", StringComparison.OrdinalIgnoreCase)) return await OpenPmmAsync(path);
+        if (Path.GetExtension(path).Equals(".pmm", StringComparison.OrdinalIgnoreCase))
+        {
+            bool openedPmm = await OpenPmmAsync(path);
+            if (openedPmm) RememberOpenedOrSavedProject(path);
+            return openedPmm;
+        }
         bool committed = false;
         shell.CancelPendingScrub();
         await ExecuteAsync(EditorLocalization.Text("正在打开工程…"), async token =>
@@ -199,12 +233,13 @@ public partial class EditorWindow
             shell.OperationStatus = shell.Workspace.NeedsUpgradeCopy
                 ? EditorLocalization.Text("Mda.Text.Project.UpgradeOpened")
                 : EditorLocalization.Text("工程已打开。");
+            RememberOpenedOrSavedProject(path);
             committed = true;
         });
         return committed;
     }
 
-    private async Task SaveProjectAsync(bool saveAs)
+    internal async Task SaveProjectAsync(bool saveAs)
     {
         if (_shell is not { HasProject: true } shell || !CommitPendingInlineLighting()) return;
         shell.SynchronizePendingScrub();
@@ -214,12 +249,28 @@ public partial class EditorWindow
         if (path is null)
         {
             string extension = shell.Workspace.ProjectFormat.Extension;
-            var file = await StorageProvider.SaveFilePickerAsync(new() {
-                Title = upgrade ? EditorLocalization.Text("Mda.Text.Project.UpgradeNewFile") : EditorLocalization.Text("保存工程"),
-                DefaultExtension = extension[1..],
-                SuggestedFileName = Path.ChangeExtension(EditorLocalization.Text("未命名工程.pma"), extension), ShowOverwritePrompt = !upgrade,
-                FileTypeChoices = [new(EditorLocalization.Text("MDA 便携工程")) { Patterns = ["*" + extension] }] });
-            path = file?.TryGetLocalPath();
+            string title = upgrade ? EditorLocalization.Text("Mda.Text.Project.UpgradeNewFile") : EditorLocalization.Text("保存工程");
+            string suggestedFileName = EditorFilePickerHelpers.BuildSuggestedProjectFileName(
+                shell.Workspace.ProjectPath, shell.Workspace.UpgradeSourcePath, extension,
+                EditorLocalization.Text("未命名工程.pma"), isUpgradeCopy: upgrade);
+            while (true)
+            {
+                using var startFolder = await TryGetStartLocationAsync(
+                    CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+                string? selected = await PickSaveFileAsync(new()
+                {
+                    Title = title,
+                    DefaultExtension = extension[1..],
+                    SuggestedFileName = suggestedFileName,
+                    SuggestedStartLocation = startFolder,
+                    ShowOverwritePrompt = !upgrade,
+                    FileTypeChoices = [new(EditorLocalization.Text("MDA 便携工程")) { Patterns = ["*" + extension] }]
+                });
+                if (selected is null) return;
+                if (!upgrade || (!File.Exists(selected) && !Directory.Exists(selected))) { path = selected; break; }
+                if (!await EditorDialogs.ConfirmAsync(this, title, EditorLocalization.Text("Mda.Text.Project.UpgradeNewFile"),
+                    EditorLocalization.Text("Mda.Text.Project.ChooseAnotherName"))) return;
+            }
         }
         if (path is null || shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade) return;
         if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: true) || !await EnsureMotionHeadersAsync()) return;
@@ -229,13 +280,15 @@ public partial class EditorWindow
             try
             {
                 if (shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade)
-                    throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Project.StaleUpgrade"));
+                    throw EditorLocalization.InvalidOperation("Mda.Text.Project.StaleUpgrade");
                 using var snapshot = shell.Workspace.CaptureRecoverySnapshot(token);
                 await Task.Run(() => shell.Workspace.SaveCaptured(path, snapshot, token, release: true), token);
+                RememberOpenedOrSavedProject(path);
                 shell.OperationStatus = EditorLocalization.Text("工程已保存。");
             }
             catch (PmaSaveCommittedException error)
             {
+                RememberOpenedOrSavedProject(path);
                 shell.OperationStatus = EditorLocalization.Format("Mda.Text.Project.SavedCleanupFailed", error.InnerException?.Message ?? error.Message);
             }
         });

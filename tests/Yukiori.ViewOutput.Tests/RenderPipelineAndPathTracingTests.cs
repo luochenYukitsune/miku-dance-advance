@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
 using Yukiori.Core;
@@ -63,6 +64,58 @@ public sealed class RenderPipelineAndPathTracingTests
         Assert.Equal(2, (highSpp with { Interactive = true }).EffectiveSamplesPerFrame);
         var lowSpp = new PathTracingOptions(SamplesPerFrame: 1, InteractiveSamplesPerFrame: 4) { Interactive = true };
         Assert.Equal(1, lowSpp.EffectiveSamplesPerFrame);
+    }
+
+    [Fact]
+    public void PathTracingHistoryKeyResetsWhenUpgradingFromInteractiveDownsamplingOnly()
+    {
+        var camera = new SceneCamera(new(0, 10, -45), new(0, 10, 0), Vector3.UnitY, 20f, 0.1f, 500f, VerticalFovDegrees: 30f, LeftHanded: true);
+        SceneVertex[] vertices =
+        [
+            new(new(-1f, 0f, 0f), -Vector3.UnitZ, new(0, 1)),
+            new(new(1f, 0f, 0f), -Vector3.UnitZ, new(1, 1)),
+            new(new(0f, 2f, 0f), -Vector3.UnitZ, new(0.5f, 0)),
+        ];
+        var mesh = new SceneSnapshot(vertices, [0u, 1u, 2u],
+            [new SceneMaterial("tri", 0, 3, Vector4.One, Vector3.One * 0.2f, Vector3.One * 0.4f, 16f)], [], camera: camera);
+        var frame = new OriginalFrameScene(
+            new(mesh, [new(new(0.5f))]),
+            options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false),
+            materials: [new OriginalFrameMaterialFlags(true, true, false)]);
+
+        var fullOptions = new PathTracingOptions(
+            SamplesPerFrame: 4,
+            ProgressiveAccumulation: true,
+            MaxAccumulatedFrames: 1,
+            InteractiveSamplesPerFrame: 1);
+        var interactiveOptions = fullOptions with { Interactive = true };
+
+        var interactiveKey = PathTracingHistoryKey.Create(frame, 320, 180, interactiveOptions);
+        var fullKey = PathTracingHistoryKey.Create(frame, 320, 180, fullOptions);
+
+        Assert.True(interactiveKey.InteractiveDownsampled);
+        Assert.False(fullKey.InteractiveDownsampled);
+
+        // Switching from interactive downsampling to non-interactive full sampling must reset history.
+        Assert.Equal(
+            PathTracingHistoryKey.InteractiveSampleUpgradeResetReason,
+            PathTracingHistoryKey.EvaluateResetReason(interactiveKey, fullKey, explicitReset: false));
+
+        // Staying in the same interactive budget or full budget does not spuriously reset.
+        Assert.Null(PathTracingHistoryKey.EvaluateResetReason(interactiveKey, interactiveKey, explicitReset: false));
+        Assert.Null(PathTracingHistoryKey.EvaluateResetReason(fullKey, fullKey, explicitReset: false));
+
+        // Entering stationary interactive mode over clean full-sample history does not discard history.
+        Assert.Null(PathTracingHistoryKey.EvaluateResetReason(fullKey, interactiveKey, explicitReset: false));
+
+        // Equal interactive and full budgets are never marked downsampled and do not reset on release.
+        var matchedFull = fullOptions with { InteractiveSamplesPerFrame = 4 };
+        var matchedInteractive = matchedFull with { Interactive = true };
+        var matchedInteractiveKey = PathTracingHistoryKey.Create(frame, 320, 180, matchedInteractive);
+        var matchedFullKey = PathTracingHistoryKey.Create(frame, 320, 180, matchedFull);
+        Assert.False(matchedInteractiveKey.InteractiveDownsampled);
+        Assert.False(matchedFullKey.InteractiveDownsampled);
+        Assert.Null(PathTracingHistoryKey.EvaluateResetReason(matchedInteractiveKey, matchedFullKey, explicitReset: false));
     }
 
     [Fact]

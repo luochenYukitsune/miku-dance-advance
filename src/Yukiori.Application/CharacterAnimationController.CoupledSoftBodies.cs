@@ -61,31 +61,6 @@ public sealed partial class CharacterAnimationController
     internal void PublishCoupledTargets(Vector3[]? targets, bool frozen, bool updateTargets = true)
     { if (targets is not null) sharedCoupledSoftBodies!.PublishTargets(targets, frozen, updateTargets); }
 
-    private Matrix4x4? CoupledFrozenDelta(Matrix4x4[] nextWorlds)
-    {
-        if (CoupledSoftBodies is null || CoupledSoftBodies.SupportsFrozenCollisionSurface) return null;
-        var oldMaps = animator.CalculateVertexSkinTransforms(BoneWorldMatrices.ToArray());
-        var nextMaps = animator.CalculateVertexSkinTransforms(nextWorlds); Matrix4x4? common = null;
-        foreach (int vertex in SoftVertexIndices)
-        {
-            if (!Matrix4x4.Invert(oldMaps[vertex], out var inverse))
-                throw new NotSupportedException("Coupled frozen soft nodes have a singular skin map; seek before refreshing.");
-            var delta = inverse * nextMaps[vertex]; delta.M14 = delta.M24 = delta.M34 = 0; delta.M44 = 1;
-            try { PhysicsMath.ValidateRigid(delta, nameof(nextWorlds)); }
-            catch (ArgumentException error) { throw new NotSupportedException("Coupled frozen soft history requires a uniform rigid skin rebase.", error); }
-            if (common is { } first && !EquivalentRigid(first, delta))
-                throw new NotSupportedException("Coupled frozen soft history cannot yet rebase different nodes by different skin maps; seek before refreshing.");
-            common ??= delta;
-        }
-        return common;
-    }
-
-    private static bool EquivalentRigid(Matrix4x4 first, Matrix4x4 second)
-        => Vector3.Distance(first.Translation, second.Translation) < 1e-4f
-            && Vector3.Distance(Vector3.TransformNormal(Vector3.UnitX, first), Vector3.TransformNormal(Vector3.UnitX, second)) < 1e-4f
-            && Vector3.Distance(Vector3.TransformNormal(Vector3.UnitY, first), Vector3.TransformNormal(Vector3.UnitY, second)) < 1e-4f
-            && Vector3.Distance(Vector3.TransformNormal(Vector3.UnitZ, first), Vector3.TransformNormal(Vector3.UnitZ, second)) < 1e-4f;
-
     internal SharedPreparedPhysicsSample ProjectCoupledParent(bool ik, bool morphs, IReadOnlySet<int> disabled,
         IReadOnlyDictionary<int, Matrix4x4>? parents, IReadOnlyDictionary<int, OutsideParentTrackWindow>? windows)
     {
@@ -106,17 +81,18 @@ public sealed partial class CharacterAnimationController
         {
             var worlds = fullEvalFrozen
                 ? RebuildFrozenPalette(ik, morphs, disabled, next, trackWindows, capture: false).World
-                : FrozenWorlds(next);
+                : frozenReprojector.FrozenWorlds(BoneWorldMatrices, outsideParents, next, attachmentPose, DurationFrames);
             if (CoupledSoftBodies is { SupportsFrozenCollisionSurface: true } frozenSoft)
             {
                 var prepared = PrepareMorphs(DurationFrames, sampledMorphs);
                 var pose = animator.SkinWorldPose(worlds, Evaluation(DurationFrames, sampledIk, sampledMorphs).Morphs);
-                var baseline = frozenSoftVertices ?? sampled.Surface.Snapshot.Vertices.ToArray();
-                var vertices = ReprojectFrozenSoftVertices(frozenBoneWorlds ?? BoneWorldMatrices.ToArray(), pose, baseline);
+                var baseline = frozenReprojector.ResolveSoftBaseline(sampled.Surface.Snapshot.Vertices);
+                var anchor = frozenReprojector.ResolveAnchor(BoneWorldMatrices, outsideParents);
+                var vertices = frozenReprojector.ReprojectFrozenSoftVertices(anchor.BoneWorlds, pose, baseline);
                 _ = frozenSoft.PrepareFrozenSurface(vertices);
                 _ = CreateScene(pose, prepared, vertices);
             }
-            else _ = CoupledFrozenDelta(worlds);
+            else _ = frozenReprojector.CoupledFrozenDelta(CoupledSoftBodies, BoneWorldMatrices, worlds);
             return worlds;
         }
         var driven = model.RigidBodies.Where(body => body.BoneIndex >= 0 && body.Operation != Yukiori.Formats.PmxRigidBodyOperation.Static

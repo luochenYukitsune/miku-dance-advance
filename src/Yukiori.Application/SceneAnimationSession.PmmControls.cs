@@ -20,8 +20,6 @@ public sealed partial class SceneAnimationSession
     private readonly Dictionary<Guid, SharedCharacterPhysicsSession> controlledWorlds = [];
     private readonly List<CharacterAnimationController.SharedPhysicsStatus> controlledStatuses = [];
     private PmmGravityNoise controlNoise = new();
-    private ScenePmmControlSample? controlSample;
-    private double controlSampleFrame = -1;
     private ControlSampleCache? controlSampleCache;
     private CachedControlParents?[]? controlParentsByInterval;
     private Vector3? currentControlGravity;
@@ -37,8 +35,6 @@ public sealed partial class SceneAnimationSession
         if (cached is not null && cached.Frame == frame) return cached.Sample;
         var sampled = pmmControls!.Sample(frame);
         Volatile.Write(ref controlSampleCache, new(frame, sampled));
-        controlSample = sampled;
-        controlSampleFrame = frame;
         return sampled;
     }
 

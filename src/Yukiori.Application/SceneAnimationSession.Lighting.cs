@@ -10,8 +10,10 @@ namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    /// <summary>Replaces neutral additional lights without sampling animation, completing deferred
-    /// leaves, resetting a solver or consuming its fractional fixed-step accumulator.</summary>
+    /// <summary>Replaces only the published <see cref="OriginalFrameScene.Lighting"/> envelope without advancing
+    /// time, sampling animation, resetting a solver, or consuming its fractional fixed-step accumulator. Explicitly
+    /// skips pending preview leaf completion and remains callable when <see cref="IsFaulted"/> is true without
+    /// clearing <see cref="IsFaulted"/>.</summary>
     internal void UpdateLighting(SceneLightingSnapshot next, CancellationToken cancellationToken)
     {
         // History restoration may also change metadata on a faulted owner. Retain that fault,

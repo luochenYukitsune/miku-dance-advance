@@ -173,6 +173,8 @@ public sealed record ViewQualityOptions(RayGiOptions? Gi = null, FrameAntialiasi
 public sealed record ViewRenderRequest(int Width, int Height, ViewQualityOptions? Quality = null,
     ViewCaptureMemoryMode CaptureMemory = ViewCaptureMemoryMode.Auto)
 {
+    /// <summary>Capture-only opt-in to device-budget fallback for a host-selected MSAA default.</summary>
+    public bool AllowMsaaFallback { get; init; }
     public ViewQualityOptions EffectiveQuality => Quality ?? new();
     public void Validate()
     {

@@ -1,0 +1,744 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.IO.Compression;
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Mda.App;
+using Yukiori.Application;
+using Yukiori.Core;
+using Yukiori.Formats;
+using Xunit;
+
+namespace Mda.Integration.Tests;
+
+[Collection(QualityLoadingCollection.Name)]
+public sealed class EditorRecentProjectsAndIoTests : IAsyncDisposable
+{
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "mda-recent-io-" + Guid.NewGuid().ToString("N"));
+    private readonly HeadlessUnitTestSession _session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public void RecentProjectsStoreEnforcesLruDeduplicationLimitAndDirectoryMemoryRoundTrip()
+    {
+        Directory.CreateDirectory(_directory);
+        string storePath = Path.Combine(_directory, "editor-recent.json");
+        var store = new EditorRecentProjectsStore(storePath, persistToDisk: true, maxRecentProjects: 3);
+
+        string p1 = Path.Combine(_directory, "alpha.pma");
+        string p2 = Path.Combine(_directory, "beta.pma");
+        string p3 = Path.Combine(_directory, "gamma.pma");
+        string p4 = Path.Combine(_directory, "delta.pma");
+        string openDir = Path.Combine(_directory, "open-assets");
+        string exportDir = Path.Combine(_directory, "export-out");
+        string relinkDir = Path.Combine(_directory, "relink-models");
+
+        store.RecordProject(p1);
+        store.RecordProject(p2);
+        store.RecordProject(p3);
+        // Re-recording alpha (with different casing) promotes it to index 0 without duplicating.
+        store.RecordProject(p1.ToUpperInvariant());
+        Assert.Equal([p1, p3, p2], store.Current.RecentProjects, StringComparer.OrdinalIgnoreCase);
+
+        // Recording a 4th item evicts the oldest (beta).
+        store.RecordProject(p4);
+        Assert.Equal([p4, p1, p3], store.Current.RecentProjects, StringComparer.OrdinalIgnoreCase);
+
+        store.RecordOpenDirectory(Path.Combine(openDir, "miku.pmx"));
+        store.RecordExportDirectory(Path.Combine(exportDir, "dance.vmd"));
+        store.RecordRelinkDirectory(Path.Combine(relinkDir, "stage.pmx"));
+
+        // Fresh store instance reloads persisted JSON cleanly.
+        var reloaded = new EditorRecentProjectsStore(storePath, persistToDisk: true, maxRecentProjects: 3);
+        var snapshot = reloaded.Load(out bool recovered);
+        Assert.False(recovered);
+        Assert.Equal([p4, p1, p3], snapshot.RecentProjects, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(_directory, snapshot.LastProjectDirectory, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(openDir, snapshot.LastOpenDirectory, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(exportDir, snapshot.LastExportDirectory, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(relinkDir, snapshot.LastRelinkDirectory, StringComparer.OrdinalIgnoreCase);
+
+        // Removing one project updates the list; clearing preserves directory memory.
+        reloaded.RemoveProject(p1);
+        Assert.Equal([p4, p3], reloaded.Load().RecentProjects, StringComparer.OrdinalIgnoreCase);
+        reloaded.ClearRecentProjects();
+        var afterClear = reloaded.Load();
+        Assert.Empty(afterClear.RecentProjects);
+        Assert.Equal(exportDir, afterClear.LastExportDirectory, StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(relinkDir, afterClear.LastRelinkDirectory, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("{not-valid-json")]
+    [InlineData("")]
+    [InlineData("{\"schemaVersion\": 99, \"recentProjects\": []}")]
+    [InlineData("null")]
+    public void RecentProjectsStoreFallsBackSafelyOnCorruptOrUnsupportedFilesWithoutOverwritingOnRead(string corruptContent)
+    {
+        Directory.CreateDirectory(_directory);
+        string storePath = Path.Combine(_directory, "corrupt-recent.json");
+        File.WriteAllText(storePath, corruptContent);
+
+        var store = new EditorRecentProjectsStore(storePath, persistToDisk: true);
+        var snapshot = store.Load(out bool recovered);
+
+        Assert.True(recovered);
+        Assert.Empty(snapshot.RecentProjects);
+        Assert.Null(snapshot.LastProjectDirectory);
+        Assert.Null(snapshot.LastOpenDirectory);
+        Assert.Null(snapshot.LastExportDirectory);
+        Assert.Null(snapshot.LastRelinkDirectory);
+        // Read-only load leaves the corrupt file untouched for inspection.
+        Assert.Equal(corruptContent, File.ReadAllText(storePath));
+
+        // Subsequent explicit write heals the store cleanly.
+        string validProject = Path.Combine(_directory, "healed.pma");
+        store.RecordProject(validProject);
+        var healed = new EditorRecentProjectsStore(storePath, persistToDisk: true).Load(out bool recoveredAfterHeal);
+        Assert.False(recoveredAfterHeal);
+        Assert.Equal([validProject], healed.RecentProjects, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void RecentProjectsStoreSanitizesMixedEntriesAndIgnoresDiskWhenNonPersisted()
+    {
+        Directory.CreateDirectory(_directory);
+        string storePath = Path.Combine(_directory, "mixed-recent.json");
+        string good = Path.Combine(_directory, "good.pma");
+        string json = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            recentProjects = new[] { "", "relative/path.pma", good, good.ToUpperInvariant(), "bad\0name.pma" },
+            lastProjectDirectory = "relative/dir",
+            lastExportDirectory = _directory
+        });
+        File.WriteAllText(storePath, json);
+
+        var store = new EditorRecentProjectsStore(storePath, persistToDisk: true);
+        var loaded = store.Load(out bool recovered);
+        Assert.False(recovered);
+        Assert.Equal([good], loaded.RecentProjects, StringComparer.OrdinalIgnoreCase);
+        Assert.Null(loaded.LastProjectDirectory);
+        Assert.Equal(_directory, loaded.LastExportDirectory, StringComparer.OrdinalIgnoreCase);
+
+        string nonPersistedPath = Path.Combine(_directory, "must-not-exist.json");
+        var memoryOnly = new EditorRecentProjectsStore(nonPersistedPath, persistToDisk: false);
+        memoryOnly.RecordProject(good);
+        Assert.Equal([good], memoryOnly.Load().RecentProjects, StringComparer.OrdinalIgnoreCase);
+        Assert.False(File.Exists(nonPersistedPath));
+    }
+
+    [Theory]
+    [InlineData("Miku: Ver/2*?", "motion", "Miku_ Ver_2__")]
+    [InlineData("  bad<name>|test\"1\\2  ...", "motion", "bad_name__test_1_2")]
+    [InlineData("   ***///:::...   ", "motion", "motion")]
+    [InlineData("", "pose", "pose")]
+    [InlineData(null, "pose", "pose")]
+    [InlineData("CON", "motion", "_CON")]
+    [InlineData("nul.vmd", "motion", "_nul.vmd")]
+    [InlineData("LPT1", "pose", "_LPT1")]
+    public void SanitizeFileNameReplacesIllegalCharsGuardsReservedNamesAndFallsBackSafely(
+        string? rawName, string fallback, string expected)
+    {
+        string actual = EditorFilePickerHelpers.SanitizeFileName(rawName, fallback);
+        Assert.Equal(expected, actual);
+        Assert.DoesNotContain(actual, ch => ch is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' || char.IsControl(ch));
+    }
+
+    [Fact]
+    public void BuildSuggestedProjectFileNameUsesActiveOrUpgradeSourceAndNeverHardcodesUntitledOrProjectPmm()
+    {
+        string activePma = Path.Combine(_directory, "StageShow.pma");
+        string legacyPma = Path.Combine(_directory, "OldShow.pma");
+        string legacyPmm = Path.Combine(_directory, "ClassicDance.pmm");
+
+        Assert.Equal("StageShow.pma",
+            EditorFilePickerHelpers.BuildSuggestedProjectFileName(activePma, null, ".pma", "未命名工程.pma", isUpgradeCopy: false));
+        Assert.Equal("OldShow-upgraded.pma",
+            EditorFilePickerHelpers.BuildSuggestedProjectFileName(null, legacyPma, ".pma", "未命名工程.pma", isUpgradeCopy: true));
+        Assert.Equal("ClassicDance.pma",
+            EditorFilePickerHelpers.BuildSuggestedProjectFileName(null, legacyPmm, ".pma", "未命名工程.pma", isUpgradeCopy: true));
+        Assert.Equal("未命名工程.pma",
+            EditorFilePickerHelpers.BuildSuggestedProjectFileName(null, null, ".pma", "未命名工程.pma", isUpgradeCopy: false));
+        Assert.Equal("StageShow.pmm",
+            EditorFilePickerHelpers.BuildSuggestedProjectFileName(activePma, null, ".pmm", "未命名工程.pma"));
+        Assert.Equal("未命名工程.pmm",
+            EditorFilePickerHelpers.BuildSuggestedProjectFileName(null, null, ".pmm", "未命名工程.pma"));
+        Assert.Equal("Miku_Dance.vmd",
+            EditorFilePickerHelpers.BuildSuggestedFileName("Miku/Dance", "vmd", "motion"));
+        Assert.Equal("pose.vpd",
+            EditorFilePickerHelpers.BuildSuggestedFileName("???", ".vpd", "pose"));
+    }
+
+    [Fact]
+    public void ResolveStartDirectoryAndPmmRelinkStartDirectorySelectFirstExistingCandidateInPriorityOrder()
+    {
+        Directory.CreateDirectory(_directory);
+        string missingDir = Path.Combine(_directory, "does-not-exist");
+        string relinkDir = Path.Combine(_directory, "relink-dir");
+        string openDir = Path.Combine(_directory, "open-dir");
+        string pmmDir = Path.Combine(_directory, "pmm-project");
+        string modelDir = Path.Combine(_directory, "pmm-models");
+        Directory.CreateDirectory(relinkDir);
+        Directory.CreateDirectory(openDir);
+        var (pmmPath, modelPath) = CreateDiskPmmWithModel(pmmDir, modelDir, "stage.pmm", "actor.pmx");
+        var plan = EditorProjectInterchange.PreparePmm(pmmPath, token: Token);
+
+        Assert.Equal(relinkDir, EditorFilePickerHelpers.ResolveStartDirectory(null, "relative\\dir", missingDir, relinkDir, openDir),
+            StringComparer.OrdinalIgnoreCase);
+        Assert.Null(EditorFilePickerHelpers.ResolveStartDirectory(null, "", missingDir, "relative"));
+
+        // Model #0 is resolved on disk -> prioritizes its resolved directory.
+        Assert.Equal(Path.GetDirectoryName(modelPath)!,
+            EditorFilePickerHelpers.ResolvePmmRelinkStartDirectory(plan, 0, relinkDir, fallbackOpenDirectory: openDir),
+            StringComparer.OrdinalIgnoreCase);
+        // For an unresolved row (or row whose original folder is missing) -> falls back to lastRelinkDirectory, then PMM project dir.
+        Assert.Equal(relinkDir,
+            EditorFilePickerHelpers.ResolvePmmRelinkStartDirectory(plan, 999, relinkDir, fallbackOpenDirectory: openDir),
+            StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(pmmDir,
+            EditorFilePickerHelpers.ResolvePmmRelinkStartDirectory(plan, 999, missingDir, fallbackOpenDirectory: openDir),
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task PmmImportWindowResolvesDefaultRelinkStartDirectoryFromStoreAndPlan()
+        => await _session.Dispatch(() =>
+        {
+            Directory.CreateDirectory(_directory);
+            string relinkDir = Path.Combine(_directory, "relink-store-dir");
+            string pmmDir = Path.Combine(_directory, "pmm-window-project");
+            string modelDir = Path.Combine(_directory, "pmm-window-models");
+            Directory.CreateDirectory(relinkDir);
+            var store = new EditorRecentProjectsStore(Path.Combine(_directory, "recent.json"), persistToDisk: true);
+            store.RecordRelinkDirectory(Path.Combine(relinkDir, "picked.pmx"));
+            var (pmmPath, modelPath) = CreateDiskPmmWithModel(pmmDir, modelDir, "scene.pmm", "hero.pmx");
+            var plan = EditorProjectInterchange.PreparePmm(pmmPath, token: Token);
+
+            var dialog = new EditorPmmImportWindow(plan, options: null, classic: false, recentStore: store);
+            dialog.Show();
+            try
+            {
+                Assert.Equal(Path.GetDirectoryName(modelPath)!, dialog.ResolveRelinkStartDirectory(0), StringComparer.OrdinalIgnoreCase);
+                Assert.Equal(relinkDir, dialog.ResolveRelinkStartDirectory(999), StringComparer.OrdinalIgnoreCase);
+                return true;
+            }
+            finally
+            {
+                dialog.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }, Token).WaitAsync(Timeout, Token);
+
+    [Theory]
+    [InlineData("zh-CN")]
+    [InlineData("en")]
+    [InlineData("ja")]
+    public async Task RecentProjectsMenuRendersLocalizedEmptyPopulatedMissingPromptAndClearFlows(string language)
+        => await _session.Dispatch(async () =>
+        {
+            Directory.CreateDirectory(_directory);
+            string previousLanguage = EditorLocalization.CurrentLanguage;
+            string storePath = Path.Combine(_directory, $"recent-{language}.json");
+            var store = new EditorRecentProjectsStore(storePath, persistToDisk: true);
+            var (window, shell) = CreateEditor(language);
+            using (shell)
+            try
+            {
+                window.SetRecentProjectsStore(store);
+                var menu = window.FindControl<MenuItem>("RecentProjectsMenuItem")!;
+                menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent));
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Ux.File.RecentProjects"), menu.Header);
+
+                var emptyItem = Assert.Single(menu.Items.OfType<MenuItem>());
+                Assert.Equal("RecentProjectsEmptyMenuItem", emptyItem.Name);
+                Assert.False(emptyItem.IsEnabled);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Ux.File.RecentProjectsEmpty"), emptyItem.Header);
+
+                string projectA = CreatePackage(Path.Combine(_directory, "dirA"), "miku_scene_01.pma");
+                string projectB = CreatePackage(Path.Combine(_directory, "dirB"), "miku_scene_01.pma");
+                string missingProject = Path.Combine(_directory, "deleted_project.pma");
+
+                store.RecordProject(projectA);
+                store.RecordProject(projectB);
+                store.RecordProject(missingProject);
+                menu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent));
+
+                var projectItems = menu.Items.OfType<MenuItem>().Where(item => item.Tag is string).ToArray();
+                Assert.Equal(3, projectItems.Length);
+                Assert.Equal(missingProject, (string)projectItems[0].Tag!, ignoreCase: true);
+                Assert.Equal(projectB, (string)projectItems[1].Tag!, ignoreCase: true);
+                Assert.Equal(projectA, (string)projectItems[2].Tag!, ignoreCase: true);
+                // Duplicate filenames are disambiguated by parent folder, and underscores stay intact inside TextBlock.
+                var dupHeader = Assert.IsType<TextBlock>(projectItems[1].Header);
+                Assert.Contains("miku_scene_01.pma", dupHeader.Text);
+                Assert.Contains("dirB", dupHeader.Text);
+                Assert.Equal(projectB, ToolTip.GetTip(projectItems[1]));
+
+                // Opening a missing recent project shows a friendly prompt and removes it on confirmation.
+                Task<bool> openMissingTask = window.OpenRecentProjectAsync(missingProject);
+                var dialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Ux.File.RecentProjectMissingTitle"), dialog.Title);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Ux.File.RecentProjectMissingStatus", Path.GetFileName(missingProject)),
+                    shell.OperationStatus);
+                ClickConfirm(dialog);
+                Assert.False(await openMissingTask.WaitAsync(Timeout, Token));
+                Dispatcher.UIThread.RunJobs();
+                Assert.DoesNotContain(missingProject, store.Load().RecentProjects, StringComparer.OrdinalIgnoreCase);
+
+                // Opening a valid recent project opens it and moves it to the top of LRU.
+                Assert.True(await window.OpenRecentProjectAsync(projectA).WaitAsync(Timeout, Token));
+                Assert.Equal(Path.GetFullPath(projectA), shell.Workspace.ProjectPath, StringComparer.OrdinalIgnoreCase);
+                Assert.Equal(projectA, store.Load().RecentProjects[0], StringComparer.OrdinalIgnoreCase);
+
+                // Clear item empties the menu and sets localized confirmation status.
+                var clearItem = Assert.Single(menu.Items.OfType<MenuItem>(), item => item.Name == "ClearRecentProjectsMenuItem");
+                clearItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Dispatcher.UIThread.RunJobs();
+                Assert.Empty(store.Load().RecentProjects);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Ux.File.RecentProjectsCleared"), shell.OperationStatus);
+                Assert.Equal("RecentProjectsEmptyMenuItem", Assert.Single(menu.Items.OfType<MenuItem>()).Name);
+                return true;
+            }
+            finally
+            {
+                CloseEditor(window);
+                EditorLocalization.SetLanguage(previousLanguage);
+            }
+        }, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
+
+    [Fact]
+    public async Task SaveAsAndUpgradeCopySuggestProjectNamesStartDirectoriesAndRepickOccupiedUpgradeDestinations()
+        => await _session.Dispatch(async () =>
+        {
+            Directory.CreateDirectory(_directory);
+            string storePath = Path.Combine(_directory, "save-recent.json");
+            var store = new EditorRecentProjectsStore(storePath, persistToDisk: true);
+            var (window, shell) = CreateEditor("zh-CN");
+            using (shell)
+            try
+            {
+                window.SetRecentProjectsStore(store);
+
+                // 1) SaveAs on an opened project suggests its current filename and parent folder.
+                string projectDir = Path.Combine(_directory, "existing-project");
+                string openedProject = CreatePackage(projectDir, "MyStageShow.pma");
+                Assert.True(await window.OpenRecentProjectAsync(openedProject).WaitAsync(Timeout, Token));
+
+                FilePickerSaveOptions? capturedSaveAs = null;
+                string saveAsTarget = Path.Combine(projectDir, "MyStageShow-copy.pma");
+                window.SaveFilePickerOverride = options =>
+                {
+                    capturedSaveAs = options;
+                    return Task.FromResult<string?>(saveAsTarget);
+                };
+                await window.SaveProjectAsync(saveAs: true).WaitAsync(Timeout, Token);
+
+                Assert.NotNull(capturedSaveAs);
+                Assert.Equal("MyStageShow.pma", capturedSaveAs!.SuggestedFileName);
+                Assert.True(capturedSaveAs.ShowOverwritePrompt);
+                Assert.Equal(projectDir, capturedSaveAs.SuggestedStartLocation?.TryGetLocalPath(), StringComparer.OrdinalIgnoreCase);
+                Assert.True(File.Exists(saveAsTarget));
+                Assert.Equal(saveAsTarget, store.Load().RecentProjects[0], StringComparer.OrdinalIgnoreCase);
+
+                // 2) Upgrade copy on a legacy v9 project suggests <name>-upgraded.pma and re-picks when an existing file is chosen.
+                string legacyDir = Path.Combine(_directory, "legacy-v9");
+                string legacyPath = CreateLegacyV9Package(legacyDir, "LegacyDance.pma");
+                Assert.True(await window.OpenRecentProjectAsync(legacyPath).WaitAsync(Timeout, Token));
+                Assert.True(shell.Workspace.NeedsUpgradeCopy);
+
+                string occupiedTarget = Path.Combine(legacyDir, "already-here.pma");
+                File.WriteAllText(occupiedTarget, "occupied");
+                string freshUpgradeTarget = Path.Combine(legacyDir, "LegacyDance-upgraded.pma");
+
+                var capturedUpgradeCalls = new List<FilePickerSaveOptions>();
+                window.SaveFilePickerOverride = options =>
+                {
+                    capturedUpgradeCalls.Add(options);
+                    return Task.FromResult<string?>(capturedUpgradeCalls.Count == 1 ? occupiedTarget : freshUpgradeTarget);
+                };
+
+                Task upgradeSaveTask = window.SaveProjectAsync(saveAs: false);
+                var repickDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Project.UpgradeNewFile"), repickDialog.Title);
+                ClickConfirm(repickDialog);
+                await upgradeSaveTask.WaitAsync(Timeout, Token);
+
+                Assert.Equal(2, capturedUpgradeCalls.Count);
+                Assert.Equal("LegacyDance-upgraded.pma", capturedUpgradeCalls[0].SuggestedFileName);
+                Assert.False(capturedUpgradeCalls[0].ShowOverwritePrompt);
+                Assert.Equal(legacyDir, capturedUpgradeCalls[0].SuggestedStartLocation?.TryGetLocalPath(), StringComparer.OrdinalIgnoreCase);
+                Assert.True(File.Exists(freshUpgradeTarget));
+                Assert.False(shell.Workspace.NeedsUpgradeCopy);
+                Assert.Equal(freshUpgradeTarget, shell.Workspace.ProjectPath, StringComparer.OrdinalIgnoreCase);
+                Assert.Equal(freshUpgradeTarget, store.Load().RecentProjects[0], StringComparer.OrdinalIgnoreCase);
+                return true;
+            }
+            finally
+            {
+                CloseEditor(window);
+            }
+        }, Token).WaitAsync(TimeSpan.FromSeconds(35), Token);
+
+    [Fact]
+    public async Task InterchangeOperationsSanitizeFileNamesRememberDirectoriesAndReportConcreteFileNameCompletionStatuses()
+        => await _session.Dispatch(async () =>
+        {
+            Directory.CreateDirectory(_directory);
+            string storePath = Path.Combine(_directory, "interchange-recent.json");
+            var store = new EditorRecentProjectsStore(storePath, persistToDisk: true);
+            var (window, shell) = CreateEditor("zh-CN");
+            using (shell)
+            try
+            {
+                window.SetRecentProjectsStore(store);
+                string projectDir = Path.Combine(_directory, "show-project");
+                string projectPath = Path.Combine(projectDir, "ConcertLive.pma");
+                PopulateWorkspaceWithIllegalModelNameAndCamera(shell, projectDir, "Miku: Ver/2*?");
+                window.SaveFilePickerOverride = _ => Task.FromResult<string?>(projectPath);
+                await window.SaveProjectAsync(saveAs: true).WaitAsync(Timeout, Token);
+                Assert.Equal(projectPath, shell.Workspace.ProjectPath, StringComparer.OrdinalIgnoreCase);
+                shell.Browser.SelectedModel = Assert.Single(shell.Browser.Models);
+
+                string exportDir = Path.Combine(_directory, "exported-files");
+                Directory.CreateDirectory(exportDir);
+                string poseDir = Path.Combine(_directory, "poses");
+                Directory.CreateDirectory(poseDir);
+                string genericFallback = EditorLocalization.Text("操作已完成。");
+
+                // 1) ExportPose: sanitizes illegal model name chars, remembers export directory, reports concrete filename.
+                FilePickerSaveOptions? poseExportOptions = null;
+                string exportedPosePath = Path.Combine(exportDir, "miku-exported.vpd");
+                window.SaveFilePickerOverride = options =>
+                {
+                    poseExportOptions = options;
+                    return Task.FromResult<string?>(exportedPosePath);
+                };
+                Assert.True(await window.ExportPoseAsync().WaitAsync(Timeout, Token));
+                Assert.NotNull(poseExportOptions);
+                Assert.Equal("Miku_ Ver_2__.vpd", poseExportOptions!.SuggestedFileName);
+                Assert.Equal(projectDir, poseExportOptions.SuggestedStartLocation?.TryGetLocalPath(), StringComparer.OrdinalIgnoreCase);
+                Assert.True(File.Exists(exportedPosePath));
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Ux.Io.PoseExported", "miku-exported.vpd"), shell.OperationStatus);
+                Assert.NotEqual(genericFallback, shell.OperationStatus);
+                Assert.Equal(exportDir, store.Load().LastExportDirectory, StringComparer.OrdinalIgnoreCase);
+
+                // 2) ExportMotion: sanitizes illegal model name chars, starts in remembered exportDir, reports concrete filename.
+                FilePickerSaveOptions? motionExportOptions = null;
+                string exportedMotionPath = Path.Combine(exportDir, "miku-dance.vmd");
+                window.SaveFilePickerOverride = options =>
+                {
+                    motionExportOptions = options;
+                    return Task.FromResult<string?>(exportedMotionPath);
+                };
+                Assert.True(await window.ExportMotionAsync().WaitAsync(Timeout, Token));
+                Assert.NotNull(motionExportOptions);
+                Assert.Equal("Miku_ Ver_2__.vmd", motionExportOptions!.SuggestedFileName);
+                Assert.Equal(exportDir, motionExportOptions.SuggestedStartLocation?.TryGetLocalPath(), StringComparer.OrdinalIgnoreCase);
+                Assert.True(File.Exists(exportedMotionPath));
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Ux.Io.MotionExported", "miku-dance.vmd"), shell.OperationStatus);
+                Assert.NotEqual(genericFallback, shell.OperationStatus);
+
+                // 3) ExportSceneMotion: starts in remembered exportDir, reports concrete filename.
+                FilePickerSaveOptions? sceneExportOptions = null;
+                string exportedScenePath = Path.Combine(exportDir, "stage-cam.vmd");
+                window.SaveFilePickerOverride = options =>
+                {
+                    sceneExportOptions = options;
+                    return Task.FromResult<string?>(exportedScenePath);
+                };
+                Assert.True(await window.ExportSceneMotionAsync().WaitAsync(Timeout, Token));
+                Assert.NotNull(sceneExportOptions);
+                Assert.Equal("camera.vmd", sceneExportOptions!.SuggestedFileName);
+                Assert.Equal(exportDir, sceneExportOptions.SuggestedStartLocation?.TryGetLocalPath(), StringComparer.OrdinalIgnoreCase);
+                Assert.True(File.Exists(exportedScenePath));
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Ux.Io.SceneMotionExported", "stage-cam.vmd"), shell.OperationStatus);
+                Assert.NotEqual(genericFallback, shell.OperationStatus);
+
+                // 4) SavePmm: suggests project stem (ConcertLive.pmm, NOT hardcoded project.pmm), reports concrete filename.
+                FilePickerSaveOptions? savePmmOptions = null;
+                string savedPmmPath = Path.Combine(exportDir, "ConcertLive.pmm");
+                window.SaveFilePickerOverride = options =>
+                {
+                    savePmmOptions = options;
+                    return Task.FromResult<string?>(savedPmmPath);
+                };
+                Assert.True(await window.SavePmmAsync().WaitAsync(Timeout, Token));
+                Assert.NotNull(savePmmOptions);
+                Assert.Equal("ConcertLive.pmm", savePmmOptions!.SuggestedFileName);
+                Assert.True(File.Exists(savedPmmPath));
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Ux.Io.PmmSaved", "ConcertLive.pmm"), shell.OperationStatus);
+                Assert.NotEqual(genericFallback, shell.OperationStatus);
+
+                // 5) ImportPose: imports the exported VPD at a fresh frame, remembers openDir, reports concrete filename.
+                string importPosePath = Path.Combine(poseDir, "stage-pose.vpd");
+                File.Copy(exportedPosePath, importPosePath, overwrite: true);
+                shell.CurrentFrame = 12;
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { importPosePath });
+                Assert.True(await window.ImportPoseAsync(null).WaitAsync(Timeout, Token));
+                Assert.Equal(EditorLocalization.Format("Mda.Text.Ux.Io.PoseImported", "stage-pose.vpd"), shell.OperationStatus);
+                Assert.NotEqual(genericFallback, shell.OperationStatus);
+                Assert.Equal(poseDir, store.Load().LastOpenDirectory, StringComparer.OrdinalIgnoreCase);
+                return true;
+            }
+            finally
+            {
+                CloseEditor(window);
+            }
+        }, Token).WaitAsync(TimeSpan.FromSeconds(35), Token);
+
+    private (EditorWindow Window, EditorShellViewModel Shell) CreateEditor(string language)
+    {
+        var shell = new EditorShellViewModel();
+        shell.Workspace.PackageCacheDirectory = Path.Combine(_directory, "workspace-cache");
+        var window = new EditorWindow(false, new EditorPreferences { Language = language })
+        {
+            DataContext = shell
+        };
+        window.Show();
+        window.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true;
+        Dispatcher.UIThread.RunJobs();
+        return (window, shell);
+    }
+
+    private string CreatePackage(string targetDir, string fileName)
+    {
+        Directory.CreateDirectory(targetDir);
+        using var workspace = new EditorProjectWorkspace
+        {
+            PackageCacheDirectory = Path.Combine(_directory, "package-cache")
+        };
+        string modelPath = Path.Combine(targetDir, "model.pmx");
+        File.WriteAllBytes(modelPath, PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model()));
+        var model = EditorRecoveryPmaIntegrationTests.Model();
+        Guid id = workspace.AddModel(modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath, Token), ModelRole.Prop);
+        workspace.CommitMotion(id, new()
+        {
+            ModelName = "actor",
+            BoneKeyframes = [new() { BoneName = "root", Frame = 5 }]
+        });
+        string packagePath = Path.Combine(targetDir, fileName);
+        workspace.Save(packagePath, Token);
+        return packagePath;
+    }
+
+    private void PopulateWorkspaceWithIllegalModelNameAndCamera(EditorShellViewModel shell, string targetDir, string modelName)
+    {
+        Directory.CreateDirectory(targetDir);
+        var baseModel = EditorRecoveryPmaIntegrationTests.Model();
+        var model = new PmxModel
+        {
+            Header = baseModel.Header,
+            Name = modelName,
+            EnglishName = "Miku",
+            Comment = baseModel.Comment,
+            EnglishComment = baseModel.EnglishComment,
+            Vertices = baseModel.Vertices,
+            Faces = baseModel.Faces,
+            Textures = baseModel.Textures,
+            Materials = baseModel.Materials,
+            Bones = baseModel.Bones,
+            Morphs = baseModel.Morphs,
+            DisplayFrames = baseModel.DisplayFrames,
+            RigidBodies = baseModel.RigidBodies,
+            Joints = baseModel.Joints,
+            SoftBodies = baseModel.SoftBodies
+        };
+        string modelPath = Path.Combine(targetDir, "miku.pmx");
+        File.WriteAllBytes(modelPath, PmxWriter.ToBytes(model));
+        Guid id = shell.Workspace.AddModel(modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath, Token), ModelRole.Character);
+        shell.Workspace.SetPhysicsBackend(ProjectPhysicsBackend.Bullet);
+        shell.Workspace.CommitMotion(id, new()
+        {
+            ModelName = "Miku",
+            BoneKeyframes = [new() { BoneName = "root", Frame = 0 }]
+        });
+        shell.Workspace.CommitSceneMotion(new VmdMotion
+        {
+            ModelName = "カメラ・照明",
+            CameraKeyframes = [new() { Frame = 0, Distance = -45f, Interest = new Vector3(0, 10, 0), ViewAngle = 30, Perspective = true }]
+        });
+        shell.RefreshWorkspace(id);
+    }
+
+    private (string PmmPath, string ModelPath) CreateDiskPmmWithModel(string pmmDir, string modelDir, string pmmName, string modelName)
+    {
+        Directory.CreateDirectory(pmmDir);
+        Directory.CreateDirectory(modelDir);
+        using var workspace = new EditorProjectWorkspace
+        {
+            PackageCacheDirectory = Path.Combine(_directory, "pmm-export-cache")
+        };
+        var model = EditorRecoveryPmaIntegrationTests.Model();
+        string modelPath = Path.Combine(modelDir, modelName);
+        File.WriteAllBytes(modelPath, PmxWriter.ToBytes(model));
+        Guid id = workspace.AddModel(modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath, Token), ModelRole.Character);
+        workspace.SetPhysicsBackend(ProjectPhysicsBackend.Bullet);
+        workspace.CommitMotion(id, new()
+        {
+            ModelName = "hero",
+            BoneKeyframes = [new() { BoneName = "root", Frame = 0 }]
+        });
+        string pmmPath = Path.Combine(pmmDir, pmmName);
+        EditorProjectInterchange.ExportPmm(pmmPath, workspace.Session!, new PmmSessionExportOptions(), Token);
+        return (pmmPath, modelPath);
+    }
+
+    private string CreateLegacyV9Package(string targetDir, string fileName)
+    {
+        Directory.CreateDirectory(targetDir);
+        string path = Path.Combine(targetDir, fileName);
+        byte[] model = PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model());
+        Guid actor = Guid.NewGuid();
+        byte[] motion = VmdWriter.ToBytes(new VmdMotion { ModelName = "legacy", BoneKeyframes = [new() { BoneName = "root" }] });
+        string motionHash = Convert.ToHexStringLower(SHA256.HashData(motion));
+        string assetPath = $"assets/motions/{motionHash}.vmd";
+        var scene = new
+        {
+            format = "mmd-modern-scene",
+            version = 9,
+            currentFrame = 0.0,
+            layout = new
+            {
+                format = "mmd-modern-static-scene",
+                version = 1,
+                selectedObjectId = actor,
+                objects = new[]
+                {
+                    new
+                    {
+                        id = actor,
+                        name = "actor",
+                        sourcePath = "edited/model.pmx",
+                        purpose = new { role = "Unspecified", environmentIndoor = (bool?)null },
+                        position = new[] { 0, 0, 0 },
+                        rotation = new[] { 0, 0, 0, 1 },
+                        scale = 1
+                    }
+                },
+                lights = Array.Empty<object>(),
+                selectedLightId = (Guid?)null
+            },
+            motions = new[]
+            {
+                new
+                {
+                    objectId = actor,
+                    assetPath,
+                    sha256 = motionHash,
+                    name = "clip.vmd",
+                    ikEnabled = true,
+                    morphsEnabled = false,
+                    physicsEnabled = true
+                }
+            },
+            settings = new
+            {
+                width = 1280,
+                height = 720,
+                physics = new { backend = 0, gravityY = -72, groundEnabled = false }
+            },
+            media = Array.Empty<object>()
+        };
+        var data = new Dictionary<string, byte[]>
+        {
+            ["project.mmdscene"] = JsonSerializer.SerializeToUtf8Bytes(scene),
+            ["original/base.pmx"] = model,
+            ["sources/original.pmx"] = model,
+            ["edited/model.pmx"] = model,
+            [assetPath] = motion
+        };
+        var manifest = new
+        {
+            format = "mmd-modern-pma",
+            version = 1,
+            minimumReaderVersion = 1,
+            producer = "test",
+            projectId = Guid.NewGuid(),
+            projectPath = "project.mmdscene",
+            projectSchema = 9,
+            files = data.Select(pair => new { path = pair.Key, length = pair.Value.Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(pair.Value)) }),
+            models = new[]
+            {
+                new
+                {
+                    objectId = actor,
+                    originalSourcePath = "sources/original.pmx",
+                    originalModelPath = "original/base.pmx",
+                    editedModelPath = "edited/model.pmx"
+                }
+            },
+            requiredExtensions = Array.Empty<string>(),
+            optionalExtensions = new Dictionary<string, object>()
+        };
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
+        void Add(string name, byte[] value)
+        {
+            using var output = zip.CreateEntry(name).Open();
+            output.Write(value);
+        }
+        Add("manifest.json", JsonSerializer.SerializeToUtf8Bytes(manifest));
+        foreach (var blob in data.Values.DistinctBy(static value => Convert.ToHexStringLower(SHA256.HashData(value))))
+            Add("blobs/" + Convert.ToHexStringLower(SHA256.HashData(blob)), blob);
+        return path;
+    }
+
+    private static async Task<Window> WaitForDialogAsync(EditorWindow owner)
+    {
+        await UntilAsync(() => owner.OwnedWindows.Any(window => window.IsVisible));
+        return Assert.Single(owner.OwnedWindows, window => window.IsVisible);
+    }
+
+    private static void ClickConfirm(Window dialog)
+    {
+        var confirm = Assert.Single(dialog.GetVisualDescendants().OfType<Button>(), button => button.IsDefault);
+        Assert.True(confirm.IsEffectivelyEnabled);
+        confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static async Task UntilAsync(Func<bool> ready)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        timeout.CancelAfter(Timeout);
+        while (!ready())
+        {
+            await Task.Delay(10, timeout.Token);
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    private static void CloseEditor(EditorWindow window)
+    {
+        window.DataContext = null;
+        foreach (var child in window.OwnedWindows.ToArray()) child.Close();
+        window.Close();
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await Task.Run(_session.Dispose).ConfigureAwait(false); }
+        finally
+        {
+            if (Directory.Exists(_directory))
+            {
+                try { Directory.Delete(_directory, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+}

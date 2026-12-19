@@ -1883,6 +1883,123 @@ public sealed class ModernV2EngineGpuTests
     }
 
     [Fact]
+    public void Msaa_AtlasEdgeCannotSampleAnAdjacentUnusedTexel()
+    {
+        const int size = 64;
+        var camera = new SceneCamera(new(0, 0, -4), Vector3.Zero, Vector3.UnitY, 4f, 0.1f, 80f, LeftHanded: true);
+        // The left edge crosses pixel 16 to the right of its centre. MSAA
+        // covers part of that pixel, but its centre extrapolates to u < 0.5.
+        const float left = (16.625f - size / 2) * 4f / size;
+        SceneVertex[] vertices =
+        [
+            new(new(left, -1, 0), -Vector3.UnitZ, new(0.5f, 1)),
+            new(new(1, -1, 0), -Vector3.UnitZ, new(1, 1)),
+            new(new(1, 1, 0), -Vector3.UnitZ, new(1, 0)),
+            new(new(left, 1, 0), -Vector3.UnitZ, new(0.5f, 0)),
+        ];
+        var options = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, false, false,
+            BackgroundColor: Vector4.Zero, AlphaOutput: FrameAlphaOutput.Straight,
+            Antialiasing: FrameAntialiasing.Msaa4X, PipelineMode: RenderPipelineMode.ModernV2);
+        using var session = new D3D12FrameSession();
+        RenderedFrame Capture(byte unused)
+        {
+            var atlas = new SceneTexture("atlas", 2, 1, [unused, unused, unused, 255, 255, 255, 255, 255]);
+            var mesh = new SceneSnapshot(vertices, [0, 1, 2, 0, 2, 3],
+                [new("quad", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 1, 0)],
+                [atlas], camera: camera, lightDirection: -Vector3.UnitZ);
+            var surface = new OriginalStyleScene(mesh, [new(Vector3.One, DoubleSided: true)],
+                new(Vector3.One, Vector3.Zero, Matrix4x4.Identity, OriginalTextureSampling.PointClamp));
+            return session.Capture(new OriginalFrameScene(surface, options: options), size, size);
+        }
+
+        var reference = Capture(255);
+        var contrast = Capture(0);
+        int edge = (size / 2 * size + 16) * 4;
+        Assert.InRange(reference.Rgba[edge + 3], 1, 254);
+        Assert.Equal(reference.Rgba[edge], contrast.Rgba[edge]);
+        Assert.Equal(reference.Rgba, contrast.Rgba);
+    }
+
+    [Fact]
+    public void SubpixelOutline_SingleSampleSlopeHasContinuousFractionalCoverage()
+    {
+        const int size = 64;
+        var camera = new SceneCamera(new(0, 0, -4), Vector3.Zero, Vector3.UnitY, 4, 0.1f, 80f, LeftHanded: true);
+        SceneVertex[] vertices =
+        [
+            new(new(-1, -1, 0), Vector3.UnitY, Vector2.Zero),
+            new(new(-1, 0.25f, 0), Vector3.UnitY, Vector2.Zero),
+            new(new(1, 0.75f, 0), Vector3.UnitY, Vector2.Zero),
+            new(new(1, -1, 0), Vector3.UnitY, Vector2.Zero)
+        ];
+        var mesh = new SceneSnapshot(vertices, [0u, 1u, 2u, 0u, 2u, 3u, 2u, 1u, 0u, 3u, 2u, 0u],
+            [new SceneMaterial("Cloth", 0, 12, Vector4.One, Vector3.Zero, Vector3.Zero, 1)],
+            camera: camera, lightDirection: -Vector3.UnitZ);
+        var surface = new OriginalStyleScene(mesh, [new OriginalStyleMaterialBinding(Vector3.One)]);
+        var outline = new OriginalOutlineData(vertices.Select(v =>
+            new OriginalOutlineVertex(v.Position, v.Normal, OriginalOutlineVertexMode.Expand, 1, 0)).ToArray(),
+            [new OriginalOutlineMaterial(0.5f, new(0, 0, 0, 1), DrawEnabled: true)]);
+        var options = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
+            BackgroundColor: Vector4.Zero, AlphaOutput: FrameAlphaOutput.Straight,
+            Antialiasing: FrameAntialiasing.Off, PipelineMode: RenderPipelineMode.ModernV2);
+        using var session = new D3D12FrameSession();
+        RenderedFrame Render(float width) => session.Capture(new OriginalFrameScene(surface, outline,
+            new(Vector4.One, Matrix4x4.Identity, camera.Eye, 30, width), options), size, size);
+        var raw = Render(0);
+        var fine = Render(0.5f);
+        var regular = Render(1);
+        // The oblique edge crosses a different fraction of each pixel.
+        // Inspect the first exterior pixel in every column, excluding corners.
+        for (int x = 18; x < 46; x++)
+        {
+            int first = Enumerable.Range(0, size).First(y => raw.Rgba[(y * size + x) * 4 + 3] != 0);
+            int alpha = ((first - 1) * size + x) * 4 + 3;
+            Assert.InRange(regular.Rgba[alpha], 1, 254);
+            Assert.InRange(fine.Rgba[alpha], 1, regular.Rgba[alpha] - 1);
+        }
+    }
+
+    [Fact]
+    public void PerspectiveOutline_NearAxialNormalStaysWithinTheProjectedSilhouette()
+    {
+        // At z=0 the vertical span is eight units. This off-axis triangle occupies
+        // x=[144,176], y=[48,80]. The tip normal changes almost only clip W.
+        const int width = 256, height = 128;
+        var camera = new SceneCamera(new(0, 0, -4), Vector3.Zero, Vector3.UnitY,
+            8, 0.1f, 80f, VerticalFovDegrees: 90, LeftHanded: true);
+        SceneVertex[] vertices =
+        [
+            new(new(1, -1, 0), -Vector3.UnitY, Vector2.Zero),
+            new(new(1, 1, 0), Vector3.UnitY, Vector2.Zero),
+            new(new(3, 0, 0), Vector3.Normalize(new Vector3(0.001f, 0, -1)), Vector2.Zero)
+        ];
+        // Both windings make the back-face hull visible independently of surface culling.
+        var mesh = new SceneSnapshot(vertices, [0u, 1u, 2u, 2u, 1u, 0u],
+            [new SceneMaterial("Cloth", 0, 6, Vector4.One, Vector3.Zero, Vector3.Zero, 1)],
+            camera: camera, lightDirection: -Vector3.UnitZ);
+        var surface = new OriginalStyleScene(mesh, [new OriginalStyleMaterialBinding(Vector3.One)]);
+        var outline = new OriginalOutlineData(vertices.Select(v =>
+            new OriginalOutlineVertex(v.Position, v.Normal, OriginalOutlineVertexMode.Expand, 1, 0)).ToArray(),
+            [new OriginalOutlineMaterial(2, new(0, 0, 0, 1), DrawEnabled: true)]);
+        var options = new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false,
+            BackgroundColor: Vector4.One, PipelineMode: RenderPipelineMode.ModernV2);
+        using var session = new D3D12FrameSession();
+        RenderedFrame Render(bool enabled) => session.Capture(new OriginalFrameScene(surface, outline,
+            new(Vector4.One, Matrix4x4.Identity, camera.Eye, 90, 1, Eligible: enabled), options), width, height);
+        var raw = Render(false);
+        var ink = Render(true);
+        int changed = 0;
+        for (int i = 0; i < width * height; i++)
+        {
+            if (ink.Rgba[i * 4] == raw.Rgba[i * 4]) continue;
+            changed++;
+            Assert.InRange(i % width, 140, 180);
+            Assert.InRange(i / width, 44, 84);
+        }
+        Assert.True(changed > 0);
+    }
+
+    [Fact]
     public void ModernV2PortraitOutlineRendersVisiblyAndRespectsInwardVertices()
     {
         var verts = new List<SceneVertex>();

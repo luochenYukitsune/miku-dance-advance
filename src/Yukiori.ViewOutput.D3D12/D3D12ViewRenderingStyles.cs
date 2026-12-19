@@ -370,7 +370,10 @@ public static class D3D12ViewRenderingStyles
             PmxMaterialTreatment: fallbackTreatment,
             StylizedShading: charMat?.StylizedShading,
             ToonResponse: charMat?.ToonResponse,
-            PreserveDirectLightPalette: charMat?.PreserveDirectLightPalette ?? false);
+            PreserveDirectLightPalette: charMat?.PreserveDirectLightPalette ?? false)
+        {
+            HasExplicitRole = charMat is { ExplicitRole: true },
+        };
     }
 
     internal static D3D12CharacterMaterialStyle BuildPluginMaterialStyle(
