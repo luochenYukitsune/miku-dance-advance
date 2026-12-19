@@ -456,8 +456,12 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         var obj = edit.Composition.Objects.FirstOrDefault(o => o.Id == objectId)
             ?? throw new ArgumentException($"Model '{objectId:D}' was not found.", nameof(objectId));
         var appRole = (ModelRole)role;
+        var previousPurpose = SceneModelShadingPolicy.ResolvePurpose(obj, edit.Lighting.ModelRoles);
+        bool physicalStage = appRole == ModelRole.Environment
+            && !environmentIndoor.HasValue
+            && previousPurpose.PhysicalStage;
         edit.Composition.SetObjectMetadata(objectId, obj.Name, appRole);
-        edit.Lighting.SetModelRole(obj.Key, appRole, environmentIndoor);
+        edit.Lighting.SetModelRole(obj.Key, appRole, environmentIndoor, physicalStage);
         sceneProjectEdited = true;
         nonLightingSessionMutated = true;
         SceneMutated = true;
