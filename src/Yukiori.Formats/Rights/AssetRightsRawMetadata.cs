@@ -4,9 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Yukiori.Formats.Gltf;
+using Yukiori.Formats.Vrm;
+
 namespace Yukiori.Formats.Rights;
 
-/// <summary>Identifies the source asset format inspected for embedded rights metadata.</summary>
+/// <summary>Unified source asset format identifier shared across rights metadata extraction, analysis, and archive export.</summary>
 public enum AssetSourceFormat
 {
     Unknown = 0,
@@ -20,6 +23,9 @@ public enum AssetSourceFormat
     Vrm10 = 8,
     Gltf20 = 9,
     CompanionReadme = 10,
+    AccessoryX = 11,
+    Media = 12,
+    Other = 13,
 }
 
 /// <summary>Standard structured warning codes emitted during non-blocking rights metadata extraction.</summary>
@@ -38,6 +44,7 @@ public static class AssetRightsWarningCodes
     public const string BinaryFileSkipped = "BinaryFileSkipped";
     public const string MalformedJson = "MalformedJson";
     public const string NoVrmExtension = "NoVrmExtension";
+    public const string ConflictingVrmExtensions = "ConflictingVrmExtensions";
     public const string UnknownVrmExtensionFields = "UnknownVrmExtensionFields";
     public const string EnglishExtensionNotScanned = "EnglishExtensionNotScanned";
     public const string MaterialMemosTruncated = "MaterialMemosTruncated";
@@ -116,13 +123,17 @@ public sealed record VmdTrackProfile(
     public bool HasLightTracks => LightKeyframeCount > 0 || SelfShadowKeyframeCount > 0;
 }
 
-/// <summary>Structured metadata extracted from VRM 1.0 (<c>VRMC_vrm.meta</c>), VRM 0.x (<c>VRM.meta</c>), and glTF 2.0 <c>asset</c>.</summary>
+/// <summary>
+/// Unified structured metadata extracted from VRM 1.0 (<c>VRMC_vrm.meta</c>), VRM 0.x (<c>VRM.meta</c>),
+/// and glTF 2.0 <c>asset</c>, shared directly between <see cref="AssetRightsMetadataReader"/> and <see cref="RightsRuleAnalyzer"/>.
+/// </summary>
 public sealed class VrmRawMetadata
 {
     private IReadOnlyList<string> _authors = Array.Empty<string>();
     private IReadOnlyList<string> _references = Array.Empty<string>();
 
-    public string? SpecVersion { get; init; }
+    public VrmSpecVersion SpecVersion { get; init; } = VrmSpecVersion.Unknown;
+    public string? RawSpecVersion { get; init; }
     public string? Name { get; init; }
     public string? Title { get; init; }
     public string? Version { get; init; }
@@ -163,11 +174,9 @@ public sealed class VrmRawMetadata
     public string? Modification { get; init; }
     public string? OtherLicenseUrl { get; init; }
 
-    // VRM 0.x specific license/permission properties.
-    public string? AllowedUserName { get; init; }
+    // VRM 0.x specific license/permission properties preserved alongside normalized fields.
     public string? ViolentUsageName { get; init; }
     public string? SexualUsageName { get; init; }
-    public string? CommercialUsageName { get; init; }
     public string? OtherPermissionUrl { get; init; }
     public string? LicenseName { get; init; }
 
@@ -178,6 +187,69 @@ public sealed class VrmRawMetadata
 
     /// <summary>Count of unrecognized properties encountered inside the VRM meta object.</summary>
     public int UnknownMetaFieldCount { get; init; }
+
+    /// <summary>Creates a <see cref="VrmRawMetadata"/> directly from the shared <see cref="VrmMetadataReader.TryReadHeaderMetadata"/> result.</summary>
+    public static VrmRawMetadata FromHeaderMetadata(VrmHeaderMetadataResult header)
+    {
+        ArgumentNullException.ThrowIfNull(header);
+        return FromVrmMetaInfo(header.SpecVersion, header.RawSpecVersion, header.Meta, header.GltfAsset);
+    }
+
+    /// <summary>Creates a <see cref="VrmRawMetadata"/> directly from a full <see cref="VrmDocumentMetadata"/> snapshot.</summary>
+    public static VrmRawMetadata FromDocumentMetadata(VrmDocumentMetadata document, GltfHeaderAsset? gltfAsset = null)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return FromVrmMetaInfo(document.SpecVersion, document.RawSpecVersion, document.Meta, gltfAsset);
+    }
+
+    private static VrmRawMetadata FromVrmMetaInfo(
+        VrmSpecVersion specVersion,
+        string? rawSpecVersion,
+        VrmMetaInfo? meta,
+        GltfHeaderAsset? gltfAsset)
+    {
+        string? effectiveRawSpec = !string.IsNullOrWhiteSpace(rawSpecVersion)
+            ? rawSpecVersion
+            : specVersion switch
+            {
+                VrmSpecVersion.Vrm1 => "1.0",
+                VrmSpecVersion.Vrm0 => "0.x",
+                _ => null,
+            };
+
+        return new VrmRawMetadata
+        {
+            SpecVersion = specVersion,
+            RawSpecVersion = effectiveRawSpec,
+            Name = meta?.Title,
+            Title = meta?.Title,
+            Version = meta?.Version,
+            Authors = meta?.Authors ?? Array.Empty<string>(),
+            CopyrightInformation = meta?.CopyrightInformation,
+            ContactInformation = meta?.ContactInformation,
+            References = meta?.References ?? Array.Empty<string>(),
+            ThirdPartyLicenses = meta?.ThirdPartyLicenses,
+            LicenseUrl = meta?.LicenseUrl,
+            AvatarPermission = meta?.AvatarPermission,
+            AllowExcessivelyViolentUsage = meta?.AllowExcessivelyViolentUsage,
+            AllowExcessivelySexualUsage = meta?.AllowExcessivelySexualUsage,
+            CommercialUsage = meta?.CommercialUsage,
+            AllowPoliticalOrReligiousUsage = meta?.AllowPoliticalOrReligiousUsage,
+            AllowAntisocialOrHateUsage = meta?.AllowAntisocialOrHateUsage,
+            CreditNotation = meta?.CreditNotation,
+            AllowRedistribution = meta?.AllowRedistribution,
+            Modification = meta?.Modification,
+            OtherLicenseUrl = meta?.OtherLicenseUrl,
+            ViolentUsageName = meta?.RawViolentUsageName,
+            SexualUsageName = meta?.RawSexualUsageName,
+            OtherPermissionUrl = meta?.OtherPermissionUrl,
+            LicenseName = meta?.LicenseName,
+            GltfAssetCopyright = gltfAsset?.Copyright,
+            GltfAssetGenerator = gltfAsset?.Generator,
+            GltfAssetVersion = gltfAsset?.Version,
+            UnknownMetaFieldCount = meta?.UnknownMetaFieldCount ?? 0,
+        };
+    }
 }
 
 /// <summary>

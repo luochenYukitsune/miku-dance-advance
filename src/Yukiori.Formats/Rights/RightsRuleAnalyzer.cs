@@ -5,8 +5,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Text.RegularExpressions;
+using Yukiori.Formats.Vrm;
 
-namespace Yukiori.Application.Rights;
+namespace Yukiori.Formats.Rights;
 
 /// <summary>Conservative, ReDoS-safe offline analyzer that maps structured VRM 0.x/1.0 metadata and
 /// Japanese/Chinese/English free-text hints into the 8-dimension x 4-state model without assuming permission
@@ -140,7 +141,28 @@ public static class RightsRuleAnalyzer
         SafeRegexOptions,
         RegexTimeout);
 
-    /// <summary>Analyzes a single neutral input into a sanitized, non-blocking <see cref="AssetRightsRecord"/>.</summary>
+    /// <summary>
+    /// Analyzes an <see cref="AssetRightsRawMetadata"/> snapshot (with optional companion Readmes) directly into a
+    /// sanitized, non-blocking <see cref="AssetRightsRecord"/>.
+    /// </summary>
+    public static AssetRightsRecord Analyze(
+        string assetKey,
+        AssetRightsRawMetadata rawMetadata,
+        RightsAssetKind? assetKind = null,
+        string? displayNameOverride = null,
+        IEnumerable<AssetRightsRawMetadata>? companionReadmes = null,
+        IReadOnlyList<string>? additionalAuthors = null,
+        IReadOnlyList<string>? additionalSourceUrls = null)
+        => Analyze(RightsAnalysisInput.FromRawMetadata(
+            assetKey,
+            rawMetadata,
+            assetKind,
+            displayNameOverride,
+            companionReadmes,
+            additionalAuthors,
+            additionalSourceUrls));
+
+    /// <summary>Analyzes a single input into a sanitized, non-blocking <see cref="AssetRightsRecord"/>.</summary>
     public static AssetRightsRecord Analyze(RightsAnalysisInput input, string fallbackAssetKey = "asset-001")
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -149,7 +171,7 @@ public static class RightsRuleAnalyzer
         string defaultFallbackName = "unnamed-" + input.AssetKind.ToString().ToLowerInvariant();
         string rawDisplayName = !string.IsNullOrWhiteSpace(input.DisplayName)
             ? input.DisplayName
-            : input.StructuredVrm?.Title ?? string.Empty;
+            : input.StructuredVrm?.Name ?? input.StructuredVrm?.Title ?? string.Empty;
         string displayName = RightsTextSanitizer.SanitizeDisplayName(rawDisplayName, defaultFallbackName);
 
         var authors = new List<string>();
@@ -173,7 +195,7 @@ public static class RightsRuleAnalyzer
 
         if (input.StructuredVrm is not null)
         {
-            VrmStructuredTermsInput vrm = input.StructuredVrm;
+            VrmRawMetadata vrm = input.StructuredVrm;
             AddSanitizedAuthors(vrm.Authors, authors, authorSeen, ref redactedPathCount);
             AddSanitizedUrls(
                 [vrm.LicenseUrl ?? string.Empty, vrm.OtherLicenseUrl ?? string.Empty, vrm.OtherPermissionUrl ?? string.Empty],
@@ -181,34 +203,44 @@ public static class RightsRuleAnalyzer
                 urlSeen);
             AddSanitizedUrls(vrm.References, urls, urlSeen);
 
-            if (vrm.SpecVersion is VrmSpecVersion.Vrm10 or VrmSpecVersion.Vrm0x)
+            if (vrm.SpecVersion is VrmSpecVersion.Vrm1 or VrmSpecVersion.Vrm0)
             {
                 terms = MapStructuredVrm(vrm, out licenseSummary);
                 highestOrigin = RightsExtractionOrigin.StructuredSpec;
                 hasStructuredSpec = true;
             }
-            else if (!string.IsNullOrWhiteSpace(vrm.CopyrightInformation))
+            else
             {
-                string cleanCopyright = RightsTextSanitizer.SanitizeSingleLine(
-                    vrm.CopyrightInformation,
-                    RightsTextSanitizer.DefaultMaxLicenseSummaryChars,
-                    out int redacted);
-                redactedPathCount += redacted;
-                if (cleanCopyright.Length > 0 && cleanCopyright != RightsTextSanitizer.RedactedPathToken)
+                string? fallbackCopyright = !string.IsNullOrWhiteSpace(vrm.CopyrightInformation)
+                    ? vrm.CopyrightInformation
+                    : vrm.GltfAssetCopyright;
+                if (!string.IsNullOrWhiteSpace(fallbackCopyright))
                 {
-                    licenseSummary = cleanCopyright;
-                    highestOrigin = RightsExtractionOrigin.EmbeddedComment;
+                    string cleanCopyright = RightsTextSanitizer.SanitizeSingleLine(
+                        fallbackCopyright,
+                        RightsTextSanitizer.DefaultMaxLicenseSummaryChars,
+                        out int redacted);
+                    redactedPathCount += redacted;
+                    if (cleanCopyright.Length > 0 && cleanCopyright != RightsTextSanitizer.RedactedPathToken)
+                    {
+                        licenseSummary = cleanCopyright;
+                        highestOrigin = RightsExtractionOrigin.EmbeddedComment;
+                    }
                 }
             }
         }
 
-        // Collect all free-text fragments (explicit TextSources + VRM free-text fields for dimensions like AI training).
+        // Collect all free-text fragments (explicit TextSources + VRM/glTF free-text fields for dimensions like AI training).
         var textSources = new List<RightsTextSource>();
         if (input.StructuredVrm is not null)
         {
             AppendVrmFreeTextSource(textSources, input.StructuredVrm.ThirdPartyLicenses, "thirdPartyLicenses");
             AppendVrmFreeTextSource(textSources, input.StructuredVrm.CopyrightInformation, "copyrightInformation");
             AppendVrmFreeTextSource(textSources, input.StructuredVrm.ContactInformation, "contactInformation");
+            if (!string.Equals(input.StructuredVrm.GltfAssetCopyright, input.StructuredVrm.CopyrightInformation, StringComparison.Ordinal))
+            {
+                AppendVrmFreeTextSource(textSources, input.StructuredVrm.GltfAssetCopyright, "gltf.asset.copyright");
+            }
         }
 
         if (input.TextSources is not null)
@@ -418,9 +450,9 @@ public static class RightsRuleAnalyzer
         return result;
     }
 
-    private static AssetUsageTerms MapStructuredVrm(VrmStructuredTermsInput vrm, out string licenseSummary)
+    private static AssetUsageTerms MapStructuredVrm(VrmRawMetadata vrm, out string licenseSummary)
     {
-        if (vrm.SpecVersion == VrmSpecVersion.Vrm10)
+        if (vrm.SpecVersion == VrmSpecVersion.Vrm1)
         {
             TermPolicyState redistribution = vrm.AllowRedistribution switch
             {
@@ -832,15 +864,19 @@ public static class RightsRuleAnalyzer
         }
     }
 
-    private static AssetRightsFormat ResolveFormat(AssetRightsFormat declared, VrmStructuredTermsInput? vrm)
+    private static AssetSourceFormat ResolveFormat(AssetSourceFormat declared, VrmRawMetadata? vrm)
     {
-        if (declared != AssetRightsFormat.Unknown) return declared;
-        return vrm?.SpecVersion switch
+        if (declared != AssetSourceFormat.Unknown) return declared;
+        if (vrm is null) return AssetSourceFormat.Unknown;
+        return vrm.SpecVersion switch
         {
-            VrmSpecVersion.Vrm10 => AssetRightsFormat.Vrm10,
-            VrmSpecVersion.Vrm0x => AssetRightsFormat.Vrm0x,
-            VrmSpecVersion.GltfOnly => AssetRightsFormat.Gltf,
-            _ => AssetRightsFormat.Unknown,
+            VrmSpecVersion.Vrm1 => AssetSourceFormat.Vrm10,
+            VrmSpecVersion.Vrm0 => AssetSourceFormat.Vrm0x,
+            _ when !string.IsNullOrWhiteSpace(vrm.GltfAssetVersion) ||
+                   !string.IsNullOrWhiteSpace(vrm.GltfAssetCopyright) ||
+                   !string.IsNullOrWhiteSpace(vrm.GltfAssetGenerator)
+                => AssetSourceFormat.Gltf20,
+            _ => AssetSourceFormat.Unknown,
         };
     }
 

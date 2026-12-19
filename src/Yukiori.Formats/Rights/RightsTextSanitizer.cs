@@ -8,7 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Yukiori.Application.Rights;
+namespace Yukiori.Formats.Rights;
 
 /// <summary>Single-owner text, display name, URL, and final export sanitizer that prevents local filesystem paths
 /// and embedded URL credentials from leaking into credit sheets or JSON archives.</summary>

@@ -6,10 +6,10 @@
 
 using System.Text.Json.Serialization;
 
-namespace Yukiori.Application.Rights;
+namespace Yukiori.Formats.Rights;
 
 /// <summary>Logical category of an asset used for deterministic credit sheet grouping.</summary>
-public enum AssetKind
+public enum RightsAssetKind
 {
     Model = 0,
     Stage = 1,
@@ -20,30 +20,6 @@ public enum AssetKind
     Media = 6,
     Effect = 7,
     Other = 8,
-}
-
-/// <summary>Neutral format identifier detached from format-layer parser types.</summary>
-public enum AssetRightsFormat
-{
-    Unknown = 0,
-    Pmx = 1,
-    Pmd = 2,
-    Vmd = 3,
-    Vpd = 4,
-    Vrm0x = 5,
-    Vrm10 = 6,
-    Gltf = 7,
-    AccessoryX = 8,
-    Media = 9,
-    Other = 10,
-}
-
-/// <summary>Structured specification version for VRM / glTF metadata inputs.</summary>
-public enum VrmSpecVersion
-{
-    GltfOnly = 0,
-    Vrm0x = 1,
-    Vrm10 = 2,
 }
 
 /// <summary>Four-state policy value for each usage dimension. Absence of prohibition stays Unknown.</summary>
@@ -244,43 +220,121 @@ public sealed record RightsTextSource(
     string? Label,
     string Text);
 
-/// <summary>Neutral structured metadata DTO for VRM 0.x / 1.0 and glTF 2.0 inputs.</summary>
-public sealed record VrmStructuredTermsInput(
-    VrmSpecVersion SpecVersion,
-    string? Title = null,
-    string? Version = null,
-    IReadOnlyList<string>? Authors = null,
-    string? CopyrightInformation = null,
-    string? ContactInformation = null,
-    IReadOnlyList<string>? References = null,
-    string? ThirdPartyLicenses = null,
-    string? LicenseName = null,
-    string? LicenseUrl = null,
-    string? OtherPermissionUrl = null,
-    string? OtherLicenseUrl = null,
-    string? AllowedUser = null,
-    bool? AllowRedistribution = null,
-    string? Modification = null,
-    string? CommercialUsage = null,
-    bool? AllowExcessivelySexualUsage = null,
-    string? SexualUsageName = null,
-    bool? AllowExcessivelyViolentUsage = null,
-    string? ViolentUsageName = null,
-    bool? AllowPoliticalOrReligiousUsage = null,
-    bool? AllowAntisocialOrHateUsage = null,
-    string? CreditNotation = null);
-
-/// <summary>Neutral, path-free analysis input decoupled from format-layer readers.</summary>
+/// <summary>Path-free analysis input directly wired to format-layer <see cref="AssetSourceFormat"/> and <see cref="VrmRawMetadata"/> contracts.</summary>
 public sealed record RightsAnalysisInput(
     string AssetKey,
-    AssetKind AssetKind,
-    AssetRightsFormat Format = AssetRightsFormat.Unknown,
+    RightsAssetKind AssetKind,
+    AssetSourceFormat Format = AssetSourceFormat.Unknown,
     string? DisplayName = null,
     IReadOnlyList<string>? Authors = null,
     IReadOnlyList<string>? SourceUrls = null,
-    VrmStructuredTermsInput? StructuredVrm = null,
+    VrmRawMetadata? StructuredVrm = null,
     IReadOnlyList<RightsTextSource>? TextSources = null,
-    IReadOnlyList<string>? UpstreamWarnings = null);
+    IReadOnlyList<string>? UpstreamWarnings = null)
+{
+    private static readonly HashSet<string> StructuredVrmFragmentFields = new(StringComparer.Ordinal)
+    {
+        "vrm.copyrightInformation",
+        "vrm.thirdPartyLicenses",
+        "vrm.contactInformation",
+        "gltf.asset.copyright",
+    };
+
+    /// <summary>Infers a logical <see cref="RightsAssetKind"/> from extracted format and VMD track metadata.</summary>
+    public static RightsAssetKind InferAssetKind(AssetRightsRawMetadata rawMetadata)
+    {
+        ArgumentNullException.ThrowIfNull(rawMetadata);
+        return rawMetadata.Format switch
+        {
+            AssetSourceFormat.Pmx20 or AssetSourceFormat.Pmx21 or AssetSourceFormat.Pmd10 or
+            AssetSourceFormat.Vrm0x or AssetSourceFormat.Vrm10 or AssetSourceFormat.Gltf20 => RightsAssetKind.Model,
+            AssetSourceFormat.Vmd0001 or AssetSourceFormat.Vmd0002 =>
+                rawMetadata.VmdTracks is { HasCameraTracks: true, HasCharacterTracks: false }
+                    ? RightsAssetKind.Camera
+                    : RightsAssetKind.Motion,
+            AssetSourceFormat.Vpd => RightsAssetKind.Pose,
+            AssetSourceFormat.AccessoryX => RightsAssetKind.Accessory,
+            AssetSourceFormat.Media => RightsAssetKind.Media,
+            _ => RightsAssetKind.Other,
+        };
+    }
+
+    /// <summary>
+    /// Builds a <see cref="RightsAnalysisInput"/> directly from an <see cref="AssetRightsRawMetadata"/> snapshot
+    /// (and optional companion Readme snapshots) without intermediate mirror DTO conversion.
+    /// </summary>
+    public static RightsAnalysisInput FromRawMetadata(
+        string assetKey,
+        AssetRightsRawMetadata rawMetadata,
+        RightsAssetKind? assetKind = null,
+        string? displayNameOverride = null,
+        IEnumerable<AssetRightsRawMetadata>? companionReadmes = null,
+        IReadOnlyList<string>? additionalAuthors = null,
+        IReadOnlyList<string>? additionalSourceUrls = null)
+    {
+        ArgumentNullException.ThrowIfNull(rawMetadata);
+
+        RightsAssetKind resolvedKind = assetKind ?? InferAssetKind(rawMetadata);
+        string? displayName = !string.IsNullOrWhiteSpace(displayNameOverride)
+            ? displayNameOverride
+            : !string.IsNullOrWhiteSpace(rawMetadata.PrimaryName)
+                ? rawMetadata.PrimaryName
+                : !string.IsNullOrWhiteSpace(rawMetadata.SecondaryName)
+                    ? rawMetadata.SecondaryName
+                    : null;
+
+        var textSources = new List<RightsTextSource>();
+        var warnings = new List<string>();
+
+        RightsExtractionOrigin primaryOrigin = rawMetadata.Format == AssetSourceFormat.CompanionReadme
+            ? RightsExtractionOrigin.CompanionReadme
+            : RightsExtractionOrigin.EmbeddedComment;
+
+        foreach (RawRightsTextFragment fragment in rawMetadata.TextFragments)
+        {
+            if (string.IsNullOrWhiteSpace(fragment.Text))
+                continue;
+
+            // Structured VRM/glTF fields are already ingested by RightsRuleAnalyzer via StructuredVrm.
+            if (rawMetadata.VrmMetadata is not null && StructuredVrmFragmentFields.Contains(fragment.SourceField))
+                continue;
+
+            textSources.Add(new RightsTextSource(primaryOrigin, fragment.SourceField, fragment.Text));
+        }
+
+        foreach (AssetRightsParseWarning warning in rawMetadata.ParseWarnings)
+            warnings.Add($"{warning.Code}: {warning.Message}");
+
+        if (companionReadmes is not null)
+        {
+            foreach (AssetRightsRawMetadata companion in companionReadmes)
+            {
+                if (companion is null)
+                    continue;
+
+                foreach (RawRightsTextFragment fragment in companion.TextFragments)
+                {
+                    if (!string.IsNullOrWhiteSpace(fragment.Text))
+                        textSources.Add(new RightsTextSource(RightsExtractionOrigin.CompanionReadme, fragment.SourceField, fragment.Text));
+                }
+
+                foreach (AssetRightsParseWarning warning in companion.ParseWarnings)
+                    warnings.Add($"{warning.Code}: {warning.Message}");
+            }
+        }
+
+        return new RightsAnalysisInput(
+            AssetKey: assetKey,
+            AssetKind: resolvedKind,
+            Format: rawMetadata.Format,
+            DisplayName: displayName,
+            Authors: additionalAuthors,
+            SourceUrls: additionalSourceUrls,
+            StructuredVrm: rawMetadata.VrmMetadata,
+            TextSources: textSources.Count > 0 ? textSources : null,
+            UpstreamWarnings: warnings.Count > 0 ? warnings : null);
+    }
+}
 
 /// <summary>Field-level user override matched strictly by stable AssetKey.</summary>
 public sealed record AssetRightsOverride(
@@ -308,8 +362,8 @@ public sealed record AssetRightsAutoSnapshot(
 /// <summary>Sanitized, immutable rights record for a single logical asset.</summary>
 public sealed record AssetRightsRecord(
     string AssetKey,
-    AssetKind AssetKind,
-    AssetRightsFormat Format,
+    RightsAssetKind AssetKind,
+    AssetSourceFormat Format,
     string DisplayName,
     IReadOnlyList<string> Authors,
     IReadOnlyList<string> SourceUrls,
@@ -327,7 +381,7 @@ public sealed record AssetRightsRecord(
 /// <summary>Advisory risk assessment for a single asset during save or share planning.</summary>
 public sealed record ShareAssetAssessment(
     string AssetKey,
-    AssetKind AssetKind,
+    RightsAssetKind AssetKind,
     string DisplayName,
     ShareRiskLevel RiskLevel,
     string ReasonCode,
@@ -336,7 +390,7 @@ public sealed record ShareAssetAssessment(
 /// <summary>Sanitized entry describing an excluded asset for recipients to obtain independently.</summary>
 public sealed record MissingAssetManifestEntry(
     string AssetKey,
-    AssetKind AssetKind,
+    RightsAssetKind AssetKind,
     string DisplayName,
     IReadOnlyList<string> Authors,
     IReadOnlyList<string> SourceUrls,
@@ -389,8 +443,8 @@ public sealed record RightsArchiveSharePlan(
 /// <summary>Serialized per-asset entry inside yukiori-asset-rights-archive v1 JSON documents.</summary>
 public sealed record RightsArchiveAssetEntry(
     string AssetKey,
-    AssetKind AssetKind,
-    AssetRightsFormat Format,
+    RightsAssetKind AssetKind,
+    AssetSourceFormat Format,
     string DisplayName,
     IReadOnlyList<string> Authors,
     IReadOnlyList<string> SourceUrls,

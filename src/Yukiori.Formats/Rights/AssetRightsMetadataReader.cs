@@ -6,8 +6,9 @@
 
 using System.Buffers.Binary;
 using System.Text;
-using System.Text.Json;
 using Yukiori.Core;
+using Yukiori.Formats.Gltf;
+using Yukiori.Formats.Vrm;
 
 namespace Yukiori.Formats.Rights;
 
@@ -22,8 +23,7 @@ public static class AssetRightsMetadataReader
     private const int BinaryProbeChars = 4 * 1024;
     private const int PmdFixedHeaderBytes = 283;
     private const int VmdMaxElementCount = 2_000_000;
-    private const uint GlbMagic = 0x46546C67u;      // "glTF"
-    private const uint GlbChunkTypeJson = 0x4E4F534Au; // "JSON"
+    private const int VrmHeaderMaxJsonDepth = 64;
 
     private static readonly AssetRightsReadOptions DefaultOptions = new();
 
@@ -37,13 +37,6 @@ public static class AssetRightsMetadataReader
     private static readonly Encoding Cp936Strict = LegacyAnsiEncoding.Create(936);
     private static readonly Encoding Cp932Lossy = CreateLossyCodePage(932);
     private static readonly Encoding Cp936Lossy = CreateLossyCodePage(936);
-
-    private static readonly JsonDocumentOptions GltfJsonOptions = new()
-    {
-        AllowTrailingCommas = false,
-        CommentHandling = JsonCommentHandling.Disallow,
-        MaxDepth = 64,
-    };
 
     /// <summary>
     /// Fast-reads only the PMX 2.0/2.1 header and the four model info strings (name, English name,
@@ -600,136 +593,107 @@ public static class AssetRightsMetadataReader
 
     /// <summary>
     /// Reads VRM 0.x (<c>extensions.VRM.meta</c>), VRM 1.0 (<c>extensions.VRMC_vrm.meta</c>), and glTF 2.0
-    /// <c>asset</c> metadata using pure BCL binary/JSON readers. For GLB inputs, only Chunk 0 (<c>JSON</c>)
-    /// is read and the trailing <c>BIN</c> geometry buffer is never read.
+    /// <c>asset</c> metadata via the shared <see cref="VrmMetadataReader.TryReadHeaderMetadata(Stream, int, int)"/>
+    /// and <see cref="GltfReader.TryReadJsonChunk(Stream, int)"/> single source of truth. For GLB inputs, only
+    /// Chunk 0 (<c>JSON</c>) is read and the trailing <c>BIN</c> geometry buffer is never read.
     /// </summary>
     public static AssetRightsRawMetadata ReadVrm(Stream stream, AssetRightsReadOptions? options = null)
     {
         ValidateReadableStream(stream);
         AssetRightsReadOptions resolved = ResolveOptions(options);
+        VrmHeaderMetadataResult header = VrmMetadataReader.TryReadHeaderMetadata(
+            stream,
+            maxJsonBytes: resolved.MaxHeaderBytes,
+            maxJsonDepth: VrmHeaderMaxJsonDepth);
+        return FromVrmHeaderMetadata(header, resolved);
+    }
+
+    /// <summary>
+    /// Converts a <see cref="VrmHeaderMetadataResult"/> already produced by
+    /// <see cref="VrmMetadataReader.TryReadHeaderMetadata(Stream, int, int)"/> into an <see cref="AssetRightsRawMetadata"/>.
+    /// </summary>
+    public static AssetRightsRawMetadata FromVrmHeaderMetadata(
+        VrmHeaderMetadataResult header,
+        AssetRightsReadOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(header);
+        AssetRightsReadOptions resolved = ResolveOptions(options);
         var warnings = new List<AssetRightsParseWarning>();
         var fragments = new List<RawRightsTextFragment>();
 
-        byte[] firstFour = new byte[4];
-        int initialRead = ReadUpTo(stream, firstFour);
-        if (initialRead == 0)
+        if (!header.IsSuccess)
         {
-            warnings.Add(new(AssetRightsWarningCodes.TruncatedData, "VRM/glTF stream is empty."));
-            return new AssetRightsRawMetadata { ParseWarnings = warnings };
-        }
-
-        byte[]? jsonBytes;
-        if (initialRead == 4 && BinaryPrimitives.ReadUInt32LittleEndian(firstFour) == GlbMagic)
-        {
-            jsonBytes = ReadGlbJsonChunk(stream, resolved, warnings);
-            if (jsonBytes is null)
-                return new AssetRightsRawMetadata { ParseWarnings = warnings };
-        }
-        else
-        {
-            jsonBytes = ReadPlainGltfJson(stream, firstFour.AsSpan(0, initialRead), resolved, warnings);
-            if (jsonBytes is null)
-                return new AssetRightsRawMetadata { ParseWarnings = warnings };
-        }
-
-        JsonDocument document;
-        try
-        {
-            document = JsonDocument.Parse(jsonBytes, GltfJsonOptions);
-        }
-        catch (JsonException)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.MalformedJson, "VRM/glTF JSON payload is malformed or exceeds nesting depth limits."));
-            return new AssetRightsRawMetadata { DetectedEncoding = "UTF-8", ParseWarnings = warnings };
-        }
-
-        using (document)
-        {
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            (string warningCode, string fallbackMessage, string? detectedEncoding) = header.Status switch
             {
-                warnings.Add(new(AssetRightsWarningCodes.MalformedJson, "Expected a JSON object at the root of the VRM/glTF document."));
-                return new AssetRightsRawMetadata { DetectedEncoding = "UTF-8", ParseWarnings = warnings };
-            }
+                GltfJsonChunkReadStatus.Empty => (AssetRightsWarningCodes.TruncatedData, "VRM/glTF stream is empty.", null),
+                GltfJsonChunkReadStatus.InvalidSignature => (AssetRightsWarningCodes.InvalidSignature, "Expected GLB ('glTF') binary container or glTF JSON object.", null),
+                GltfJsonChunkReadStatus.UnsupportedVersion => (AssetRightsWarningCodes.UnsupportedVersion, "Unsupported GLB version; expected 2.", null),
+                GltfJsonChunkReadStatus.TruncatedData => (AssetRightsWarningCodes.TruncatedData, "VRM/glTF stream ended before completing header or JSON chunk.", null),
+                GltfJsonChunkReadStatus.BudgetExceeded => (AssetRightsWarningCodes.HeaderBudgetExceeded, $"VRM/glTF JSON input exceeds configured MaxHeaderBytes ({resolved.MaxHeaderBytes}).", null),
+                GltfJsonChunkReadStatus.MalformedJson => (AssetRightsWarningCodes.MalformedJson, "VRM/glTF JSON payload is malformed or exceeds nesting depth limits.", "UTF-8"),
+                _ => (AssetRightsWarningCodes.MalformedJson, "Unable to read VRM/glTF header metadata.", null),
+            };
 
-            string? assetCopyright = null;
-            string? assetGenerator = null;
-            string? assetVersion = null;
-            if (document.RootElement.TryGetProperty("asset", out JsonElement assetElement) && assetElement.ValueKind == JsonValueKind.Object)
-            {
-                assetCopyright = TryGetString(assetElement, "copyright");
-                assetGenerator = TryGetString(assetElement, "generator");
-                assetVersion = TryGetString(assetElement, "version");
-            }
-
-            AssetSourceFormat format = AssetSourceFormat.Gltf20;
-            string? formatVersion = assetVersion ?? "2.0";
-            VrmRawMetadata vrmMetadata;
-            bool hasVrmMetaObject = false;
-
-            if (TryGetObject(document.RootElement, "extensions", out JsonElement extensions))
-            {
-                if (TryGetObject(extensions, "VRMC_vrm", out JsonElement vrm10))
-                {
-                    format = AssetSourceFormat.Vrm10;
-                    string? specVersion = TryGetString(vrm10, "specVersion") ?? "1.0";
-                    formatVersion = specVersion;
-                    hasVrmMetaObject = TryGetObject(vrm10, "meta", out JsonElement meta10);
-                    vrmMetadata = ParseVrm10Meta(hasVrmMetaObject ? meta10 : null, specVersion, assetCopyright, assetGenerator, assetVersion, out int unknownCount);
-                    if (unknownCount > 0)
-                        warnings.Add(new(AssetRightsWarningCodes.UnknownVrmExtensionFields, $"Skipped {unknownCount} unrecognized field(s) in VRMC_vrm.meta."));
-                }
-                else if (TryGetObject(extensions, "VRM", out JsonElement vrm0x))
-                {
-                    format = AssetSourceFormat.Vrm0x;
-                    string? specVersion = TryGetString(vrm0x, "specVersion") ?? "0.x";
-                    formatVersion = specVersion;
-                    hasVrmMetaObject = TryGetObject(vrm0x, "meta", out JsonElement meta0x);
-                    vrmMetadata = ParseVrm0xMeta(hasVrmMetaObject ? meta0x : null, specVersion, assetCopyright, assetGenerator, assetVersion, out int unknownCount);
-                    if (unknownCount > 0)
-                        warnings.Add(new(AssetRightsWarningCodes.UnknownVrmExtensionFields, $"Skipped {unknownCount} unrecognized field(s) in VRM.meta."));
-                }
-                else
-                {
-                    warnings.Add(new(AssetRightsWarningCodes.NoVrmExtension, "GLB/glTF document does not declare a VRMC_vrm or VRM extension; extracted glTF asset fields only."));
-                    vrmMetadata = new VrmRawMetadata
-                    {
-                        GltfAssetCopyright = assetCopyright,
-                        GltfAssetGenerator = assetGenerator,
-                        GltfAssetVersion = assetVersion,
-                    };
-                }
-            }
-            else
-            {
-                warnings.Add(new(AssetRightsWarningCodes.NoVrmExtension, "GLB/glTF document contains no extensions object; extracted glTF asset fields only."));
-                vrmMetadata = new VrmRawMetadata
-                {
-                    GltfAssetCopyright = assetCopyright,
-                    GltfAssetGenerator = assetGenerator,
-                    GltfAssetVersion = assetVersion,
-                };
-            }
-
-            AddBoundedFragment(fragments, "vrm.copyrightInformation", vrmMetadata.CopyrightInformation, "UTF-8", resolved.MaxExtractedChars, warnings);
-            AddBoundedFragment(fragments, "vrm.thirdPartyLicenses", vrmMetadata.ThirdPartyLicenses, "UTF-8", resolved.MaxExtractedChars, warnings);
-            AddBoundedFragment(fragments, "vrm.contactInformation", vrmMetadata.ContactInformation, "UTF-8", resolved.MaxExtractedChars, warnings);
-            AddBoundedFragment(fragments, "gltf.asset.copyright", vrmMetadata.GltfAssetCopyright, "UTF-8", resolved.MaxExtractedChars, warnings);
-
-            string primaryComment = fragments.Count > 0 ? fragments[0].Text : string.Empty;
-
+            warnings.Add(new(warningCode, header.ErrorMessage ?? fallbackMessage));
             return new AssetRightsRawMetadata
             {
-                Format = format,
-                FormatVersion = formatVersion,
-                PrimaryName = vrmMetadata.Name ?? vrmMetadata.Title ?? string.Empty,
-                PrimaryComment = primaryComment,
-                DetectedEncoding = "UTF-8",
-                HasEmbeddedRightsText = hasVrmMetaObject || fragments.Count > 0,
-                TextFragments = fragments,
-                VrmMetadata = vrmMetadata,
+                DetectedEncoding = detectedEncoding,
                 ParseWarnings = warnings,
             };
         }
+
+        VrmRawMetadata vrmMetadata = VrmRawMetadata.FromHeaderMetadata(header);
+        AssetSourceFormat format;
+        string? formatVersion;
+
+        switch (header.SpecVersion)
+        {
+            case VrmSpecVersion.Vrm1:
+                format = AssetSourceFormat.Vrm10;
+                formatVersion = vrmMetadata.RawSpecVersion ?? "1.0";
+                if (header.HasConflictingVrmExtensions)
+                    warnings.Add(new(AssetRightsWarningCodes.ConflictingVrmExtensions, "GLB/glTF document declares both VRMC_vrm (1.0) and VRM (0.x) extensions; extracted VRMC_vrm metadata."));
+                if (vrmMetadata.UnknownMetaFieldCount > 0)
+                    warnings.Add(new(AssetRightsWarningCodes.UnknownVrmExtensionFields, $"Skipped {vrmMetadata.UnknownMetaFieldCount} unrecognized field(s) in VRMC_vrm.meta."));
+                break;
+
+            case VrmSpecVersion.Vrm0:
+                format = AssetSourceFormat.Vrm0x;
+                formatVersion = vrmMetadata.RawSpecVersion ?? "0.x";
+                if (vrmMetadata.UnknownMetaFieldCount > 0)
+                    warnings.Add(new(AssetRightsWarningCodes.UnknownVrmExtensionFields, $"Skipped {vrmMetadata.UnknownMetaFieldCount} unrecognized field(s) in VRM.meta."));
+                break;
+
+            default:
+                format = AssetSourceFormat.Gltf20;
+                formatVersion = vrmMetadata.GltfAssetVersion ?? "2.0";
+                warnings.Add(new(
+                    AssetRightsWarningCodes.NoVrmExtension,
+                    header.HasExtensionsObject
+                        ? "GLB/glTF document does not declare a VRMC_vrm or VRM extension; extracted glTF asset fields only."
+                        : "GLB/glTF document contains no extensions object; extracted glTF asset fields only."));
+                break;
+        }
+
+        AddBoundedFragment(fragments, "vrm.copyrightInformation", vrmMetadata.CopyrightInformation, "UTF-8", resolved.MaxExtractedChars, warnings);
+        AddBoundedFragment(fragments, "vrm.thirdPartyLicenses", vrmMetadata.ThirdPartyLicenses, "UTF-8", resolved.MaxExtractedChars, warnings);
+        AddBoundedFragment(fragments, "vrm.contactInformation", vrmMetadata.ContactInformation, "UTF-8", resolved.MaxExtractedChars, warnings);
+        AddBoundedFragment(fragments, "gltf.asset.copyright", vrmMetadata.GltfAssetCopyright, "UTF-8", resolved.MaxExtractedChars, warnings);
+
+        string primaryComment = fragments.Count > 0 ? fragments[0].Text : string.Empty;
+
+        return new AssetRightsRawMetadata
+        {
+            Format = format,
+            FormatVersion = formatVersion,
+            PrimaryName = vrmMetadata.Name ?? vrmMetadata.Title ?? string.Empty,
+            PrimaryComment = primaryComment,
+            DetectedEncoding = "UTF-8",
+            HasEmbeddedRightsText = header.HasVrmMetaObject || fragments.Count > 0,
+            TextFragments = fragments,
+            VrmMetadata = vrmMetadata,
+            ParseWarnings = warnings,
+        };
     }
 
     /// <summary>
@@ -1137,270 +1101,6 @@ public static class AssetRightsMetadataReader
         return cleaned is "" or "." or ".." ? string.Empty : cleaned;
     }
 
-    private static byte[]? ReadGlbJsonChunk(Stream stream, AssetRightsReadOptions options, List<AssetRightsParseWarning> warnings)
-    {
-        Span<byte> glbRest = stackalloc byte[8];
-        if (!TryReadExactly(stream, glbRest))
-        {
-            warnings.Add(new(AssetRightsWarningCodes.TruncatedData, "GLB header ended before completing 12 bytes."));
-            return null;
-        }
-
-        uint version = BinaryPrimitives.ReadUInt32LittleEndian(glbRest[..4]);
-        uint totalLength = BinaryPrimitives.ReadUInt32LittleEndian(glbRest.Slice(4, 4));
-        if (version != 2)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.UnsupportedVersion, $"Unsupported GLB version {version}; expected 2."));
-            return null;
-        }
-
-        if (totalLength < 20)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.TruncatedData, $"GLB declared total length {totalLength} is smaller than minimum header plus chunk header (20 bytes)."));
-            return null;
-        }
-
-        Span<byte> chunkHeader = stackalloc byte[8];
-        if (!TryReadExactly(stream, chunkHeader))
-        {
-            warnings.Add(new(AssetRightsWarningCodes.TruncatedData, "GLB stream ended before completing Chunk 0 header."));
-            return null;
-        }
-
-        uint chunkLength = BinaryPrimitives.ReadUInt32LittleEndian(chunkHeader[..4]);
-        uint chunkType = BinaryPrimitives.ReadUInt32LittleEndian(chunkHeader.Slice(4, 4));
-        if (chunkType != GlbChunkTypeJson)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.InvalidSignature, "GLB Chunk 0 is not a JSON chunk."));
-            return null;
-        }
-
-        if (chunkLength == 0)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.MalformedJson, "GLB Chunk 0 JSON payload is empty."));
-            return null;
-        }
-
-        if (chunkLength > (uint)options.MaxHeaderBytes)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.HeaderBudgetExceeded, $"GLB JSON chunk ({chunkLength} bytes) exceeds configured MaxHeaderBytes ({options.MaxHeaderBytes})."));
-            return null;
-        }
-
-        if (20L + chunkLength > totalLength)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.TruncatedData, "GLB JSON chunk length exceeds declared container total length."));
-            return null;
-        }
-
-        byte[] jsonBytes = new byte[chunkLength];
-        if (!TryReadExactly(stream, jsonBytes))
-        {
-            warnings.Add(new(AssetRightsWarningCodes.TruncatedData, "GLB stream ended before completing Chunk 0 JSON bytes."));
-            return null;
-        }
-
-        return jsonBytes;
-    }
-
-    private static byte[]? ReadPlainGltfJson(Stream stream, ReadOnlySpan<byte> prefix, AssetRightsReadOptions options, List<AssetRightsParseWarning> warnings)
-    {
-        int remainingBudget = options.MaxHeaderBytes - prefix.Length;
-        if (remainingBudget < 0)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.HeaderBudgetExceeded, "glTF JSON input exceeds configured MaxHeaderBytes."));
-            return null;
-        }
-
-        byte[] tail = ReadBoundedBytes(stream, remainingBudget, out bool exceeded);
-        if (exceeded)
-        {
-            warnings.Add(new(AssetRightsWarningCodes.HeaderBudgetExceeded, $"glTF JSON input exceeds configured MaxHeaderBytes ({options.MaxHeaderBytes})."));
-            return null;
-        }
-
-        byte[] combined = new byte[prefix.Length + tail.Length];
-        prefix.CopyTo(combined);
-        tail.CopyTo(combined.AsSpan(prefix.Length));
-
-        int offset = 0;
-        if (combined.Length >= 3 && combined[0] == 0xEF && combined[1] == 0xBB && combined[2] == 0xBF)
-            offset = 3;
-
-        while (offset < combined.Length && combined[offset] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
-            offset++;
-
-        if (offset >= combined.Length || combined[offset] != (byte)'{')
-        {
-            warnings.Add(new(AssetRightsWarningCodes.InvalidSignature, "Expected GLB ('glTF') binary container or glTF JSON object."));
-            return null;
-        }
-
-        return offset == 0 ? combined : combined[offset..];
-    }
-
-    private static VrmRawMetadata ParseVrm10Meta(
-        JsonElement? metaElement,
-        string? specVersion,
-        string? assetCopyright,
-        string? assetGenerator,
-        string? assetVersion,
-        out int unknownFieldCount)
-    {
-        unknownFieldCount = 0;
-        string? name = null;
-        string? version = null;
-        IReadOnlyList<string> authors = Array.Empty<string>();
-        string? copyrightInformation = null;
-        string? contactInformation = null;
-        IReadOnlyList<string> references = Array.Empty<string>();
-        string? thirdPartyLicenses = null;
-        string? licenseUrl = null;
-        string? avatarPermission = null;
-        bool? allowExcessivelyViolentUsage = null;
-        bool? allowExcessivelySexualUsage = null;
-        string? commercialUsage = null;
-        bool? allowPoliticalOrReligiousUsage = null;
-        bool? allowAntisocialOrHateUsage = null;
-        string? creditNotation = null;
-        bool? allowRedistribution = null;
-        string? modification = null;
-        string? otherLicenseUrl = null;
-
-        if (metaElement is { ValueKind: JsonValueKind.Object } meta)
-        {
-            foreach (JsonProperty prop in meta.EnumerateObject())
-            {
-                switch (prop.Name)
-                {
-                    case "name": name = AsString(prop.Value); break;
-                    case "version": version = AsString(prop.Value); break;
-                    case "authors": authors = AsStringArray(prop.Value); break;
-                    case "copyrightInformation": copyrightInformation = AsString(prop.Value); break;
-                    case "contactInformation": contactInformation = AsString(prop.Value); break;
-                    case "references": references = AsStringArray(prop.Value); break;
-                    case "thirdPartyLicenses": thirdPartyLicenses = AsString(prop.Value); break;
-                    case "licenseUrl": licenseUrl = AsString(prop.Value); break;
-                    case "avatarPermission": avatarPermission = AsString(prop.Value); break;
-                    case "allowExcessivelyViolentUsage": allowExcessivelyViolentUsage = AsBoolean(prop.Value); break;
-                    case "allowExcessivelySexualUsage": allowExcessivelySexualUsage = AsBoolean(prop.Value); break;
-                    case "commercialUsage": commercialUsage = AsString(prop.Value); break;
-                    case "allowPoliticalOrReligiousUsage": allowPoliticalOrReligiousUsage = AsBoolean(prop.Value); break;
-                    case "allowAntisocialOrHateUsage": allowAntisocialOrHateUsage = AsBoolean(prop.Value); break;
-                    case "creditNotation": creditNotation = AsString(prop.Value); break;
-                    case "allowRedistribution": allowRedistribution = AsBoolean(prop.Value); break;
-                    case "modification": modification = AsString(prop.Value); break;
-                    case "otherLicenseUrl": otherLicenseUrl = AsString(prop.Value); break;
-                    case "thumbnailImage": break;
-                    default: unknownFieldCount++; break;
-                }
-            }
-        }
-
-        return new VrmRawMetadata
-        {
-            SpecVersion = specVersion,
-            Name = name,
-            Version = version,
-            Authors = authors,
-            CopyrightInformation = copyrightInformation,
-            ContactInformation = contactInformation,
-            References = references,
-            ThirdPartyLicenses = thirdPartyLicenses,
-            LicenseUrl = licenseUrl,
-            AvatarPermission = avatarPermission,
-            AllowExcessivelyViolentUsage = allowExcessivelyViolentUsage,
-            AllowExcessivelySexualUsage = allowExcessivelySexualUsage,
-            CommercialUsage = commercialUsage,
-            AllowPoliticalOrReligiousUsage = allowPoliticalOrReligiousUsage,
-            AllowAntisocialOrHateUsage = allowAntisocialOrHateUsage,
-            CreditNotation = creditNotation,
-            AllowRedistribution = allowRedistribution,
-            Modification = modification,
-            OtherLicenseUrl = otherLicenseUrl,
-            GltfAssetCopyright = assetCopyright,
-            GltfAssetGenerator = assetGenerator,
-            GltfAssetVersion = assetVersion,
-            UnknownMetaFieldCount = unknownFieldCount,
-        };
-    }
-
-    private static VrmRawMetadata ParseVrm0xMeta(
-        JsonElement? metaElement,
-        string? specVersion,
-        string? assetCopyright,
-        string? assetGenerator,
-        string? assetVersion,
-        out int unknownFieldCount)
-    {
-        unknownFieldCount = 0;
-        string? title = null;
-        string? version = null;
-        string? author = null;
-        string? contactInformation = null;
-        string? reference = null;
-        string? allowedUserName = null;
-        string? violentUssage = null;
-        string? violentUsageFallback = null;
-        string? sexualUssage = null;
-        string? sexualUsageFallback = null;
-        string? commercialUssage = null;
-        string? commercialUsageFallback = null;
-        string? otherPermissionUrl = null;
-        string? licenseName = null;
-        string? otherLicenseUrl = null;
-
-        if (metaElement is { ValueKind: JsonValueKind.Object } meta)
-        {
-            foreach (JsonProperty prop in meta.EnumerateObject())
-            {
-                switch (prop.Name)
-                {
-                    case "title": title = AsString(prop.Value); break;
-                    case "version": version = AsString(prop.Value); break;
-                    case "author": author = AsString(prop.Value); break;
-                    case "contactInformation": contactInformation = AsString(prop.Value); break;
-                    case "reference": reference = AsString(prop.Value); break;
-                    case "allowedUserName": allowedUserName = AsString(prop.Value); break;
-                    case "violentUssageName": violentUssage = AsString(prop.Value); break;
-                    case "violentUsageName": violentUsageFallback = AsString(prop.Value); break;
-                    case "sexualUssageName": sexualUssage = AsString(prop.Value); break;
-                    case "sexualUsageName": sexualUsageFallback = AsString(prop.Value); break;
-                    case "commercialUssageName": commercialUssage = AsString(prop.Value); break;
-                    case "commercialUsageName": commercialUsageFallback = AsString(prop.Value); break;
-                    case "otherPermissionUrl": otherPermissionUrl = AsString(prop.Value); break;
-                    case "licenseName": licenseName = AsString(prop.Value); break;
-                    case "otherLicenseUrl": otherLicenseUrl = AsString(prop.Value); break;
-                    case "texture": break;
-                    default: unknownFieldCount++; break;
-                }
-            }
-        }
-
-        return new VrmRawMetadata
-        {
-            SpecVersion = specVersion,
-            Name = title,
-            Title = title,
-            Version = version,
-            Authors = string.IsNullOrWhiteSpace(author) ? Array.Empty<string>() : new[] { author },
-            ContactInformation = contactInformation,
-            References = string.IsNullOrWhiteSpace(reference) ? Array.Empty<string>() : new[] { reference },
-            AvatarPermission = allowedUserName,
-            AllowedUserName = allowedUserName,
-            ViolentUsageName = violentUssage ?? violentUsageFallback,
-            SexualUsageName = sexualUssage ?? sexualUsageFallback,
-            CommercialUsageName = commercialUssage ?? commercialUsageFallback,
-            OtherPermissionUrl = otherPermissionUrl,
-            LicenseName = licenseName,
-            OtherLicenseUrl = otherLicenseUrl,
-            GltfAssetCopyright = assetCopyright,
-            GltfAssetGenerator = assetGenerator,
-            GltfAssetVersion = assetVersion,
-            UnknownMetaFieldCount = unknownFieldCount,
-        };
-    }
-
     private static bool TryDecodeCompanionReadme(
         byte[] bytes,
         int defaultAnsiCodePage,
@@ -1600,49 +1300,6 @@ public static class AssetRightsMetadataReader
     }
 
     private static bool ContainsNullByte(ReadOnlySpan<byte> bytes) => bytes.IndexOf((byte)0) >= 0;
-
-    private static bool TryGetObject(JsonElement element, string propertyName, out JsonElement value)
-    {
-        if (element.TryGetProperty(propertyName, out JsonElement candidate) && candidate.ValueKind == JsonValueKind.Object)
-        {
-            value = candidate;
-            return true;
-        }
-        value = default;
-        return false;
-    }
-
-    private static string? TryGetString(JsonElement element, string propertyName)
-        => element.TryGetProperty(propertyName, out JsonElement value) ? AsString(value) : null;
-
-    private static string? AsString(JsonElement value)
-        => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    private static bool? AsBoolean(JsonElement value)
-        => value.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            _ => null,
-        };
-
-    private static IReadOnlyList<string> AsStringArray(JsonElement value)
-    {
-        if (value.ValueKind != JsonValueKind.Array)
-            return Array.Empty<string>();
-
-        var result = new List<string>();
-        foreach (JsonElement item in value.EnumerateArray())
-        {
-            if (item.ValueKind == JsonValueKind.String)
-            {
-                string? s = item.GetString();
-                if (!string.IsNullOrWhiteSpace(s))
-                    result.Add(s);
-            }
-        }
-        return result.Count == 0 ? Array.Empty<string>() : result;
-    }
 
     private static bool TryReadExactly(Stream stream, Span<byte> destination)
     {

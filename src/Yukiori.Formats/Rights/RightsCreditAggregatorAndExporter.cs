@@ -9,7 +9,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Yukiori.Application.Rights;
+namespace Yukiori.Formats.Rights;
 
 /// <summary>Aggregates multi-asset rights records strictly by stable AssetKey, applies manual overrides with
 /// highest precedence, and produces deterministic sorting independent of filesystem layout.</summary>
@@ -490,7 +490,7 @@ public static class RightsExportFormatter
         string OriginCompanionReadme,
         string OriginManualOverride,
         string OriginUnknown,
-        IReadOnlyDictionary<AssetKind, string> KindLabels,
+        IReadOnlyDictionary<RightsAssetKind, string> KindLabels,
         IReadOnlyDictionary<UsageTermDimension, string> ProhibitedLabels,
         IReadOnlyDictionary<UsageTermDimension, string> ConditionalLabels);
 
@@ -515,17 +515,17 @@ public static class RightsExportFormatter
                 OriginCompanionReadme: "来源: 伴随 Readme 启发式线索，建议人工复核",
                 OriginManualOverride: "来源: 人工修订确认",
                 OriginUnknown: "来源: 未检出明确说明",
-                KindLabels: new Dictionary<AssetKind, string>
+                KindLabels: new Dictionary<RightsAssetKind, string>
                 {
-                    [AssetKind.Model] = "模型 / Models",
-                    [AssetKind.Stage] = "场景 / Stages",
-                    [AssetKind.Motion] = "动作 / Motions",
-                    [AssetKind.Pose] = "姿势 / Poses",
-                    [AssetKind.Camera] = "镜头 / Cameras",
-                    [AssetKind.Accessory] = "附件 / Accessories",
-                    [AssetKind.Media] = "音视频与媒体 / Media",
-                    [AssetKind.Effect] = "特效 / Effects",
-                    [AssetKind.Other] = "其他 / Other",
+                    [RightsAssetKind.Model] = "模型 / Models",
+                    [RightsAssetKind.Stage] = "场景 / Stages",
+                    [RightsAssetKind.Motion] = "动作 / Motions",
+                    [RightsAssetKind.Pose] = "姿势 / Poses",
+                    [RightsAssetKind.Camera] = "镜头 / Cameras",
+                    [RightsAssetKind.Accessory] = "附件 / Accessories",
+                    [RightsAssetKind.Media] = "音视频与媒体 / Media",
+                    [RightsAssetKind.Effect] = "特效 / Effects",
+                    [RightsAssetKind.Other] = "其他 / Other",
                 },
                 ProhibitedLabels: new Dictionary<UsageTermDimension, string>
                 {
@@ -567,17 +567,17 @@ public static class RightsExportFormatter
                 OriginCompanionReadme: "Origin: Companion Readme heuristic, manual review recommended",
                 OriginManualOverride: "Origin: Manual user override",
                 OriginUnknown: "Origin: No explicit statement detected",
-                KindLabels: new Dictionary<AssetKind, string>
+                KindLabels: new Dictionary<RightsAssetKind, string>
                 {
-                    [AssetKind.Model] = "Models",
-                    [AssetKind.Stage] = "Stages",
-                    [AssetKind.Motion] = "Motions",
-                    [AssetKind.Pose] = "Poses",
-                    [AssetKind.Camera] = "Cameras",
-                    [AssetKind.Accessory] = "Accessories",
-                    [AssetKind.Media] = "Media",
-                    [AssetKind.Effect] = "Effects",
-                    [AssetKind.Other] = "Other",
+                    [RightsAssetKind.Model] = "Models",
+                    [RightsAssetKind.Stage] = "Stages",
+                    [RightsAssetKind.Motion] = "Motions",
+                    [RightsAssetKind.Pose] = "Poses",
+                    [RightsAssetKind.Camera] = "Cameras",
+                    [RightsAssetKind.Accessory] = "Accessories",
+                    [RightsAssetKind.Media] = "Media",
+                    [RightsAssetKind.Effect] = "Effects",
+                    [RightsAssetKind.Other] = "Other",
                 },
                 ProhibitedLabels: new Dictionary<UsageTermDimension, string>
                 {
@@ -619,17 +619,17 @@ public static class RightsExportFormatter
                 OriginCompanionReadme: "出典: 付属 Readme からの参考抽出（手動確認推奨）",
                 OriginManualOverride: "出典: ユーザー手動編集",
                 OriginUnknown: "出典: 明確な記載なし",
-                KindLabels: new Dictionary<AssetKind, string>
+                KindLabels: new Dictionary<RightsAssetKind, string>
                 {
-                    [AssetKind.Model] = "モデル / Models",
-                    [AssetKind.Stage] = "ステージ / Stages",
-                    [AssetKind.Motion] = "モーション / Motions",
-                    [AssetKind.Pose] = "ポーズ / Poses",
-                    [AssetKind.Camera] = "カメラ / Cameras",
-                    [AssetKind.Accessory] = "アクセサリ / Accessories",
-                    [AssetKind.Media] = "メディア / Media",
-                    [AssetKind.Effect] = "エフェクト / Effects",
-                    [AssetKind.Other] = "その他 / Other",
+                    [RightsAssetKind.Model] = "モデル / Models",
+                    [RightsAssetKind.Stage] = "ステージ / Stages",
+                    [RightsAssetKind.Motion] = "モーション / Motions",
+                    [RightsAssetKind.Pose] = "ポーズ / Poses",
+                    [RightsAssetKind.Camera] = "カメラ / Cameras",
+                    [RightsAssetKind.Accessory] = "アクセサリ / Accessories",
+                    [RightsAssetKind.Media] = "メディア / Media",
+                    [RightsAssetKind.Effect] = "エフェクト / Effects",
+                    [RightsAssetKind.Other] = "その他 / Other",
                 },
                 ProhibitedLabels: new Dictionary<UsageTermDimension, string>
                 {
@@ -685,7 +685,7 @@ public static class RightsExportFormatter
             sb.Append(pack.DisclaimerPrefix).Append(' ').Append(pack.DisclaimerBody).Append('\n');
         }
 
-        foreach (IGrouping<AssetKind, AssetRightsRecord> group in sorted.GroupBy(r => r.AssetKind))
+        foreach (IGrouping<RightsAssetKind, AssetRightsRecord> group in sorted.GroupBy(r => r.AssetKind))
         {
             string kindLabel = pack.KindLabels[group.Key];
             sb.Append('\n');

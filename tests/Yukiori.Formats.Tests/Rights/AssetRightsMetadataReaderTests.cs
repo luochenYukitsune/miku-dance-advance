@@ -11,9 +11,10 @@ using System.Text;
 using Yukiori.Core;
 using Yukiori.Formats;
 using Yukiori.Formats.Rights;
+using Yukiori.Formats.Vrm;
 using Xunit;
 
-namespace Yukiori.Formats.Tests;
+namespace Yukiori.Formats.Tests.Rights;
 
 public sealed class AssetRightsMetadataReaderTests
 {
@@ -339,7 +340,7 @@ public sealed class AssetRightsMetadataReaderTests
         """;
 
         byte[] glb = BuildSyntheticGlb(json, binPayloadLength: 4096, out long expectedJsonChunkEnd);
-        using var stream = new MemoryStream(glb);
+        using var stream = new ReadBoundaryGuardedStream(glb, expectedJsonChunkEnd);
 
         AssetRightsRawMetadata result = AssetRightsMetadataReader.ReadVrm(stream);
 
@@ -351,7 +352,8 @@ public sealed class AssetRightsMetadataReaderTests
         Assert.True(stream.CanRead);
 
         VrmRawMetadata meta = Assert.IsType<VrmRawMetadata>(result.VrmMetadata);
-        Assert.Equal("1.0", meta.SpecVersion);
+        Assert.Equal(VrmSpecVersion.Vrm1, meta.SpecVersion);
+        Assert.Equal("1.0", meta.RawSpecVersion);
         Assert.Equal("SampleAvatarV1", meta.Name);
         Assert.Equal("1.2.3", meta.Version);
         Assert.Equal(["CreatorA", "CreatorB"], meta.Authors);
@@ -375,6 +377,16 @@ public sealed class AssetRightsMetadataReaderTests
         Assert.Equal("2.0", meta.GltfAssetVersion);
         Assert.Equal(2, meta.UnknownMetaFieldCount);
         Assert.True(result.HasWarning(AssetRightsWarningCodes.UnknownVrmExtensionFields));
+
+        // Verify parity with direct 4B single-source VrmMetadataReader.TryReadHeaderMetadata bridge.
+        VrmHeaderMetadataResult sharedHeader = VrmMetadataReader.TryReadHeaderMetadata(glb);
+        AssetRightsRawMetadata bridged = AssetRightsMetadataReader.FromVrmHeaderMetadata(sharedHeader);
+        Assert.Equal(result.Format, bridged.Format);
+        Assert.Equal(result.FormatVersion, bridged.FormatVersion);
+        Assert.Equal(result.PrimaryName, bridged.PrimaryName);
+        Assert.Equal(meta.SpecVersion, bridged.VrmMetadata?.SpecVersion);
+        Assert.Equal(meta.Authors, bridged.VrmMetadata?.Authors);
+        Assert.Equal(meta.UnknownMetaFieldCount, bridged.VrmMetadata?.UnknownMetaFieldCount);
     }
 
     [Fact]
@@ -407,7 +419,7 @@ public sealed class AssetRightsMetadataReaderTests
         """;
 
         byte[] glb = BuildSyntheticGlb(jsonSpec, binPayloadLength: 1024, out long expectedJsonChunkEnd);
-        using var stream = new MemoryStream(glb);
+        using var stream = new ReadBoundaryGuardedStream(glb, expectedJsonChunkEnd);
         AssetRightsRawMetadata result = AssetRightsMetadataReader.ReadVrm(stream);
 
         Assert.Equal(AssetSourceFormat.Vrm0x, result.Format);
@@ -416,13 +428,17 @@ public sealed class AssetRightsMetadataReaderTests
         Assert.Empty(result.ParseWarnings);
 
         VrmRawMetadata meta = Assert.IsType<VrmRawMetadata>(result.VrmMetadata);
+        Assert.Equal(VrmSpecVersion.Vrm0, meta.SpecVersion);
+        Assert.Equal("0.0", meta.RawSpecVersion);
         Assert.Equal("SampleAvatarV0", meta.Title);
         Assert.Equal(["LegacyCreator"], meta.Authors);
         Assert.Equal(["https://example.invalid/origin"], meta.References);
-        Assert.Equal("OnlyAuthor", meta.AllowedUserName);
+        Assert.Equal("OnlyAuthor", meta.AvatarPermission);
         Assert.Equal("Disallow", meta.ViolentUsageName);
         Assert.Equal("Disallow", meta.SexualUsageName);
-        Assert.Equal("Disallow", meta.CommercialUsageName);
+        Assert.Equal("Disallow", meta.CommercialUsage);
+        Assert.False(meta.AllowExcessivelyViolentUsage);
+        Assert.False(meta.AllowExcessivelySexualUsage);
         Assert.Equal("https://example.invalid/perm", meta.OtherPermissionUrl);
         Assert.Equal("Redistribution_Prohibited", meta.LicenseName);
         Assert.Equal("https://example.invalid/license", meta.OtherLicenseUrl);
@@ -449,7 +465,9 @@ public sealed class AssetRightsMetadataReaderTests
         Assert.Equal(AssetSourceFormat.Vrm0x, fallbackResult.Format);
         Assert.Equal("Allow", fallbackResult.VrmMetadata?.ViolentUsageName);
         Assert.Equal("Disallow", fallbackResult.VrmMetadata?.SexualUsageName);
-        Assert.Equal("Allow", fallbackResult.VrmMetadata?.CommercialUsageName);
+        Assert.Equal("Allow", fallbackResult.VrmMetadata?.CommercialUsage);
+        Assert.True(fallbackResult.VrmMetadata?.AllowExcessivelyViolentUsage);
+        Assert.False(fallbackResult.VrmMetadata?.AllowExcessivelySexualUsage);
     }
 
     [Fact]
@@ -484,6 +502,22 @@ public sealed class AssetRightsMetadataReaderTests
         using var corruptJson = new MemoryStream("{ not valid json"u8.ToArray());
         AssetRightsRawMetadata corruptMeta = AssetRightsMetadataReader.ReadVrm(corruptJson);
         Assert.True(corruptMeta.HasWarning(AssetRightsWarningCodes.MalformedJson));
+
+        // Conflicting VRMC_vrm + VRM extensions emit ConflictingVrmExtensions while still extracting VRMC_vrm.
+        const string conflictingJson = """
+        {
+          "asset": { "version": "2.0" },
+          "extensions": {
+            "VRMC_vrm": { "specVersion": "1.0", "meta": { "name": "DualExtAvatar" } },
+            "VRM": { "specVersion": "0.0", "meta": { "title": "LegacyShadow" } }
+          }
+        }
+        """;
+        using var conflictStream = new MemoryStream(Encoding.UTF8.GetBytes(conflictingJson));
+        AssetRightsRawMetadata conflictMeta = AssetRightsMetadataReader.ReadVrm(conflictStream);
+        Assert.Equal(AssetSourceFormat.Vrm10, conflictMeta.Format);
+        Assert.Equal("DualExtAvatar", conflictMeta.PrimaryName);
+        Assert.True(conflictMeta.HasWarning(AssetRightsWarningCodes.ConflictingVrmExtensions));
     }
 
     [Fact]
@@ -905,6 +939,31 @@ public sealed class AssetRightsMetadataReaderTests
         {
             int available = Math.Min(count, data.Length - _offset);
             if (available <= 0) return 0;
+            Array.Copy(data, _offset, buffer, offset, available);
+            _offset += available;
+            return available;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class ReadBoundaryGuardedStream(byte[] data, long maxAllowedOffset) : Stream
+    {
+        private int _offset;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => data.Length;
+        public override long Position { get => _offset; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (count <= 0)
+                return 0;
+            if (_offset >= maxAllowedOffset)
+                throw new InvalidOperationException($"Reader attempted to read past allowed header boundary ({maxAllowedOffset} bytes).");
+            int available = Math.Min(count, (int)(maxAllowedOffset - _offset));
             Array.Copy(data, _offset, buffer, offset, available);
             _offset += available;
             return available;

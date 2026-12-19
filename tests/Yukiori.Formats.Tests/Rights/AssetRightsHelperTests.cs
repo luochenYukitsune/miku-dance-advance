@@ -4,14 +4,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Xunit;
-using Yukiori.Application.Rights;
+using Yukiori.Formats.Rights;
+using Yukiori.Formats.Vrm;
 
-namespace Yukiori.Application.Tests;
+namespace Yukiori.Formats.Tests.Rights;
 
 public sealed class AssetRightsHelperTests
 {
@@ -20,8 +22,8 @@ public sealed class AssetRightsHelperTests
     {
         var input = new RightsAnalysisInput(
             AssetKey: "sha256:9f86d081884c7d65",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Pmx,
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Pmx21,
             DisplayName: @"C:\Users\Alice\Models\m.pmx",
             Authors: ["\u202EAuthorA\u0007", @"\\NAS\share\author.txt"],
             SourceUrls:
@@ -98,7 +100,7 @@ public sealed class AssetRightsHelperTests
     {
         Assembly assembly = typeof(RightsArchiveDocument).Assembly;
         Type[] rightsTypes = assembly.GetTypes()
-            .Where(t => t.Namespace == "Yukiori.Application.Rights" && t.IsPublic)
+            .Where(t => t.Namespace == "Yukiori.Formats.Rights" && t.IsPublic)
             .ToArray();
 
         Assert.NotEmpty(rightsTypes);
@@ -133,8 +135,8 @@ public sealed class AssetRightsHelperTests
             [
                 new RightsArchiveAssetEntry(
                     AssetKey: @"C:\Users\Alice\bad-key.pmx",
-                    AssetKind: AssetKind.Model,
-                    Format: AssetRightsFormat.Pmx,
+                    AssetKind: RightsAssetKind.Model,
+                    Format: AssetSourceFormat.Pmx21,
                     DisplayName: @"C:\Users\Alice\Models\forged.pmx",
                     Authors: ["CreatorA"],
                     SourceUrls: ["https://u:p@example.invalid/x", "file:///D:/secret/a.txt"],
@@ -171,8 +173,8 @@ public sealed class AssetRightsHelperTests
         [
             new(
                 AssetKey: "sha256:aaaa1111bbbb2222",
-                AssetKind: AssetKind.Model,
-                Format: AssetRightsFormat.Pmx,
+                AssetKind: RightsAssetKind.Model,
+                Format: AssetSourceFormat.Pmx21,
                 DisplayName: @"C:\Users\Alice\WorkspaceA\Chars\hero.pmx",
                 TextSources:
                 [
@@ -183,8 +185,8 @@ public sealed class AssetRightsHelperTests
                 ]),
             new(
                 AssetKey: "sha256:cccc3333dddd4444",
-                AssetKind: AssetKind.Motion,
-                Format: AssetRightsFormat.Vmd,
+                AssetKind: RightsAssetKind.Motion,
+                Format: AssetSourceFormat.Vmd0002,
                 DisplayName: @"C:\Users\Alice\WorkspaceA\Motions\dance.vmd",
                 TextSources:
                 [
@@ -199,8 +201,8 @@ public sealed class AssetRightsHelperTests
         [
             new(
                 AssetKey: "sha256:aaaa1111bbbb2222",
-                AssetKind: AssetKind.Model,
-                Format: AssetRightsFormat.Pmx,
+                AssetKind: RightsAssetKind.Model,
+                Format: AssetSourceFormat.Pmx21,
                 DisplayName: "/home/bob/migrated_project/models/hero.pmx",
                 TextSources:
                 [
@@ -211,8 +213,8 @@ public sealed class AssetRightsHelperTests
                 ]),
             new(
                 AssetKey: "sha256:cccc3333dddd4444",
-                AssetKind: AssetKind.Motion,
-                Format: AssetRightsFormat.Vmd,
+                AssetKind: RightsAssetKind.Motion,
+                Format: AssetSourceFormat.Vmd0002,
                 DisplayName: @"\\NAS\shared\moved\dance.vmd",
                 TextSources:
                 [
@@ -244,23 +246,23 @@ public sealed class AssetRightsHelperTests
     {
         RightsAnalysisInput modelA = new(
             AssetKey: "sha256:1111111111111111",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Pmx,
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Pmx21,
             DisplayName: @"C:\Users\Alice\Pack1\model.pmx",
             Authors: ["AuthorOne"]);
 
         RightsAnalysisInput modelB = new(
             AssetKey: "sha256:2222222222222222",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Pmx,
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Pmx21,
             DisplayName: @"D:\Projects\Pack2\model.pmx",
             Authors: ["AuthorTwo"]);
 
         // Duplicate entry with same AssetKey as modelA should deduplicate cleanly.
         RightsAnalysisInput modelADuplicate = new(
             AssetKey: "sha256:1111111111111111",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Pmx,
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Pmx21,
             DisplayName: "model.pmx",
             SourceUrls: ["https://example.invalid/model-one"]);
 
@@ -293,21 +295,24 @@ public sealed class AssetRightsHelperTests
     {
         var vrm10Input = new RightsAnalysisInput(
             AssetKey: "sha256:vrm1000000000001",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Vrm10,
-            StructuredVrm: new VrmStructuredTermsInput(
-                SpecVersion: VrmSpecVersion.Vrm10,
-                Title: "SampleAvatar",
-                Authors: ["CreatorA"],
-                LicenseUrl: "https://example.invalid/vrm10-license",
-                AllowRedistribution: false,
-                Modification: "allowModification",
-                CommercialUsage: "personalNonProfit",
-                AllowExcessivelySexualUsage: false,
-                AllowExcessivelyViolentUsage: false,
-                AllowPoliticalOrReligiousUsage: false,
-                CreditNotation: "required",
-                ThirdPartyLicenses: "No AI Training"));
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Vrm10,
+            StructuredVrm: new VrmRawMetadata
+            {
+                SpecVersion = VrmSpecVersion.Vrm1,
+                Name = "SampleAvatar",
+                Title = "SampleAvatar",
+                Authors = ["CreatorA"],
+                LicenseUrl = "https://example.invalid/vrm10-license",
+                AllowRedistribution = false,
+                Modification = "allowModification",
+                CommercialUsage = "personalNonProfit",
+                AllowExcessivelySexualUsage = false,
+                AllowExcessivelyViolentUsage = false,
+                AllowPoliticalOrReligiousUsage = false,
+                CreditNotation = "required",
+                ThirdPartyLicenses = "No AI Training",
+            });
 
         AssetRightsRecord vrm10 = RightsRuleAnalyzer.Analyze(vrm10Input);
         Assert.Equal(RightsExtractionOrigin.StructuredSpec, vrm10.Origin);
@@ -323,16 +328,18 @@ public sealed class AssetRightsHelperTests
 
         var vrm0xInput = new RightsAnalysisInput(
             AssetKey: "sha256:vrm0x00000000001",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Vrm0x,
-            StructuredVrm: new VrmStructuredTermsInput(
-                SpecVersion: VrmSpecVersion.Vrm0x,
-                Title: "LegacyAvatar",
-                Authors: ["LegacyCreator"],
-                LicenseName: "Redistribution_Prohibited",
-                CommercialUsage: "Disallow",
-                SexualUsageName: "Disallow",
-                ViolentUsageName: "Allow"));
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Vrm0x,
+            StructuredVrm: new VrmRawMetadata
+            {
+                SpecVersion = VrmSpecVersion.Vrm0,
+                Title = "LegacyAvatar",
+                Authors = ["LegacyCreator"],
+                LicenseName = "Redistribution_Prohibited",
+                CommercialUsage = "Disallow",
+                SexualUsageName = "Disallow",
+                ViolentUsageName = "Allow",
+            });
 
         AssetRightsRecord vrm0x = RightsRuleAnalyzer.Analyze(vrm0xInput);
         Assert.Equal(RightsExtractionOrigin.StructuredSpec, vrm0x.Origin);
@@ -347,13 +354,15 @@ public sealed class AssetRightsHelperTests
 
         var vrm0CcBy = RightsRuleAnalyzer.Analyze(new RightsAnalysisInput(
             AssetKey: "sha256:vrm0xccby0000001",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Vrm0x,
-            StructuredVrm: new VrmStructuredTermsInput(
-                SpecVersion: VrmSpecVersion.Vrm0x,
-                Title: "CcByAvatar",
-                LicenseName: "CC_BY",
-                CommercialUsage: "Allow")));
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Vrm0x,
+            StructuredVrm: new VrmRawMetadata
+            {
+                SpecVersion = VrmSpecVersion.Vrm0,
+                Title = "CcByAvatar",
+                LicenseName = "CC_BY",
+                CommercialUsage = "Allow",
+            }));
         Assert.Equal(TermPolicyState.Allowed, vrm0CcBy.Terms.Redistribution);
         Assert.Equal(TermPolicyState.Allowed, vrm0CcBy.Terms.CommercialUse);
         Assert.Equal(TermPolicyState.Conditional, vrm0CcBy.Terms.CreditRequired);
@@ -364,8 +373,8 @@ public sealed class AssetRightsHelperTests
     {
         var restricted = RightsRuleAnalyzer.Analyze(new RightsAnalysisInput(
             AssetKey: "sha256:textrules0000001",
-            AssetKind: AssetKind.Motion,
-            Format: AssetRightsFormat.Vmd,
+            AssetKind: RightsAssetKind.Motion,
+            Format: AssetSourceFormat.Vmd0002,
             DisplayName: "dance.vmd",
             TextSources:
             [
@@ -393,8 +402,8 @@ public sealed class AssetRightsHelperTests
         // Positive free-text without structured VRM must NOT promote non-credit dimensions to Allowed.
         var permissiveText = RightsRuleAnalyzer.Analyze(new RightsAnalysisInput(
             AssetKey: "sha256:textrules0000002",
-            AssetKind: AssetKind.Pose,
-            Format: AssetRightsFormat.Vpd,
+            AssetKind: RightsAssetKind.Pose,
+            Format: AssetSourceFormat.Vpd,
             DisplayName: "pose.vpd",
             TextSources:
             [
@@ -415,8 +424,8 @@ public sealed class AssetRightsHelperTests
     {
         var record = RightsRuleAnalyzer.Analyze(new RightsAnalysisInput(
             AssetKey: "sha256:conflict00000001",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Pmx,
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Pmx21,
             DisplayName: "conflict.pmx",
             TextSources:
             [
@@ -442,7 +451,7 @@ public sealed class AssetRightsHelperTests
         var sw = Stopwatch.StartNew();
         AssetRightsRecord record = RightsRuleAnalyzer.Analyze(new RightsAnalysisInput(
             AssetKey: "sha256:redos00000000001",
-            AssetKind: AssetKind.Other,
+            AssetKind: RightsAssetKind.Other,
             DisplayName: "large-readme.txt",
             TextSources:
             [
@@ -459,8 +468,8 @@ public sealed class AssetRightsHelperTests
     {
         var input = new RightsAnalysisInput(
             AssetKey: "sha256:override00000001",
-            AssetKind: AssetKind.Model,
-            Format: AssetRightsFormat.Pmx,
+            AssetKind: RightsAssetKind.Model,
+            Format: AssetSourceFormat.Pmx21,
             DisplayName: "draft.pmx",
             TextSources:
             [
@@ -511,16 +520,16 @@ public sealed class AssetRightsHelperTests
         [
             new RightsAnalysisInput(
                 AssetKey: "sha256:lang000000000001",
-                AssetKind: AssetKind.Model,
-                Format: AssetRightsFormat.Pmx,
+                AssetKind: RightsAssetKind.Model,
+                Format: AssetSourceFormat.Pmx21,
                 DisplayName: "SampleModel",
                 Authors: ["AuthorA"],
                 SourceUrls: ["https://example.invalid/model"],
                 TextSources: [new RightsTextSource(RightsExtractionOrigin.CompanionReadme, "readme.txt", "再配布禁止")]),
             new RightsAnalysisInput(
                 AssetKey: "sha256:lang000000000002",
-                AssetKind: AssetKind.Motion,
-                Format: AssetRightsFormat.Vmd,
+                AssetKind: RightsAssetKind.Motion,
+                Format: AssetSourceFormat.Vmd0002,
                 DisplayName: "SampleMotion"),
         ]);
 
@@ -550,29 +559,33 @@ public sealed class AssetRightsHelperTests
         [
             new RightsAnalysisInput(
                 AssetKey: "sha256:share00000000001",
-                AssetKind: AssetKind.Model,
-                Format: AssetRightsFormat.Vrm10,
+                AssetKind: RightsAssetKind.Model,
+                Format: AssetSourceFormat.Vrm10,
                 DisplayName: @"C:\Users\Alice\RestrictedModel.vrm",
-                StructuredVrm: new VrmStructuredTermsInput(
-                    SpecVersion: VrmSpecVersion.Vrm10,
-                    Title: "RestrictedAvatar",
-                    Authors: ["CreatorA"],
-                    LicenseUrl: "https://example.invalid/avatar",
-                    AllowRedistribution: false)),
+                StructuredVrm: new VrmRawMetadata
+                {
+                    SpecVersion = VrmSpecVersion.Vrm1,
+                    Title = "RestrictedAvatar",
+                    Authors = ["CreatorA"],
+                    LicenseUrl = "https://example.invalid/avatar",
+                    AllowRedistribution = false,
+                }),
             new RightsAnalysisInput(
                 AssetKey: "sha256:share00000000002",
-                AssetKind: AssetKind.Motion,
-                Format: AssetRightsFormat.Vmd,
+                AssetKind: RightsAssetKind.Motion,
+                Format: AssetSourceFormat.Vmd0002,
                 DisplayName: "UnknownMotion.vmd"),
             new RightsAnalysisInput(
                 AssetKey: "sha256:share00000000003",
-                AssetKind: AssetKind.Stage,
-                Format: AssetRightsFormat.Vrm10,
+                AssetKind: RightsAssetKind.Stage,
+                Format: AssetSourceFormat.Vrm10,
                 DisplayName: "OpenStage.vrm",
-                StructuredVrm: new VrmStructuredTermsInput(
-                    SpecVersion: VrmSpecVersion.Vrm10,
-                    Title: "OpenStage",
-                    AllowRedistribution: true)),
+                StructuredVrm: new VrmRawMetadata
+                {
+                    SpecVersion = VrmSpecVersion.Vrm1,
+                    Title = "OpenStage",
+                    AllowRedistribution = true,
+                }),
         ]);
 
         SharePackagePreflightPlan privatePlan = SharePackageRightsPlanner.CreatePlan(
@@ -612,21 +625,23 @@ public sealed class AssetRightsHelperTests
         [
             new RightsAnalysisInput(
                 AssetKey: "sha256:rt00000000000001",
-                AssetKind: AssetKind.Model,
-                Format: AssetRightsFormat.Vrm10,
+                AssetKind: RightsAssetKind.Model,
+                Format: AssetSourceFormat.Vrm10,
                 DisplayName: "RoundtripAvatar",
-                StructuredVrm: new VrmStructuredTermsInput(
-                    SpecVersion: VrmSpecVersion.Vrm10,
-                    Title: "RoundtripAvatar",
-                    Authors: ["CreatorA"],
-                    LicenseUrl: "https://example.invalid/avatar",
-                    AllowRedistribution: false,
-                    Modification: "allowModification",
-                    CommercialUsage: "personalNonProfit",
-                    AllowExcessivelySexualUsage: false,
-                    AllowExcessivelyViolentUsage: false,
-                    AllowPoliticalOrReligiousUsage: false,
-                    CreditNotation: "required")),
+                StructuredVrm: new VrmRawMetadata
+                {
+                    SpecVersion = VrmSpecVersion.Vrm1,
+                    Title = "RoundtripAvatar",
+                    Authors = ["CreatorA"],
+                    LicenseUrl = "https://example.invalid/avatar",
+                    AllowRedistribution = false,
+                    Modification = "allowModification",
+                    CommercialUsage = "personalNonProfit",
+                    AllowExcessivelySexualUsage = false,
+                    AllowExcessivelyViolentUsage = false,
+                    AllowPoliticalOrReligiousUsage = false,
+                    CreditNotation = "required",
+                }),
         ]);
 
         SharePackagePreflightPlan plan = SharePackageRightsPlanner.CreatePlan(
@@ -684,8 +699,8 @@ public sealed class AssetRightsHelperTests
         var tooMany = Enumerable.Range(0, RightsExportFormatter.MaxArchiveAssets + 1)
             .Select(i => new RightsArchiveAssetEntry(
                 AssetKey: $"asset-{i:D5}",
-                AssetKind: AssetKind.Other,
-                Format: AssetRightsFormat.Other,
+                AssetKind: RightsAssetKind.Other,
+                Format: AssetSourceFormat.Other,
                 DisplayName: $"item-{i}",
                 Authors: [],
                 SourceUrls: [],
@@ -699,5 +714,297 @@ public sealed class AssetRightsHelperTests
             .ToArray();
         var tooManyDoc = doc with { Assets = tooMany };
         Assert.Throws<InvalidDataException>(() => RightsExportFormatter.SerializeArchiveJson(tooManyDoc));
+    }
+
+    [Fact]
+    public void EndToEndPipeline_ReadsSyntheticAssetsAnalyzesAggregatesPlansAndExportsSanitizedArtifacts()
+    {
+        // 1. PMX 2.1 header + companion Readme (local paths embedded in matched clauses must be redacted).
+        byte[] pmxBytes = BuildSyntheticPmx21Header(
+            name: "HeroModel",
+            englishName: "HeroModelEn",
+            comment: "作者: HeroCreator\n配布元: https://example.invalid/hero-pmx\n再配布禁止 - C:\\Users\\Alice\\Hero\\hero.pmx",
+            englishComment: "No AI training");
+        using var pmxStream = new MemoryStream([.. pmxBytes, 0xFF, 0xFF, 0xFF, 0x7F]);
+        AssetRightsRawMetadata pmxRaw = AssetRightsMetadataReader.ReadPmxHeader(pmxStream);
+        Assert.Equal(pmxBytes.Length, pmxStream.Position);
+
+        using var readmeStream = new MemoryStream(Encoding.UTF8.GetBytes("禁止商用 - /Users/bob/readme.txt\nCredit Required"));
+        AssetRightsRawMetadata readmeRaw = AssetRightsMetadataReader.ReadCompanionReadme(readmeStream);
+
+        // 2. VRM 1.0 GLB via shared 4B VrmMetadataReader.TryReadHeaderMetadata (trailing BIN untouched).
+        const string vrm10Json = """
+        {
+          "asset": { "version": "2.0", "copyright": "Copyright (c) 2026 VrmStudio" },
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": {
+                "name": "AvatarV1",
+                "authors": ["VrmCreatorA"],
+                "licenseUrl": "https://example.invalid/vrm10-license",
+                "allowRedistribution": false,
+                "modification": "allowModification",
+                "commercialUsage": "personalNonProfit",
+                "allowExcessivelySexualUsage": false,
+                "allowExcessivelyViolentUsage": false,
+                "allowPoliticalOrReligiousUsage": false,
+                "creditNotation": "required",
+                "thirdPartyLicenses": "Do not use for AI training"
+              }
+            }
+          }
+        }
+        """;
+        byte[] vrm10Glb = BuildSyntheticGlb(vrm10Json, binPayloadLength: 2048, out long vrm10JsonEnd);
+        using var vrm10Stream = new MemoryStream(vrm10Glb);
+        AssetRightsRawMetadata vrm10Raw = AssetRightsMetadataReader.ReadVrm(vrm10Stream);
+        Assert.Equal(vrm10JsonEnd, vrm10Stream.Position);
+
+        // 3. VRM 0.x GLB with CC_BY license and ussage spelling.
+        const string vrm0xJson = """
+        {
+          "asset": { "version": "2.0" },
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "meta": {
+                "title": "OpenStageV0",
+                "author": "StageAuthor",
+                "reference": "https://example.invalid/stage-v0",
+                "licenseName": "CC_BY",
+                "commercialUssageName": "Allow",
+                "violentUssageName": "Disallow",
+                "sexualUssageName": "Disallow"
+              }
+            }
+          }
+        }
+        """;
+        byte[] vrm0xGlb = BuildSyntheticGlb(vrm0xJson, binPayloadLength: 512, out long vrm0xJsonEnd);
+        using var vrm0xStream = new MemoryStream(vrm0xGlb);
+        AssetRightsRawMetadata vrm0xRaw = AssetRightsMetadataReader.ReadVrm(vrm0xStream);
+        Assert.Equal(vrm0xJsonEnd, vrm0xStream.Position);
+
+        // 4. Plain glTF 2.0 JSON with UTF-8 BOM and asset.copyright fallback.
+        const string plainGltfJson = """
+        {
+          "asset": {
+            "version": "2.0",
+            "generator": "SyntheticGltf",
+            "copyright": "Copyright (c) 2026 PropStudio - No Redistribution"
+          }
+        }
+        """;
+        using var gltfStream = new MemoryStream([0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(plainGltfJson)]);
+        AssetRightsRawMetadata gltfRaw = AssetRightsMetadataReader.ReadVrm(gltfStream);
+
+        // 5. Camera-only VMD 0002 (auto-inferred as RightsAssetKind.Camera).
+        byte[] cameraVmdBytes = BuildSyntheticCameraVmd("CameraTrack");
+        using var vmdStream = new MemoryStream(cameraVmdBytes);
+        AssetRightsRawMetadata vmdRaw = AssetRightsMetadataReader.ReadVmdHeader(vmdStream);
+
+        // 6. VPD pose with line comments and Windows path parent filename.
+        string vpdText = "Vocaloid Pose Data file\r\n// 作者: PoseAuthor\r\n// 配布元: https://example.invalid/pose\r\nC:\\Users\\Alice\\hero.osm; // クレジット必須\r\n0;\r\n";
+        using var vpdStream = new MemoryStream(Encoding.UTF8.GetBytes(vpdText));
+        AssetRightsRawMetadata vpdRaw = AssetRightsMetadataReader.ReadVpd(vpdStream);
+
+        // Analyze every raw snapshot directly via single-source Yukiori.Formats.Rights pipeline (no mirror DTOs).
+        AssetRightsRecord[] analyzed =
+        [
+            RightsRuleAnalyzer.Analyze("sha256:e2e0000000000001", pmxRaw, companionReadmes: [readmeRaw]),
+            RightsRuleAnalyzer.Analyze("sha256:e2e0000000000002", vrm10Raw),
+            RightsRuleAnalyzer.Analyze("sha256:e2e0000000000003", vrm0xRaw, assetKind: RightsAssetKind.Stage),
+            RightsRuleAnalyzer.Analyze("sha256:e2e0000000000004", gltfRaw, assetKind: RightsAssetKind.Accessory, displayNameOverride: "CrystalProp.gltf"),
+            RightsRuleAnalyzer.Analyze("sha256:e2e0000000000005", vmdRaw),
+            RightsRuleAnalyzer.Analyze("sha256:e2e0000000000006", vpdRaw),
+        ];
+
+        // Aggregate + apply targeted manual override on the camera VMD.
+        AssetRightsOverride cameraOverride = new(
+            AssetKey: "sha256:e2e0000000000005",
+            DisplayName: "OpeningCamera",
+            Authors: ["CamAuthor"],
+            SourceUrls: ["https://example.invalid/cam"],
+            ReviewedByUser: true);
+
+        IReadOnlyList<AssetRightsRecord> aggregated = RightsCreditAggregator.AggregateRecords(analyzed, [cameraOverride]);
+        Assert.Equal(6, aggregated.Count);
+
+        AssetRightsRecord pmxRecord = aggregated.Single(r => r.AssetKey == "sha256:e2e0000000000001");
+        Assert.Equal(RightsAssetKind.Model, pmxRecord.AssetKind);
+        Assert.Equal(AssetSourceFormat.Pmx21, pmxRecord.Format);
+        Assert.Equal(["HeroCreator"], pmxRecord.Authors);
+        Assert.Equal(["https://example.invalid/hero-pmx"], pmxRecord.SourceUrls);
+        Assert.Equal(TermPolicyState.Prohibited, pmxRecord.Terms.Redistribution);
+        Assert.Equal(TermPolicyState.Prohibited, pmxRecord.Terms.CommercialUse);
+        Assert.Equal(TermPolicyState.Prohibited, pmxRecord.Terms.AiTrainingUse);
+        Assert.Equal(TermPolicyState.Conditional, pmxRecord.Terms.CreditRequired);
+        Assert.True(pmxRecord.RedactedPathCount >= 2);
+
+        AssetRightsRecord vrm10Record = aggregated.Single(r => r.AssetKey == "sha256:e2e0000000000002");
+        Assert.Equal(AssetSourceFormat.Vrm10, vrm10Record.Format);
+        Assert.Equal(RightsExtractionOrigin.StructuredSpec, vrm10Record.Origin);
+        Assert.Equal(TermPolicyState.Prohibited, vrm10Record.Terms.Redistribution);
+        Assert.Equal(TermPolicyState.Allowed, vrm10Record.Terms.Modification);
+        Assert.Equal(TermPolicyState.Prohibited, vrm10Record.Terms.CommercialUse);
+        Assert.Equal(TermPolicyState.Prohibited, vrm10Record.Terms.AiTrainingUse);
+        Assert.Equal(TermPolicyState.Conditional, vrm10Record.Terms.CreditRequired);
+
+        AssetRightsRecord vrm0xRecord = aggregated.Single(r => r.AssetKey == "sha256:e2e0000000000003");
+        Assert.Equal(RightsAssetKind.Stage, vrm0xRecord.AssetKind);
+        Assert.Equal(AssetSourceFormat.Vrm0x, vrm0xRecord.Format);
+        Assert.Equal(TermPolicyState.Allowed, vrm0xRecord.Terms.Redistribution);
+        Assert.Equal(TermPolicyState.Allowed, vrm0xRecord.Terms.CommercialUse);
+        Assert.Equal(TermPolicyState.Prohibited, vrm0xRecord.Terms.ViolentOrGoreUse);
+        Assert.Equal(TermPolicyState.Prohibited, vrm0xRecord.Terms.AdultOrSexualUse);
+        Assert.Equal(TermPolicyState.Conditional, vrm0xRecord.Terms.CreditRequired);
+
+        AssetRightsRecord gltfRecord = aggregated.Single(r => r.AssetKey == "sha256:e2e0000000000004");
+        Assert.Equal(AssetSourceFormat.Gltf20, gltfRecord.Format);
+        Assert.Equal(TermPolicyState.Prohibited, gltfRecord.Terms.Redistribution);
+        Assert.Contains("PropStudio", gltfRecord.LicenseSummary ?? string.Empty);
+        Assert.Contains(gltfRecord.Notices, n => n.Code == RightsNoticeCodes.UpstreamParseWarning);
+
+        AssetRightsRecord camRecord = aggregated.Single(r => r.AssetKey == "sha256:e2e0000000000005");
+        Assert.Equal(RightsAssetKind.Camera, camRecord.AssetKind);
+        Assert.Equal("OpeningCamera", camRecord.DisplayName);
+        Assert.True(camRecord.ReviewedByUser);
+
+        AssetRightsRecord poseRecord = aggregated.Single(r => r.AssetKey == "sha256:e2e0000000000006");
+        Assert.Equal(RightsAssetKind.Pose, poseRecord.AssetKind);
+        Assert.Equal("hero.osm", poseRecord.DisplayName);
+        Assert.Equal(["PoseAuthor"], poseRecord.Authors);
+        Assert.Equal(TermPolicyState.Conditional, poseRecord.Terms.CreditRequired);
+
+        // Public share preflight excludes redistribution-prohibited PMX and VRM 1.0 assets without blocking.
+        SharePackagePreflightPlan sharePlan = SharePackageRightsPlanner.CreatePlan(
+            aggregated,
+            SaveAudienceMode.PublicSharePackage,
+            excludedAssetKeys: ["sha256:e2e0000000000001", "sha256:e2e0000000000002"],
+            language: CreditLanguage.ZhCn);
+
+        Assert.False(sharePlan.IsBlocking);
+        Assert.Equal(4, sharePlan.IncludedAssetKeys.Count);
+        Assert.Equal(2, sharePlan.ExcludedAssetKeys.Count);
+        Assert.Equal(2, sharePlan.MissingAssetManifest.Count);
+
+        // Export PlainText (ZhCn), Markdown (En & Ja), and JSON archive, verifying observable outputs & zero leaks.
+        RightsExportResult plainZh = RightsExportFormatter.ExportCredits(
+            aggregated,
+            new CreditExportOptions(CreditTextFormat.PlainText, CreditLanguage.ZhCn),
+            sharePlan);
+        RightsExportResult mdEn = RightsExportFormatter.ExportCredits(
+            aggregated,
+            new CreditExportOptions(CreditTextFormat.Markdown, CreditLanguage.En),
+            sharePlan);
+        RightsExportResult mdJa = RightsExportFormatter.ExportCredits(
+            aggregated,
+            new CreditExportOptions(CreditTextFormat.Markdown, CreditLanguage.Ja),
+            sharePlan);
+        RightsExportResult archiveJson = RightsExportFormatter.ExportArchiveJson(aggregated, sharePlan, CreditLanguage.En);
+
+        Assert.Contains("HeroModel", plainZh.Content);
+        Assert.Contains("AvatarV1", plainZh.Content);
+        Assert.Contains("OpenStageV0", plainZh.Content);
+        Assert.Contains("OpeningCamera", plainZh.Content);
+        Assert.Contains("hero.osm", plainZh.Content);
+        Assert.Contains("CrystalProp.gltf", plainZh.Content);
+        Assert.Contains("不构成法律意见或使用授权", plainZh.Content);
+        Assert.Contains("## Excluded Assets Manifest for Share Package (Sanitized)", mdEn.Content);
+        Assert.Contains("法的助言や利用許諾を構成するものではない", mdJa.Content);
+
+        foreach (string exported in new[] { plainZh.Content, mdEn.Content, mdJa.Content, archiveJson.Content })
+        {
+            Assert.DoesNotContain('\r', exported);
+            Assert.False(RightsTextSanitizer.ContainsLocalPathLeak(exported));
+            Assert.False(RightsTextSanitizer.ContainsUrlCredentials(exported));
+            Assert.DoesNotContain("Alice", exported, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("bob", exported, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Strict JSON archive roundtrip is byte-for-byte identical.
+        RightsArchiveDocument parsed = RightsExportFormatter.DeserializeArchiveJson(archiveJson.Content);
+        Assert.Equal(6, parsed.Summary.TotalAssets);
+        Assert.Equal(1, parsed.Summary.ReviewedByUserCount);
+        Assert.NotNull(parsed.SharePackagePlan);
+        Assert.Equal(2, parsed.SharePackagePlan.ExcludedAssetKeys.Count);
+        string reserialized = RightsExportFormatter.SerializeArchiveJson(parsed).Content;
+        Assert.Equal(archiveJson.Content, reserialized);
+    }
+
+    private static byte[] BuildSyntheticPmx21Header(string name, string englishName, string comment, string englishComment)
+    {
+        using var ms = new MemoryStream();
+        ms.Write("PMX "u8);
+        Span<byte> buf = stackalloc byte[4];
+        BinaryPrimitives.WriteSingleLittleEndian(buf, 2.1f);
+        ms.Write(buf);
+        ms.WriteByte(8);
+        ms.WriteByte(1); // UTF-8
+        ms.Write([0, 1, 1, 1, 1, 1, 1]);
+
+        foreach (string s in new[] { name, englishName, comment, englishComment })
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(s);
+            BinaryPrimitives.WriteInt32LittleEndian(buf, bytes.Length);
+            ms.Write(buf);
+            ms.Write(bytes);
+        }
+
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSyntheticGlb(string json, int binPayloadLength, out long jsonChunkEndOffset)
+    {
+        byte[] rawJson = Encoding.UTF8.GetBytes(json);
+        int paddedJsonLength = (rawJson.Length + 3) & ~3;
+        int paddedBinLength = (binPayloadLength + 3) & ~3;
+        uint totalLength = (uint)(12 + 8 + paddedJsonLength + 8 + paddedBinLength);
+
+        using var ms = new MemoryStream((int)totalLength);
+        WriteU32(ms, 0x46546C67u);
+        WriteU32(ms, 2u);
+        WriteU32(ms, totalLength);
+
+        WriteU32(ms, (uint)paddedJsonLength);
+        WriteU32(ms, 0x4E4F534Au);
+        ms.Write(rawJson);
+        for (int i = rawJson.Length; i < paddedJsonLength; i++)
+            ms.WriteByte(0x20);
+        jsonChunkEndOffset = ms.Position;
+
+        WriteU32(ms, (uint)paddedBinLength);
+        WriteU32(ms, 0x004E4942u);
+        ms.Write(new byte[paddedBinLength]);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSyntheticCameraVmd(string modelName)
+    {
+        using var ms = new MemoryStream();
+        byte[] sig = new byte[30];
+        Encoding.ASCII.GetBytes("Vocaloid Motion Data 0002").CopyTo(sig, 0);
+        ms.Write(sig);
+
+        byte[] nameField = new byte[20];
+        Encoding.ASCII.GetBytes(modelName).CopyTo(nameField, 0);
+        ms.Write(nameField);
+
+        WriteU32(ms, 0); // bones
+        WriteU32(ms, 0); // morphs
+        WriteU32(ms, 2); // cameras
+        ms.Write(new byte[2 * 61]);
+        WriteU32(ms, 0); // lights
+        WriteU32(ms, 0); // shadows
+        WriteU32(ms, 0); // ik
+        return ms.ToArray();
+    }
+
+    private static void WriteU32(Stream stream, uint value)
+    {
+        Span<byte> buf = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf, value);
+        stream.Write(buf);
     }
 }
