@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Text;
+using System.Reflection;
 using Yukiori.Plugins.Contracts;
+using static Mda.StylePlugin.Internal.BuiltInStylePluginHelpers;
 
 namespace Mda.StylePlugin.StarRail;
 
@@ -19,31 +20,18 @@ internal static class StarRailShaders
     public const string OutlineModuleId = "outline";
 
     private const string V2CommonVirtualPath = "StarRailV2Common.hlsli";
+    private static readonly Assembly ShaderAssembly = typeof(StarRailShaders).Assembly;
 
-    private static string LoadWithLineDirective(string resourceName)
-    {
-        using var stream = typeof(StarRailShaders).Assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"Missing embedded shader resource '{resourceName}'.");
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return $"#line 1 \"Shaders/{resourceName}\"\n{reader.ReadToEnd().ReplaceLineEndings("\n")}";
-    }
+    private static string Load(string resourceName) => LoadWithLineDirective(ShaderAssembly, resourceName);
+    private static string LoadV2(string fileName) => LoadV2Embedded(ShaderAssembly, fileName);
 
-    private static string LoadV2Embedded(string fileName)
-    {
-        string resourceName = "V2." + fileName;
-        using var stream = typeof(StarRailShaders).Assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"Missing embedded V2 shader resource '{resourceName}'.");
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return reader.ReadToEnd().ReplaceLineEndings("\n");
-    }
-
-    private static readonly string StarRailLightHelper = LoadWithLineDirective("StarRailLightHelper.hlsl");
-    private static readonly string StarRailSurfaceHelper = StarRailLightHelper + "\n" + LoadWithLineDirective("StarRailSurfaceHelper.hlsl");
-    private static readonly string DefaultHlsl = StarRailSurfaceHelper + "\n" + LoadWithLineDirective("Default.hlsl");
-    private static readonly string FaceSdfHlsl = StarRailSurfaceHelper + "\n" + LoadWithLineDirective("FaceSdf.hlsl");
-    private static readonly string HairHlsl = StarRailLightHelper + "\n" + LoadWithLineDirective("Hair.hlsl");
-    private static readonly string BodyHlsl = LoadWithLineDirective("Body.hlsl");
-    private static readonly string LightmapRampHlsl = LoadWithLineDirective("LightmapRamp.hlsl");
+    private static readonly string StarRailLightHelper = Load("StarRailLightHelper.hlsl");
+    private static readonly string StarRailSurfaceHelper = StarRailLightHelper + "\n" + Load("StarRailSurfaceHelper.hlsl");
+    private static readonly string DefaultHlsl = StarRailSurfaceHelper + "\n" + Load("Default.hlsl");
+    private static readonly string FaceSdfHlsl = StarRailSurfaceHelper + "\n" + Load("FaceSdf.hlsl");
+    private static readonly string HairHlsl = StarRailLightHelper + "\n" + Load("Hair.hlsl");
+    private static readonly string BodyHlsl = Load("Body.hlsl");
+    private static readonly string LightmapRampHlsl = Load("LightmapRamp.hlsl");
 
     public static IReadOnlyList<StyleShaderModule> CreateAllModules() =>
     [
@@ -60,7 +48,7 @@ internal static class StarRailShaders
                 | StyleShaderHookMask.RequiresOutlineColorScale
                 | StyleShaderHookMask.RequiresSkinShadeBlend,
             GeometryRequirements: StyleGeometryRequirements.FrontFace,
-            Defines: new Dictionary<string, string> { ["MDA_TOON_PRESERVE_CHROMA"] = "1" }.AsReadOnly(),
+            Defines: CreateV1DefaultDefines(),
             DisableStylizedSphereMaps: true),
         new(
             ModuleId: FaceSdfModuleId,
@@ -106,68 +94,17 @@ internal static class StarRailShaders
     {
         IReadOnlyList<StyleV2ShaderIncludeFile> commonIncludes =
         [
-            new StyleV2ShaderIncludeFile(V2CommonVirtualPath, LoadV2Embedded("StarRailV2Common.hlsli")),
+            new StyleV2ShaderIncludeFile(V2CommonVirtualPath, LoadV2("StarRailV2Common.hlsli")),
         ];
 
         return
         [
-            new StyleV2ShaderModule(
-                ModuleId: DefaultModuleId,
-                HlslSource: LoadV2Embedded("StarRailV2Default.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.ReceivesHairOnFaceShadow
-                    | StyleV2SurfaceFeatures.EyeOverHairStencil
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.SmoothNormal | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: FaceSdfModuleId,
-                HlslSource: LoadV2Embedded("StarRailV2FaceSdf.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.FaceSdf
-                    | StyleV2SurfaceFeatures.ReceivesHairOnFaceShadow
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: HairModuleId,
-                HlslSource: LoadV2Embedded("StarRailV2Hair.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.CustomHairSpecular
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: BodyModuleId,
-                HlslSource: LoadV2Embedded("StarRailV2Body.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.CustomRimLight
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: LightmapRampModuleId,
-                HlslSource: LoadV2Embedded("StarRailV2LightmapRamp.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomSurfaceEval
-                    | StyleV2SurfaceFeatures.ExplicitReactiveMask
-                    | StyleV2SurfaceFeatures.PreserveV2AmbientFeedback,
-                GeometryInputs: StyleV2GeometryInputs.FrontFace | StyleV2GeometryInputs.VertexColor,
-                IncludeFiles: commonIncludes),
-            new StyleV2ShaderModule(
-                ModuleId: OutlineModuleId,
-                HlslSource: LoadV2Embedded("StarRailV2Outline.hlsli"),
-                EntryPoint: StyleV2ShaderAbi.DefaultOutlineColorEntryPoint,
-                Features: StyleV2SurfaceFeatures.CustomOutlineColor,
-                GeometryInputs: StyleV2GeometryInputs.SmoothNormal | StyleV2GeometryInputs.VertexColor),
+            CreateV2DefaultModule(DefaultModuleId, LoadV2("StarRailV2Default.hlsli"), commonIncludes),
+            CreateV2FaceSdfModule(FaceSdfModuleId, LoadV2("StarRailV2FaceSdf.hlsli"), commonIncludes),
+            CreateV2HairModule(HairModuleId, LoadV2("StarRailV2Hair.hlsli"), commonIncludes),
+            CreateV2BodyModule(BodyModuleId, LoadV2("StarRailV2Body.hlsli"), commonIncludes),
+            CreateV2SurfaceModule(LightmapRampModuleId, LoadV2("StarRailV2LightmapRamp.hlsli"), commonIncludes),
+            CreateV2OutlineModule(OutlineModuleId, LoadV2("StarRailV2Outline.hlsli")),
         ];
     }
 }
