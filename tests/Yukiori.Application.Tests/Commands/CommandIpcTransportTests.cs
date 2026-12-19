@@ -303,28 +303,28 @@ public sealed class CommandIpcTransportTests
         _ = await ReadJsonAsync(slowRaw, Ct);
         Assert.Equal(2, server.ActiveSubscriptionCount);
 
-        // Burst 15 commands rapidly through healthyClient; coordinator must never block.
+        // Burst 15 commands through healthyClient while healthySub actively consumes each event
+        // (keeping its capacity-2 queue drained) and slowRaw never reads; coordinator must never block.
+        var receivedByHealthy = new List<long>(15);
+        using var readTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        readTimeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+        await using IAsyncEnumerator<YukioriEventNotification> healthyEnumerator =
+            healthySub.ReadAllAsync(readTimeoutCts.Token).GetAsyncEnumerator(readTimeoutCts.Token);
+
         for (int i = 1; i <= 15; i++)
         {
             CommandResultEnvelope res = await healthyClient.SubmitAsync("scene.burst", $"{{\"i\":{i}}}", cancellationToken: Ct);
             Assert.True(res.Succeeded);
+
+            Assert.True(await healthyEnumerator.MoveNextAsync());
+            YukioriEventNotification note = healthyEnumerator.Current;
+            Assert.False(note.IsResyncRequired);
+            Assert.NotNull(note.Event);
+            Assert.Equal(i, note.Event!.Sequence);
+            receivedByHealthy.Add(note.Event.Sequence);
         }
 
-        // Healthy subscriber receives monotonic events up to sequence 15.
-        var receivedByHealthy = new List<long>();
-        using var readTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        readTimeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
-        await foreach (YukioriEventNotification note in healthySub.ReadAllAsync(readTimeoutCts.Token))
-        {
-            if (!note.IsResyncRequired && note.Event is not null)
-            {
-                receivedByHealthy.Add(note.Event.Sequence);
-                if (note.Event.Sequence == 15)
-                    break;
-            }
-        }
-
-        Assert.NotEmpty(receivedByHealthy);
+        Assert.Equal(15, receivedByHealthy.Count);
         Assert.Equal(15, receivedByHealthy[^1]);
 
         // Disconnect slow client abruptly -> server unsubscribes and cleans up without throwing or late writes.
@@ -359,8 +359,23 @@ public sealed class CommandIpcTransportTests
         // Hold the next server->client event write so the subscription queue (capacity 2) overflows deterministically.
         blockingListener.BlockNextEventWrite();
 
-        // Publish 6 events directly through coordinator: event #1 enters blocked write, #2-#3 fill queue, #4+ triggers resyncRequired.
-        for (int i = 1; i <= 6; i++)
+        // Publish event #1 first and wait until its write is actually blocked so the pump cannot
+        // race ahead and emit an early resync_required before events #2-#6 arrive.
+        CommandResultEnvelope firstRes = await coordinator.SubmitAsync(
+            new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "slow-cmd-1",
+                "scene.step",
+                "caller-slow",
+                CommandScopeSet.Of("scene.write"),
+                "doc-slow",
+                payloadJson: "{\"n\":1}"),
+            Ct);
+        Assert.True(firstRes.Succeeded);
+        await WaitUntilAsync(() => blockingListener.EventWriteBlocked.Task.IsCompleted, Ct);
+
+        // Publish events #2-#6 while event #1 is blocked: #2-#3 fill capacity-2 queue, #4-#6 trigger resyncRequired.
+        for (int i = 2; i <= 6; i++)
         {
             CommandResultEnvelope res = await coordinator.SubmitAsync(
                 new CommandEnvelope(
@@ -375,7 +390,6 @@ public sealed class CommandIpcTransportTests
             Assert.True(res.Succeeded);
         }
 
-        await WaitUntilAsync(() => blockingListener.EventWriteBlocked.Task.IsCompleted, Ct);
         blockingListener.ReleaseBlockedWrite();
 
         bool sawResync = false;

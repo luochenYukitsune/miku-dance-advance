@@ -71,11 +71,19 @@ public sealed record IsolatedPluginWorkerLaunchSpec(
     public static IsolatedPluginWorkerLaunchSpec FromDotnetAssembly(
         string assemblyPath,
         string? dotnetExecutable = null,
-        string? workingDirectory = null)
+        string? workingDirectory = null) =>
+        FromDotnetAssembly(assemblyPath, dotnetExecutable, workingDirectory, Environment.GetEnvironmentVariable);
+
+    internal static IsolatedPluginWorkerLaunchSpec FromDotnetAssembly(
+        string assemblyPath,
+        string? dotnetExecutable,
+        string? workingDirectory,
+        Func<string, string?> getEnvironmentVariable)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
+        ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
         string fullAssembly = Path.GetFullPath(assemblyPath);
-        string dotnet = ResolveDotnetExecutable(dotnetExecutable);
+        string dotnet = ResolveDotnetExecutable(dotnetExecutable, getEnvironmentVariable);
         return new IsolatedPluginWorkerLaunchSpec(
             dotnet,
             Array.AsReadOnly(["exec", fullAssembly]),
@@ -85,10 +93,18 @@ public sealed record IsolatedPluginWorkerLaunchSpec(
     public static IsolatedPluginWorkerLaunchSpec ForAppDirectory(
         string appDirectory,
         string appBaseName,
-        string? dotnetExecutable = null)
+        string? dotnetExecutable = null) =>
+        ForAppDirectory(appDirectory, appBaseName, dotnetExecutable, Environment.GetEnvironmentVariable);
+
+    internal static IsolatedPluginWorkerLaunchSpec ForAppDirectory(
+        string appDirectory,
+        string appBaseName,
+        string? dotnetExecutable,
+        Func<string, string?> getEnvironmentVariable)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(appDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(appBaseName);
+        ArgumentNullException.ThrowIfNull(getEnvironmentVariable);
         string fullDir = Path.GetFullPath(appDirectory);
         if (OperatingSystem.IsWindows())
         {
@@ -100,20 +116,20 @@ public sealed record IsolatedPluginWorkerLaunchSpec(
         string dllPath = Path.Combine(fullDir, appBaseName + ".dll");
         if (!File.Exists(dllPath))
             throw new FileNotFoundException($"Could not locate worker host executable or assembly under '{fullDir}'.", dllPath);
-        return FromDotnetAssembly(dllPath, dotnetExecutable: dotnetExecutable, workingDirectory: fullDir);
+        return FromDotnetAssembly(dllPath, dotnetExecutable, fullDir, getEnvironmentVariable);
     }
 
-    private static string ResolveDotnetExecutable(string? explicitPath)
+    private static string ResolveDotnetExecutable(string? explicitPath, Func<string, string?> getEnvironmentVariable)
     {
         if (!string.IsNullOrWhiteSpace(explicitPath))
             return Path.GetFullPath(explicitPath);
 
         string exeName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
-        string? envDotnet = Environment.GetEnvironmentVariable(DotnetExecutableEnvVar);
+        string? envDotnet = getEnvironmentVariable(DotnetExecutableEnvVar);
         if (!string.IsNullOrWhiteSpace(envDotnet) && File.Exists(envDotnet))
             return Path.GetFullPath(envDotnet);
 
-        string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        string? dotnetRoot = getEnvironmentVariable("DOTNET_ROOT");
         if (!string.IsNullOrWhiteSpace(dotnetRoot))
         {
             string candidate = Path.Combine(dotnetRoot, exeName);
