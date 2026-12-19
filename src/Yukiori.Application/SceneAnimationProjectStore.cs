@@ -282,7 +282,7 @@ public static class SceneAnimationProjectStore
         if (version < DefaultRigidBackendVersion && settings.Physics.Backend == ProjectPhysicsBackend.HostDefault)
             settings = settings with { Physics = settings.Physics with { DefaultRigidBackend = ProjectPhysicsBackend.Bullet } };
         if (accessoryPersistence is not null)
-            ScenePmmControlState.ValidateAccessoryPersistencePayload(accessoryPersistence, pmmPayload,
+            accessoryPersistence.ValidateControlPayload(pmmPayload,
                 SceneProjectStore.ValidateLayoutDocument(layoutJson, fullPath));
         var media = new List<SceneMediaTrack>(); var mediaByHash = new Dictionary<string, SceneMediaAsset>(); long mediaBytes = 0;
         foreach (var resource in mediaResources)

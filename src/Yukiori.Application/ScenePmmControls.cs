@@ -850,7 +850,7 @@ public sealed partial class ScenePmmControlState : IRuntimeSceneControlTrackProv
             : throw new InvalidDataException("PMM control actors require explicit non-null skeletons.")).ToArray();
     }
 
-    private static PmmDocument Read(byte[] data, int codePage)
+    internal static PmmDocument Read(byte[] data, int codePage)
         => PmmReader.Read(new MemoryStream(data, writable: false), new() { AnsiCodePage = codePage == 0 ? 936 : codePage, MaxInputBytes = MaxPayloadBytes });
     private static void ValidateDigest(string digest)
     {

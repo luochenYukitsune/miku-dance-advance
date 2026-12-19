@@ -347,4 +347,204 @@ public sealed class CSharpBoundaryScannerTests
         Assert.Contains("OtherNested", partial.NestedTypeStaticReferences);
         Assert.DoesNotContain("Tag", partial.DirectMemberReferences);
     }
+
+    [Fact]
+    public void B1_MultiArgGenericFieldAndEventInitializersDoNotTruncateOrPolluteDeclaredMembers()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private readonly System.Collections.Generic.IReadOnlyDictionary<string, int> map =
+                    new System.Collections.Generic.Dictionary<string, int>(TimelineComparer);
+                private readonly object nestedMap =
+                    new System.Collections.Generic.Dictionary<string, TimelineNested>();
+                private readonly System.Func<int, bool> fn = Create<int, bool>(TimelineMethod);
+                private event System.Action? Changed = CreateHandler<string, int>(TimelineEventHook);
+                private bool cmpA = LeftVal < RightVal, cmpB = RightVal > LeftVal;
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "map" && m.Kind == PartialMemberKind.Field);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "nestedMap" && m.Kind == PartialMemberKind.Field);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "fn" && m.Kind == PartialMemberKind.Field);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "Changed" && m.Kind == PartialMemberKind.Event);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "cmpA" && m.Kind == PartialMemberKind.Field);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "cmpB" && m.Kind == PartialMemberKind.Field);
+
+        Assert.DoesNotContain(partial.DeclaredMembers, m => m.Name == "int");
+        Assert.DoesNotContain(partial.DeclaredMembers, m => m.Name == "bool");
+        Assert.DoesNotContain(partial.DeclaredMembers, m => m.Name == "TimelineNested");
+
+        Assert.Contains("TimelineComparer", partial.DirectMemberReferences);
+        Assert.Contains("TimelineNested", partial.DirectMemberReferences);
+        Assert.Contains("TimelineMethod", partial.DirectMemberReferences);
+        Assert.Contains("TimelineEventHook", partial.DirectMemberReferences);
+        Assert.Contains("LeftVal", partial.DirectMemberReferences);
+        Assert.Contains("RightVal", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void B3_SwitchExpressionArmsAndBlockScopedShadowingDoNotSuppressPriorOrSwitchReferences()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private int EvalSwitch(int mode)
+                {
+                    var v = mode switch { 0 => 1, TimelineConst => 2, OtherConst => 3, _ => 4 };
+                    System.Func<int, int> f = mode switch { 0 => lambdaParamA => lambdaParamA + 1, _ => lambdaParamB => lambdaParamB + 2 };
+                    return v + f(mode);
+                }
+
+                private void SiblingBlockAndLambdaBypassAttempt()
+                {
+                    _ = TimelinePropBeforeBlock;
+                    if (false)
+                    {
+                        int TimelinePropBeforeBlock = 0;
+                        _ = TimelinePropBeforeBlock;
+                    }
+                    _ = TimelinePropBeforeLambda;
+                    System.Func<int, int> g = TimelinePropBeforeLambda => TimelinePropBeforeLambda + 1;
+                    _ = g;
+                    _ = TimelinePropAfterBlock;
+                }
+
+                private void CleanShadowedMethod(int ShadowedParam)
+                {
+                    int ShadowedLocal = 1;
+                    _ = ShadowedParam;
+                    _ = ShadowedLocal;
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        Assert.Contains("TimelineConst", partial.DirectMemberReferences);
+        Assert.Contains("OtherConst", partial.DirectMemberReferences);
+        Assert.Contains("TimelinePropBeforeBlock", partial.DirectMemberReferences);
+        Assert.Contains("TimelinePropBeforeLambda", partial.DirectMemberReferences);
+        Assert.Contains("TimelinePropAfterBlock", partial.DirectMemberReferences);
+
+        Assert.DoesNotContain("lambdaParamA", partial.DirectMemberReferences);
+        Assert.DoesNotContain("lambdaParamB", partial.DirectMemberReferences);
+        Assert.DoesNotContain("ShadowedParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("ShadowedLocal", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void B4_NullForgivingUsingStaticUsingAliasPropertyReceiverQualifiedNewAndWithExpressionsAreDetected()
+    {
+        const string partialSource = """
+            namespace Yukiori.Application;
+
+            public sealed partial record SampleSession
+            {
+                private void CheckSameType(SampleSession? other)
+                {
+                    other!.TimelineViaNullForgiving();
+                    _ = this!.TimelineViaThisBang;
+                    _ = this with { RealtimeInitProp = true };
+                    _ = other with { RealtimePeerWithProp = true };
+                    _ = other! with { RealtimePeerBangWithProp = true };
+                }
+            }
+            """;
+
+        var partialScan = CSharpBoundaryScanner.Parse(partialSource);
+        var partial = Assert.Single(partialScan.PartialTypes);
+        Assert.Contains("TimelineViaNullForgiving", partial.SameTypeInstanceReferences);
+        Assert.Contains("RealtimePeerWithProp", partial.SameTypeInstanceReferences);
+        Assert.Contains("RealtimePeerBangWithProp", partial.SameTypeInstanceReferences);
+        Assert.Contains("TimelineViaThisBang", partial.DirectMemberReferences);
+        Assert.Contains("RealtimeInitProp", partial.DirectMemberReferences);
+
+        const string externalSource = """
+            using static Yukiori.Application.SampleSession;
+            using S = Yukiori.Application.SampleSession;
+
+            namespace Yukiori.Application;
+
+            internal sealed class ExternalCaller
+            {
+                private SampleSession? Current { get; }
+                private SampleSession? ExprProp => Current;
+
+                internal void Run(S? aliasParam)
+                {
+                    TimelineStaticViaUsingStatic();
+                    S.TimelineStaticViaAlias();
+                    aliasParam!.TimelineViaAliasInstance();
+                    Current.TimelineViaAutoProp();
+                    ExprProp!.TimelineViaExprProp();
+                    var q = new Yukiori.Application.SampleSession();
+                    q.TimelineViaQualifiedNew();
+                    _ = Current with { RealtimeViaExternalWith = true };
+                    _ = Current! with { RealtimeViaExternalBangWith = true };
+                }
+            }
+            """;
+
+        var extScan = CSharpBoundaryScanner.Parse(externalSource);
+        Assert.True(extScan.ExternalTypeMemberAccesses.TryGetValue("SampleSession", out var accessed),
+            "Expected SampleSession entries in ExternalTypeMemberAccesses.");
+        Assert.Contains("TimelineStaticViaUsingStatic", accessed);
+        Assert.Contains("TimelineStaticViaAlias", accessed);
+        Assert.Contains("TimelineViaAliasInstance", accessed);
+        Assert.Contains("TimelineViaAutoProp", accessed);
+        Assert.Contains("TimelineViaExprProp", accessed);
+        Assert.Contains("TimelineViaQualifiedNew", accessed);
+        Assert.Contains("RealtimeViaExternalWith", accessed);
+        Assert.Contains("RealtimeViaExternalBangWith", accessed);
+    }
+
+    [Fact]
+    public void PartialTypeScan_HandlesExpressionBodiedCtorWithInitializerExplicitInterfaceIndexerSameTypePropsAndBracelessPartialRecord()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial record BracelessRecord(TimelineParamType Item);
+
+            public sealed partial class EdgeHost
+            {
+                private EdgeHost? PeerProp { get; }
+                private EdgeHost? peerA, peerB;
+
+                public EdgeHost() => _ = new HelperBox { Value = 1 }.Touch(TimelineAfterInitializer());
+
+                int ICustomIndexable.this[int index]
+                {
+                    get => TimelineFromExplicitIndexer();
+                }
+
+                private void UsePeerProps()
+                {
+                    PeerProp!.TimelineViaPeerProp();
+                    peerB?.TimelineViaMultiField();
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        Assert.Equal(2, scan.PartialTypes.Count);
+
+        var braceless = Assert.Single(scan.PartialTypes, p => p.TypeName == "BracelessRecord");
+        Assert.Contains("TimelineParamType", braceless.DirectMemberReferences);
+
+        var host = Assert.Single(scan.PartialTypes, p => p.TypeName == "EdgeHost");
+        Assert.Contains("TimelineAfterInitializer", host.DirectMemberReferences);
+        Assert.Contains("TimelineFromExplicitIndexer", host.DirectMemberReferences);
+        Assert.Contains("TimelineViaPeerProp", host.SameTypeInstanceReferences);
+        Assert.Contains("TimelineViaMultiField", host.SameTypeInstanceReferences);
+    }
 }

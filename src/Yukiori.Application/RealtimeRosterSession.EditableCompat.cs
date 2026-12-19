@@ -18,17 +18,27 @@ public sealed partial class RealtimeRosterSession
             sharedPhysicsFactory, gravity, initialFrame, cancellationToken)
     { }
 
-    /// <summary>Editor-compatibility overload that maps an <see cref="EditableSceneObject"/> and its motion
-    /// into a runtime-neutral <see cref="RealtimeRosterActor"/> before joining.</summary>
-    public Member Join(Revision source, EditableSceneObject item, SceneActorMotion motion,
-        CancellationToken cancellationToken = default)
-        => JoinCore(source, () => item.ToRealtimeActor(motion), cancellationToken);
-
     private static RealtimeRosterActor MapEditableBeforeStart(EditableSceneObject resident, SceneActorMotion motion,
         Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(sharedPhysicsFactory);
         return resident.ToRealtimeActor(motion);
+    }
+}
+
+public static class RealtimeRosterSessionEditableCompatExtensions
+{
+    /// <summary>Editor-compatibility overload that maps an <see cref="EditableSceneObject"/> and its motion
+    /// into a runtime-neutral <see cref="RealtimeRosterActor"/> before joining.</summary>
+    public static RealtimeRosterSession.Member Join(
+        this RealtimeRosterSession session,
+        RealtimeRosterSession.Revision source,
+        EditableSceneObject item,
+        SceneActorMotion motion,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return session.JoinCore(source, () => item.ToRealtimeActor(motion), cancellationToken);
     }
 }
