@@ -15,6 +15,14 @@ public sealed class VpdReadOptions
     public VpdTextEncoding Encoding { get; init; } = VpdTextEncoding.Auto;
     public int MaxInputBytes { get; init; } = 16 * 1024 * 1024;
     public int MaxElementCount { get; init; } = 1_000_000;
+
+    /// <summary>Returns a copy of these options with <see cref="Encoding"/> replaced while preserving all other limits.</summary>
+    public VpdReadOptions WithEncoding(VpdTextEncoding encoding) => new()
+    {
+        Encoding = encoding,
+        MaxInputBytes = MaxInputBytes,
+        MaxElementCount = MaxElementCount,
+    };
 }
 
 /// <summary>A pose snapshot; indices are VPD record indices, not model bone indices.</summary>

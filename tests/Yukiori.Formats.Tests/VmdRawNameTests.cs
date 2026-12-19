@@ -180,6 +180,58 @@ public sealed class VmdRawNameTests
         Assert.Equal(longName.Bytes, read.IkKeyframes[0].Switches[0].OriginalName!.Bytes);
     }
 
+    [Theory]
+    [InlineData(VmdNameKind.Bone, "bones[1].name")]
+    [InlineData(VmdNameKind.Morph, "morphs[1].name")]
+    [InlineData(VmdNameKind.Ik, "ik[1].bones[0].name")]
+    public void DifferentNamesWithIdenticalOutputBytesFailAcrossFrames(VmdNameKind kind, string field)
+    {
+        // CP932 ﾖﾐ encodes as D6 D0. The same bytes retained from CP936 mean 中.
+        var original = new VmdEncodedName("中", [0xd6, 0xd0], 936);
+        var motion = kind switch
+        {
+            VmdNameKind.Bone => new VmdMotion
+            {
+                BoneKeyframes = [new() { BoneName = "中", OriginalName = original }, new() { BoneName = "ﾖﾐ", Frame = 8 }],
+            },
+            VmdNameKind.Morph => new VmdMotion
+            {
+                MorphKeyframes = [new() { MorphName = "ﾖﾐ" }, new() { MorphName = "中", Frame = 8, OriginalName = original }],
+            },
+            VmdNameKind.Ik => new VmdMotion
+            {
+                IkKeyframes =
+                [
+                    new() { Switches = [new("中", true) { OriginalName = original }] },
+                    new() { Frame = 8, Switches = [new("ﾖﾐ", false)] },
+                ],
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        byte[] sentinel = Enumerable.Repeat((byte)0x5a, 512).ToArray();
+        using var output = new MemoryStream(sentinel.ToArray()) { Position = 11 };
+        Assert.Throws<ArgumentException>(field, () => VmdWriter.Write(output, motion));
+        Assert.Equal(11, output.Position);
+        Assert.Equal(sentinel, output.ToArray());
+    }
+
+    [Fact]
+    public void DistinctNamesMayShareBytesAcrossKindsAndRepeatWithinOneTrack()
+    {
+        var original = new VmdEncodedName("中", [0xd6, 0xd0], 936);
+        var motion = new VmdMotion
+        {
+            BoneKeyframes = [new() { BoneName = "中", OriginalName = original }, new() { BoneName = "中", Frame = 9, OriginalName = original }],
+            MorphKeyframes = [new() { MorphName = "ﾖﾐ" }],
+            IkKeyframes = [new() { Switches = [new("ﾖﾐ", true)] }],
+        };
+        using var input = new MemoryStream(VmdWriter.ToBytes(motion));
+        VmdMotion read = VmdReader.Read(input, VmdNameCompatibility.CreateReadOptions(motion));
+        Assert.Equal(new[] { "中", "中" }, read.BoneKeyframes.Select(key => key.BoneName));
+        Assert.Equal("ﾖﾐ", Assert.Single(read.MorphKeyframes).MorphName);
+        Assert.Equal("ﾖﾐ", Assert.Single(Assert.Single(read.IkKeyframes).Switches).BoneName);
+    }
+
     [Fact]
     public void ConflictingRawMeaningsCannotBeCapturedAsAProfile()
     {
@@ -195,6 +247,7 @@ public sealed class VmdRawNameTests
             ],
         };
         Assert.Throws<ArgumentException>(() => VmdNameCompatibility.CreateReadOptions(motion));
+        Assert.Throws<ArgumentException>("bones[1].name", () => VmdWriter.ToBytes(motion));
     }
 
     [Fact]

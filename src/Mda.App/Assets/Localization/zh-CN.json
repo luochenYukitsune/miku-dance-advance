@@ -2300,5 +2300,7 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "重新生成物理舞台顶灯",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "清除先前的自动舞台顶灯（保留手动灯光），并根据当前焦点与舞台尺寸重新布设可编辑面光源。",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "已重新生成 {0} 盏物理舞台顶灯。",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "未能生成新的物理舞台顶灯（请检查灯光上限或舞台几何体）。"
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "未能生成新的物理舞台顶灯（请检查灯光上限或舞台几何体）。",
+  "Mda.Text.Vpd.EncodingTitle": "选择 VPD 文件编码",
+  "Mda.Text.Vpd.EncodingPrompt": "编码会影响姿态记录与骨骼或表情的对应关系。请核对匹配数和示例后选择。\nUTF-8：{0} 个骨骼，{1} 个表情。{2}\nCP932：{3} 个骨骼，{4} 个表情。{5}"
 }
