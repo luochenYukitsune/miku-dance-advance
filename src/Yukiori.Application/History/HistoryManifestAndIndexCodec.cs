@@ -132,6 +132,7 @@ internal sealed class HistoryManifestAndIndexCodec
                 || doc.ParentIds is null
                 || doc.Entries is null
                 || doc.Metadata is null
+                || HasNullDictionaryValue(doc.Metadata)
                 || !IsValidUtcTicks(doc.CreatedUtcTicks))
             {
                 return false;
@@ -156,7 +157,11 @@ internal sealed class HistoryManifestAndIndexCodec
             for (int i = 0; i < doc.Entries.Length; i++)
             {
                 var item = doc.Entries[i];
-                if (item is null || item.Key is null || item.BlobSha256 is null || item.Attributes is null)
+                if (item is null
+                    || item.Key is null
+                    || item.BlobSha256 is null
+                    || item.Attributes is null
+                    || HasNullDictionaryValue(item.Attributes))
                 {
                     return false;
                 }
@@ -215,12 +220,12 @@ internal sealed class HistoryManifestAndIndexCodec
     {
         var found = new Dictionary<CheckpointId, CheckpointManifest>();
         string checkpointsDir = fs.CheckpointsDirectory;
+        fs.EnsureSafeStorePath(checkpointsDir);
         if (!Directory.Exists(checkpointsDir))
         {
             return found;
         }
 
-        fs.EnsureSafeStorePath(checkpointsDir);
         foreach (string filePath in Directory.EnumerateFiles(checkpointsDir, "*.json"))
         {
             string fileName = Path.GetFileNameWithoutExtension(filePath);
@@ -463,6 +468,19 @@ internal sealed class HistoryManifestAndIndexCodec
             entry.ContentType,
             ToSortedMap(entry.Attributes));
 
+    private static bool HasNullDictionaryValue(IReadOnlyDictionary<string, string> map)
+    {
+        foreach (var (_, value) in map)
+        {
+            if (value is null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static SortedDictionary<string, string> ToSortedMap(IReadOnlyDictionary<string, string> source)
     {
         var sorted = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -479,7 +497,7 @@ internal sealed class HistoryManifestAndIndexCodec
         string ActiveBranch,
         long NextSequence,
         BranchDocument[] Branches,
-        SortedDictionary<string, string[]> CheckpointParents);
+        IReadOnlyDictionary<string, string[]> CheckpointParents);
 
     internal sealed record BranchDocument(
         string Name,
@@ -508,7 +526,7 @@ internal sealed class HistoryManifestAndIndexCodec
         string Message,
         string? Author,
         EntryDocument[] Entries,
-        SortedDictionary<string, string> Metadata);
+        IReadOnlyDictionary<string, string> Metadata);
 
     private sealed record CanonicalCheckpointPayload(
         int SchemaVersion,
@@ -527,5 +545,5 @@ internal sealed class HistoryManifestAndIndexCodec
         string BlobSha256,
         long ByteLength,
         string? ContentType,
-        SortedDictionary<string, string> Attributes);
+        IReadOnlyDictionary<string, string> Attributes);
 }

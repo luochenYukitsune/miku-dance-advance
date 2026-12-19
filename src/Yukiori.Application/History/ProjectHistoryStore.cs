@@ -21,9 +21,9 @@ public sealed class ProjectHistoryStore
     private readonly HistoryStoreFileSystem fs;
     private readonly HistoryCasObjectStore cas;
     private readonly HistoryManifestAndIndexCodec codec;
-    private readonly Dictionary<string, HistoryBranch> branches = new(StringComparer.Ordinal);
-    private readonly Dictionary<CheckpointId, CheckpointManifest> checkpoints = [];
-    private readonly Dictionary<CheckpointId, CheckpointId[]> checkpointParents = [];
+    private Dictionary<string, HistoryBranch> branches = new(StringComparer.Ordinal);
+    private Dictionary<CheckpointId, CheckpointManifest> checkpoints = [];
+    private Dictionary<CheckpointId, CheckpointId[]> checkpointParents = [];
     private string activeBranchName;
     private long nextSequence = 1;
     private HistoryManifestAndIndexCodec.IndexFileStamp lastSyncedIndexStamp =
@@ -753,13 +753,17 @@ public sealed class ProjectHistoryStore
 
     private void InitializeAndLoadLocked(out HistoryRecoveryReport report)
     {
+        // Mark sync stamp unreadable before loading so any mid-load failure (such as an unrecoverable
+        // reparse-point IOException) forces the next write to reload from disk instead of trusting stale state.
+        lastSyncedIndexStamp = HistoryManifestAndIndexCodec.IndexFileStamp.Unreadable;
+
         fs.EnsureStoreDirectoriesSafe();
 
-        branches.Clear();
-        checkpoints.Clear();
-        checkpointParents.Clear();
-        activeBranchName = options.DefaultBranchName;
-        nextSequence = 1;
+        var loadedBranches = new Dictionary<string, HistoryBranch>(StringComparer.Ordinal);
+        var loadedCheckpoints = new Dictionary<CheckpointId, CheckpointManifest>();
+        var loadedCheckpointParents = new Dictionary<CheckpointId, CheckpointId[]>();
+        string loadedActiveBranchName = options.DefaultBranchName;
+        long loadedNextSequence = 1;
 
         var warnings = new List<string>();
         bool recoveredFromFallback = false;
@@ -772,7 +776,6 @@ public sealed class ProjectHistoryStore
         fs.EnsureSafeStorePath(backupIndexPath);
 
         var primaryStamp = codec.ReadPrimaryIndexStamp(out byte[]? primaryBytes);
-        lastSyncedIndexStamp = primaryStamp;
         bool hasPrimary = primaryStamp.Exists;
         bool hasBackup = File.Exists(backupIndexPath);
         bool hasCheckpointFiles = Directory.Exists(checkpointsDir)
@@ -780,6 +783,13 @@ public sealed class ProjectHistoryStore
 
         if (!hasPrimary && !hasBackup && !hasCheckpointFiles)
         {
+            CommitLoadedStateLocked(
+                loadedBranches,
+                loadedCheckpoints,
+                loadedCheckpointParents,
+                loadedActiveBranchName,
+                loadedNextSequence,
+                primaryStamp);
             report = new HistoryRecoveryReport(false, activeBranchName, null, Array.Empty<string>());
             return;
         }
@@ -828,7 +838,7 @@ public sealed class ProjectHistoryStore
 
         if (chosenIndex is not null)
         {
-            nextSequence = Math.Max(1, chosenIndex.NextSequence);
+            loadedNextSequence = Math.Max(1, chosenIndex.NextSequence);
             foreach (var (childHex, parentHexes) in chosenIndex.CheckpointParents)
             {
                 if (CheckpointId.TryParse(childHex, out var childId))
@@ -842,7 +852,7 @@ public sealed class ProjectHistoryStore
                         }
                     }
 
-                    checkpointParents[childId] = parsedParents.ToArray();
+                    loadedCheckpointParents[childId] = parsedParents.ToArray();
                 }
             }
 
@@ -851,15 +861,15 @@ public sealed class ProjectHistoryStore
                 var headId = CheckpointId.Parse(branchDoc.Head);
                 if (codec.TryLoadAndVerifyCheckpoint(headId, verifiedBlobs, out var headManifest))
                 {
-                    checkpoints[headId] = headManifest!;
-                    checkpointParents[headId] = headManifest!.ParentIds.ToArray();
-                    branches[branchDoc.Name] = new HistoryBranch(
+                    loadedCheckpoints[headId] = headManifest!;
+                    loadedCheckpointParents[headId] = headManifest!.ParentIds.ToArray();
+                    loadedBranches[branchDoc.Name] = new HistoryBranch(
                         branchDoc.Name,
                         headId,
                         new DateTimeOffset(branchDoc.CreatedUtcTicks, TimeSpan.Zero),
                         new DateTimeOffset(branchDoc.UpdatedUtcTicks, TimeSpan.Zero),
                         branchDoc.Description);
-                    nextSequence = Math.Max(nextSequence, headManifest.Sequence + 1);
+                    loadedNextSequence = Math.Max(loadedNextSequence, headManifest.Sequence + 1);
                     continue;
                 }
 
@@ -871,20 +881,21 @@ public sealed class ProjectHistoryStore
                     branchDoc.Name,
                     headId,
                     backupIndex,
+                    loadedCheckpointParents,
                     verifiedBlobs,
                     ref scannedCheckpoints);
 
                 if (fallbackManifest is not null)
                 {
-                    checkpoints[fallbackManifest.Id] = fallbackManifest;
-                    checkpointParents[fallbackManifest.Id] = fallbackManifest.ParentIds.ToArray();
-                    branches[branchDoc.Name] = new HistoryBranch(
+                    loadedCheckpoints[fallbackManifest.Id] = fallbackManifest;
+                    loadedCheckpointParents[fallbackManifest.Id] = fallbackManifest.ParentIds.ToArray();
+                    loadedBranches[branchDoc.Name] = new HistoryBranch(
                         branchDoc.Name,
                         fallbackManifest.Id,
                         new DateTimeOffset(branchDoc.CreatedUtcTicks, TimeSpan.Zero),
                         fallbackManifest.CreatedUtc,
                         branchDoc.Description);
-                    nextSequence = Math.Max(nextSequence, fallbackManifest.Sequence + 1);
+                    loadedNextSequence = Math.Max(loadedNextSequence, fallbackManifest.Sequence + 1);
                     warnings.Add(
                         $"Branch '{branchDoc.Name}' fell back to last valid checkpoint '{fallbackManifest.Id.ShortId}'.");
                 }
@@ -894,7 +905,7 @@ public sealed class ProjectHistoryStore
                 }
             }
 
-            activeBranchName = SelectActiveBranch(chosenIndex.ActiveBranch);
+            loadedActiveBranchName = SelectActiveBranch(chosenIndex.ActiveBranch, loadedBranches, loadedCheckpoints);
         }
         else
         {
@@ -904,9 +915,9 @@ public sealed class ProjectHistoryStore
 
             foreach (var manifest in scannedCheckpoints.Values)
             {
-                checkpoints[manifest.Id] = manifest;
-                checkpointParents[manifest.Id] = manifest.ParentIds.ToArray();
-                nextSequence = Math.Max(nextSequence, manifest.Sequence + 1);
+                loadedCheckpoints[manifest.Id] = manifest;
+                loadedCheckpointParents[manifest.Id] = manifest.ParentIds.ToArray();
+                loadedNextSequence = Math.Max(loadedNextSequence, manifest.Sequence + 1);
             }
 
             foreach (var group in scannedCheckpoints.Values.GroupBy(static m => m.BranchName, StringComparer.Ordinal))
@@ -914,21 +925,30 @@ public sealed class ProjectHistoryStore
                 var ordered = group.OrderBy(static m => m.Sequence).ThenBy(static m => m.Id).ToArray();
                 var earliest = ordered[0];
                 var latest = ordered[^1];
-                branches[group.Key] = new HistoryBranch(
+                loadedBranches[group.Key] = new HistoryBranch(
                     group.Key,
                     latest.Id,
                     earliest.CreatedUtc,
                     latest.CreatedUtc);
             }
 
-            activeBranchName = SelectActiveBranch(preferredBranchName: null);
+            loadedActiveBranchName = SelectActiveBranch(preferredBranchName: null, loadedBranches, loadedCheckpoints);
         }
 
-        // Preload reachable valid ancestors into memory for fast DAG queries.
-        foreach (var branch in branches.Values)
+        // Preload reachable valid ancestors into staging memory for fast DAG queries.
+        foreach (var branch in loadedBranches.Values)
         {
-            LoadAncestorsBestEffort(branch.Head, verifiedBlobs);
+            LoadAncestorsBestEffort(branch.Head, loadedCheckpoints, loadedCheckpointParents, verifiedBlobs);
         }
+
+        // Atomically commit the fully validated DAG and index stamp only after all reads/verifications succeed.
+        CommitLoadedStateLocked(
+            loadedBranches,
+            loadedCheckpoints,
+            loadedCheckpointParents,
+            loadedActiveBranchName,
+            loadedNextSequence,
+            primaryStamp);
 
         CheckpointId? activeHead = branches.TryGetValue(activeBranchName, out var active)
             ? active.Head
@@ -937,22 +957,41 @@ public sealed class ProjectHistoryStore
         report = new HistoryRecoveryReport(recoveredFromFallback, activeBranchName, activeHead, warnings);
     }
 
-    private string SelectActiveBranch(string? preferredBranchName)
+    private void CommitLoadedStateLocked(
+        Dictionary<string, HistoryBranch> loadedBranches,
+        Dictionary<CheckpointId, CheckpointManifest> loadedCheckpoints,
+        Dictionary<CheckpointId, CheckpointId[]> loadedCheckpointParents,
+        string loadedActiveBranchName,
+        long loadedNextSequence,
+        HistoryManifestAndIndexCodec.IndexFileStamp committedStamp)
     {
-        if (preferredBranchName is not null && branches.ContainsKey(preferredBranchName))
+        branches = loadedBranches;
+        checkpoints = loadedCheckpoints;
+        checkpointParents = loadedCheckpointParents;
+        activeBranchName = loadedActiveBranchName;
+        nextSequence = loadedNextSequence;
+        lastSyncedIndexStamp = committedStamp;
+    }
+
+    private string SelectActiveBranch(
+        string? preferredBranchName,
+        Dictionary<string, HistoryBranch> candidateBranches,
+        Dictionary<CheckpointId, CheckpointManifest> candidateCheckpoints)
+    {
+        if (preferredBranchName is not null && candidateBranches.ContainsKey(preferredBranchName))
         {
             return preferredBranchName;
         }
 
-        if (branches.ContainsKey(options.DefaultBranchName))
+        if (candidateBranches.ContainsKey(options.DefaultBranchName))
         {
             return options.DefaultBranchName;
         }
 
-        if (branches.Count > 0)
+        if (candidateBranches.Count > 0)
         {
-            return branches.Values
-                .OrderByDescending(b => checkpoints[b.Head].Sequence)
+            return candidateBranches.Values
+                .OrderByDescending(b => candidateCheckpoints[b.Head].Sequence)
                 .ThenBy(static b => b.Name, StringComparer.Ordinal)
                 .First().Name;
         }
@@ -964,6 +1003,7 @@ public sealed class ProjectHistoryStore
         string branchName,
         CheckpointId damagedHead,
         HistoryManifestAndIndexCodec.StoreIndexDocument? backupIndex,
+        Dictionary<CheckpointId, CheckpointId[]> candidateCheckpointParents,
         HashSet<string> verifiedBlobs,
         ref Dictionary<CheckpointId, CheckpointManifest>? scannedCheckpoints)
     {
@@ -971,7 +1011,7 @@ public sealed class ProjectHistoryStore
         var visited = new HashSet<CheckpointId> { damagedHead };
         var queue = new Queue<CheckpointId>();
 
-        foreach (var parentId in GetCandidateParentsForDamagedCheckpoint(damagedHead))
+        foreach (var parentId in GetCandidateParentsForDamagedCheckpoint(damagedHead, candidateCheckpointParents))
         {
             if (visited.Add(parentId))
             {
@@ -989,7 +1029,7 @@ public sealed class ProjectHistoryStore
                 continue;
             }
 
-            foreach (var parentId in GetCandidateParentsForDamagedCheckpoint(candidateId))
+            foreach (var parentId in GetCandidateParentsForDamagedCheckpoint(candidateId, candidateCheckpointParents))
             {
                 if (visited.Add(parentId))
                 {
@@ -1029,7 +1069,9 @@ public sealed class ProjectHistoryStore
             .FirstOrDefault();
     }
 
-    private IEnumerable<CheckpointId> GetCandidateParentsForDamagedCheckpoint(CheckpointId checkpointId)
+    private IEnumerable<CheckpointId> GetCandidateParentsForDamagedCheckpoint(
+        CheckpointId checkpointId,
+        Dictionary<CheckpointId, CheckpointId[]> candidateCheckpointParents)
     {
         var results = new List<CheckpointId>();
         if (codec.TryReadManifestWithoutBlobCheck(checkpointId, out var manifest) && manifest is not null)
@@ -1037,7 +1079,7 @@ public sealed class ProjectHistoryStore
             results.AddRange(manifest.ParentIds);
         }
 
-        if (checkpointParents.TryGetValue(checkpointId, out var indexedParents))
+        if (candidateCheckpointParents.TryGetValue(checkpointId, out var indexedParents))
         {
             foreach (var parent in indexedParents)
             {
@@ -1051,7 +1093,11 @@ public sealed class ProjectHistoryStore
         return results;
     }
 
-    private void LoadAncestorsBestEffort(CheckpointId startId, HashSet<string> verifiedBlobs)
+    private void LoadAncestorsBestEffort(
+        CheckpointId startId,
+        Dictionary<CheckpointId, CheckpointManifest> targetCheckpoints,
+        Dictionary<CheckpointId, CheckpointId[]> targetCheckpointParents,
+        HashSet<string> verifiedBlobs)
     {
         var visited = new HashSet<CheckpointId>();
         var queue = new Queue<CheckpointId>();
@@ -1065,17 +1111,17 @@ public sealed class ProjectHistoryStore
                 continue;
             }
 
-            if (!checkpoints.TryGetValue(id, out var manifest))
+            if (!targetCheckpoints.TryGetValue(id, out var manifest))
             {
                 if (!codec.TryLoadAndVerifyCheckpoint(id, verifiedBlobs, out manifest))
                 {
                     continue;
                 }
 
-                checkpoints[id] = manifest!;
+                targetCheckpoints[id] = manifest!;
             }
 
-            checkpointParents[id] = manifest!.ParentIds.ToArray();
+            targetCheckpointParents[id] = manifest!.ParentIds.ToArray();
             foreach (var parentId in manifest.ParentIds)
             {
                 if (!visited.Contains(parentId))

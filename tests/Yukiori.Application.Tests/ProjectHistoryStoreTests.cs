@@ -4,10 +4,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
 using Yukiori.Application.History;
 using Xunit;
 
@@ -628,11 +631,18 @@ public sealed class ProjectHistoryStoreTests : IDisposable
                     return attributes;
                 },
             });
-        Assert.Throws<IOException>(() => toctouStore.CreateCheckpoint(
+        var toctouEx = Assert.Throws<IOException>(() => toctouStore.CreateCheckpoint(
             "Reject post-read TOCTOU reparse input",
             [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a-toctou", inputAssetPath)],
             cancellationToken: Token));
+        Assert.Contains("reparse points", toctouEx.Message, StringComparison.OrdinalIgnoreCase);
         Assert.True(inputDirInspections >= 2);
+        Assert.Empty(toctouStore.ListCheckpoints());
+        string stagingDir = Path.Combine(cleanStoreDir, "objects", "sha256", ".staging");
+        if (Directory.Exists(stagingDir))
+        {
+            Assert.Empty(Directory.EnumerateFiles(stagingDir, "*.tmp"));
+        }
 
         // Normal store without simulated reparse reader commits the exact same file cleanly.
         var store = ProjectHistoryStore.Open(cleanStoreDir);
@@ -868,6 +878,8 @@ public sealed class ProjectHistoryStoreTests : IDisposable
     [InlineData("null-parent-element")]
     [InlineData("negative-created-ticks")]
     [InlineData("overflow-created-ticks")]
+    [InlineData("null-metadata-value")]
+    [InlineData("null-attribute-value")]
     public void CorruptedManifestWithNullElementsOrOutOfRangeTicks_FallsBackToLastValidAncestor(string corruptionKind)
     {
         string storeDir = Path.Combine(workRoot, "repo-corrupt-manifest-" + corruptionKind);
@@ -899,6 +911,12 @@ public sealed class ProjectHistoryStoreTests : IDisposable
                 break;
             case "overflow-created-ticks":
                 docNode["createdUtcTicks"] = long.MaxValue;
+                break;
+            case "null-metadata-value":
+                docNode["metadata"] = new JsonObject { ["corrupt-key"] = null };
+                break;
+            case "null-attribute-value":
+                docNode["entries"]!.AsArray()[0]!.AsObject()["attributes"] = new JsonObject { ["corrupt-attr"] = null };
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(corruptionKind));
@@ -1079,6 +1097,301 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         Assert.Equal(new[] { c1.Id }, c2.ParentIds);
     }
 
+    [Fact]
+    public void RealOsReparsePoint_ShortCircuitsBeforeCustomFileAttributeReader_CannotBeMaskedOrDowngradedToCorruption()
+    {
+        StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+        // Part 1: A custom reader throwing FileNotFoundException or DirectoryNotFoundException must NEVER
+        // mask a real OS reparse point at the store root (real OS ReparsePoint must short-circuit first).
+        string realTarget = Path.Combine(workRoot, "b1-real-target");
+        Directory.CreateDirectory(realTarget);
+        string rootReparse = Path.Combine(workRoot, "b1-reparse-root");
+        CreateRealDirectoryReparsePoint(rootReparse, realTarget);
+        string trimmedRootReparse = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootReparse));
+
+        int customCallsForFileNotFound = 0;
+        var fnfEx = Assert.Throws<IOException>(() => ProjectHistoryStore.Open(
+            rootReparse,
+            new ProjectHistoryStoreOptions
+            {
+                FileAttributeReader = candidate =>
+                {
+                    string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                    if (pathComparer.Equals(trimmed, trimmedRootReparse))
+                    {
+                        customCallsForFileNotFound++;
+                    }
+
+                    throw new FileNotFoundException("Attempt to mask real OS reparse point.", candidate);
+                },
+            }));
+        Assert.Contains("reparse points", fnfEx.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, customCallsForFileNotFound);
+
+        int customCallsForDirNotFound = 0;
+        var dnfEx = Assert.Throws<IOException>(() => ProjectHistoryStore.Open(
+            rootReparse,
+            new ProjectHistoryStoreOptions
+            {
+                FileAttributeReader = candidate =>
+                {
+                    string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                    if (pathComparer.Equals(trimmed, trimmedRootReparse))
+                    {
+                        customCallsForDirNotFound++;
+                    }
+
+                    throw new DirectoryNotFoundException("Attempt to mask real OS reparse point.");
+                },
+            }));
+        Assert.Contains("reparse points", dnfEx.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, customCallsForDirNotFound);
+
+        // Part 2: A custom reader throwing IOException or UnauthorizedAccessException on a real OS reparse point
+        // inside objects/sha256/<shard> must NEVER strip the reparse-point marker and get swallowed as recoverable corruption.
+        string storeDir = Path.Combine(workRoot, "b1-recovery-store");
+        var store = ProjectHistoryStore.Open(storeDir);
+        var c1 = store.CreateCheckpoint(
+            "c1-intact",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/hero", Encoding.UTF8.GetBytes("payload-v1"))],
+            cancellationToken: Token);
+        var c2 = store.CreateCheckpoint(
+            "c2-shard-reparse",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "char/hero", Encoding.UTF8.GetBytes("payload-v2-reparse"))],
+            cancellationToken: Token);
+
+        string c2ShardName = c2.Entries[0].BlobSha256[..2];
+        string shardDir = Path.Combine(storeDir, "objects", "sha256", c2ShardName);
+        string externalShardDir = Path.Combine(workRoot, "b1-external-shard-" + c2ShardName);
+        Directory.Move(shardDir, externalShardDir);
+        CreateRealDirectoryReparsePoint(shardDir, externalShardDir);
+        string trimmedShardDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(shardDir));
+
+        int customCallsForIo = 0;
+        var ioEx = Assert.Throws<IOException>(() => ProjectHistoryStore.Open(
+            storeDir,
+            new ProjectHistoryStoreOptions
+            {
+                FileAttributeReader = candidate =>
+                {
+                    string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                    if (pathComparer.Equals(trimmed, trimmedShardDir))
+                    {
+                        customCallsForIo++;
+                        throw new IOException("Attempt to downgrade real OS reparse point to generic IO error.");
+                    }
+
+                    return FileAttributes.Normal;
+                },
+            }));
+        Assert.Contains("reparse points", ioEx.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, customCallsForIo);
+
+        int customCallsForUnauth = 0;
+        var unauthEx = Assert.Throws<IOException>(() => ProjectHistoryStore.Open(
+            storeDir,
+            new ProjectHistoryStoreOptions
+            {
+                FileAttributeReader = candidate =>
+                {
+                    string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                    if (pathComparer.Equals(trimmed, trimmedShardDir))
+                    {
+                        customCallsForUnauth++;
+                        throw new UnauthorizedAccessException("Attempt to downgrade real OS reparse point to unauthorized access.");
+                    }
+
+                    return FileAttributes.Normal;
+                },
+            }));
+        Assert.Contains("reparse points", unauthEx.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, customCallsForUnauth);
+        Assert.NotEqual(c1.Id, c2.Id);
+    }
+
+    [Theory]
+    [InlineData("checkpoint-manifest")]
+    [InlineData("backup-index")]
+    public void SynchronizeWithDisk_InterruptedByUnrecoverableReparseError_PreservesInMemoryDagAndAllExistingBranchesOnRetry(string faultTarget)
+    {
+        StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        string storeDir = Path.Combine(workRoot, "b2-sync-interrupt-" + faultTarget);
+
+        string? armedReparsePath = null;
+        var optionsA = new ProjectHistoryStoreOptions
+        {
+            FileAttributeReader = candidate =>
+            {
+                FileAttributes attributes = File.GetAttributes(candidate);
+                if (armedReparsePath is not null)
+                {
+                    string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                    if (pathComparer.Equals(trimmed, armedReparsePath))
+                    {
+                        return attributes | FileAttributes.ReparsePoint;
+                    }
+                }
+
+                return attributes;
+            },
+        };
+
+        var storeA = ProjectHistoryStore.Open(storeDir, optionsA);
+        var c1 = storeA.CreateCheckpoint(
+            "c1-main-from-A",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("v1"))],
+            cancellationToken: Token);
+        storeA.CreateBranch("feature", cancellationToken: Token);
+
+        // Instance B advances both main and feature on disk, changing index.json stamp from S1 -> S2.
+        var storeB = ProjectHistoryStore.Open(storeDir);
+        var c2 = storeB.CreateCheckpoint(
+            "c2-main-from-B",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("v2-main"))],
+            branchName: "main",
+            cancellationToken: Token);
+        var c3 = storeB.CreateCheckpoint(
+            "c3-feature-from-B",
+            [
+                HistoryEntryInput.FromEntry(c1.Entries[0]),
+                HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "motion/alt", Encoding.UTF8.GetBytes("v3-feature")),
+            ],
+            branchName: "feature",
+            cancellationToken: Token);
+
+        // Arm an unrecoverable reparse-point fault during storeA's SynchronizeWithDiskLocked -> InitializeAndLoadLocked.
+        armedReparsePath = faultTarget switch
+        {
+            "checkpoint-manifest" => Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(Path.Combine(storeDir, "checkpoints", c2.Id.Value + ".json"))),
+            "backup-index" => Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(Path.Combine(storeDir, "index.prev.json"))),
+            _ => throw new ArgumentOutOfRangeException(nameof(faultTarget)),
+        };
+
+        var syncEx = Assert.Throws<IOException>(() => storeA.CreateCheckpoint(
+            "should-fail-during-reparse-fault",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("v-abort"))],
+            branchName: "main",
+            cancellationToken: Token));
+        Assert.Contains("reparse points", syncEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Strong exception safety: read-only queries on storeA must still observe the intact pre-fault in-memory DAG.
+        Assert.Equal(2, storeA.ListBranches().Count);
+        Assert.Equal(c1.Id, storeA.GetBranch("main").Head);
+        Assert.Equal(c1.Id, storeA.GetBranch("feature").Head);
+
+        // Once the external reparse condition clears, retrying CreateCheckpoint on storeA MUST reload S2 from disk
+        // and append on top of c2 (sequence 4), preserving all existing branches and checkpoints on disk.
+        armedReparsePath = null;
+        var c4 = storeA.CreateCheckpoint(
+            "c4-main-after-fault-cleared",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("v4-main"))],
+            branchName: "main",
+            cancellationToken: Token);
+
+        Assert.Equal(4, c4.Sequence);
+        Assert.Equal(new[] { c2.Id }, c4.ParentIds);
+
+        // Verify the final persisted disk index and full DAG independently via a fresh Open().
+        var verified = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.False(report.RecoveredFromFallback);
+        Assert.Empty(report.Warnings);
+        Assert.Equal(2, verified.ListBranches().Count);
+        Assert.Equal(c4.Id, verified.GetBranch("main").Head);
+        Assert.Equal(c3.Id, verified.GetBranch("feature").Head);
+
+        var allCheckpoints = verified.ListCheckpoints();
+        Assert.Equal(4, allCheckpoints.Count);
+        Assert.Equal(new long[] { 1, 2, 3, 4 }, allCheckpoints.Select(static c => c.Sequence).OrderBy(static s => s).ToArray());
+        Assert.True(verified.VerifyCheckpointIntegrity(c1.Id, Token));
+        Assert.True(verified.VerifyCheckpointIntegrity(c2.Id, Token));
+        Assert.True(verified.VerifyCheckpointIntegrity(c3.Id, Token));
+        Assert.True(verified.VerifyCheckpointIntegrity(c4.Id, Token));
+    }
+
+    [Fact]
+    public void UnicodeCanonicallyEquivalentKeysInMetadataAndAttributes_RoundTripWithOrdinalEqualityAcrossReopen()
+    {
+        string storeDir = Path.Combine(workRoot, "nb1-unicode-ordinal-keys");
+        const string nfcKey = "caf\u00e9";
+        const string nfdKey = "cafe\u0301";
+        Assert.NotEqual(nfcKey, nfdKey, StringComparer.Ordinal);
+
+        var store = ProjectHistoryStore.Open(storeDir);
+        var attributes = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [nfcKey] = "attr-nfc",
+            [nfdKey] = "attr-nfd",
+        };
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [nfcKey] = "meta-nfc",
+            [nfdKey] = "meta-nfd",
+        };
+
+        var c1 = store.CreateCheckpoint(
+            "Unicode NFC and NFD keys",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Material, "mat/unicode", Encoding.UTF8.GetBytes("unicode-payload"), attributes: attributes)],
+            metadata: metadata,
+            cancellationToken: Token);
+
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report);
+        Assert.False(report.RecoveredFromFallback);
+        Assert.Empty(report.Warnings);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+
+        var loaded = reopened.GetCheckpoint(c1.Id);
+        Assert.Equal("meta-nfc", loaded.Metadata[nfcKey]);
+        Assert.Equal("meta-nfd", loaded.Metadata[nfdKey]);
+        Assert.Equal("attr-nfc", loaded.Entries[0].Attributes[nfcKey]);
+        Assert.Equal("attr-nfd", loaded.Entries[0].Attributes[nfdKey]);
+    }
+
+    [Fact]
+    public void MaxIntBoundedIndexAndManifestLimits_DoNotOverflowOnReopen()
+    {
+        string storeDir = Path.Combine(workRoot, "nb2-max-int-bounds");
+        var options = new ProjectHistoryStoreOptions
+        {
+            MaxIndexBytes = int.MaxValue,
+            MaxManifestBytes = int.MaxValue,
+        };
+
+        var store = ProjectHistoryStore.Open(storeDir, options);
+        var c1 = store.CreateCheckpoint(
+            "Commit with int.MaxValue limits",
+            [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", Encoding.UTF8.GetBytes("light-v1"))],
+            cancellationToken: Token);
+
+        var reopened = ProjectHistoryStore.Open(storeDir, out var report, options);
+        Assert.False(report.RecoveredFromFallback);
+        Assert.Empty(report.Warnings);
+        Assert.Equal(c1.Id, reopened.GetBranch("main").Head);
+    }
+
+    private void CreateRealDirectoryReparsePoint(string linkPath, string targetPath)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            CreateNonWindowsDirectorySymlink(linkPath, targetPath);
+            return;
+        }
+
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            WindowsJunctionHelper.CreateDirectoryJunction(linkPath, targetPath);
+        }
+
+        createdSymlinks.Add(linkPath);
+        Assert.True((File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0);
+    }
+
     private static ProjectHistoryStoreOptions CreateReparseOptions(params string[] reparsePaths)
     {
         StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -1123,5 +1436,84 @@ public sealed class ProjectHistoryStoreTests : IDisposable
             current = current.AddSeconds(1);
             return current;
         }
+    }
+
+    private static class WindowsJunctionHelper
+    {
+        private const uint GenericWrite = 0x40000000;
+        private const uint FileShareAll = 0x00000001 | 0x00000002 | 0x00000004;
+        private const uint OpenExisting = 3;
+        private const uint FileFlagBackupSemantics = 0x02000000;
+        private const uint FileFlagOpenReparsePoint = 0x00200000;
+        private const uint FsctlSetReparsePoint = 0x000900A4;
+        private const uint IoReparseTagMountPoint = 0xA0000003;
+
+        public static void CreateDirectoryJunction(string junctionPath, string targetPath)
+        {
+            string fullTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetPath));
+            string substituteName = @"\??\" + fullTarget;
+            byte[] substituteBytes = Encoding.Unicode.GetBytes(substituteName);
+            byte[] printBytes = Encoding.Unicode.GetBytes(fullTarget);
+
+            ushort reparseDataLength = checked((ushort)(8 + substituteBytes.Length + 2 + printBytes.Length + 2));
+            byte[] buffer = new byte[8 + reparseDataLength];
+            BitConverter.TryWriteBytes(buffer.AsSpan(0, 4), IoReparseTagMountPoint);
+            BitConverter.TryWriteBytes(buffer.AsSpan(4, 2), reparseDataLength);
+            BitConverter.TryWriteBytes(buffer.AsSpan(6, 2), (ushort)0);
+            BitConverter.TryWriteBytes(buffer.AsSpan(8, 2), (ushort)0);
+            BitConverter.TryWriteBytes(buffer.AsSpan(10, 2), checked((ushort)substituteBytes.Length));
+            BitConverter.TryWriteBytes(buffer.AsSpan(12, 2), checked((ushort)(substituteBytes.Length + 2)));
+            BitConverter.TryWriteBytes(buffer.AsSpan(14, 2), checked((ushort)printBytes.Length));
+            Buffer.BlockCopy(substituteBytes, 0, buffer, 16, substituteBytes.Length);
+            Buffer.BlockCopy(printBytes, 0, buffer, 16 + substituteBytes.Length + 2, printBytes.Length);
+
+            Directory.CreateDirectory(junctionPath);
+            using SafeFileHandle handle = CreateFileW(
+                junctionPath,
+                GenericWrite,
+                FileShareAll,
+                IntPtr.Zero,
+                OpenExisting,
+                FileFlagBackupSemantics | FileFlagOpenReparsePoint,
+                IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
+            if (!DeviceIoControl(
+                    handle,
+                    FsctlSetReparsePoint,
+                    buffer,
+                    buffer.Length,
+                    IntPtr.Zero,
+                    0,
+                    out _,
+                    IntPtr.Zero))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(
+            SafeFileHandle hDevice,
+            uint dwIoControlCode,
+            byte[] lpInBuffer,
+            int nInBufferSize,
+            IntPtr lpOutBuffer,
+            int nOutBufferSize,
+            out uint lpBytesReturned,
+            IntPtr lpOverlapped);
     }
 }

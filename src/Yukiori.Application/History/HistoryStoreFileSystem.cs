@@ -24,7 +24,7 @@ internal sealed class HistoryStoreFileSystem
     internal const string PrimaryIndexFileName = "index.json";
     internal const string BackupIndexFileName = "index.prev.json";
     internal const string StoreLockFileName = "store.lock";
-    private const string ReparsePointMarkerKey = "Yukiori.History.ReparsePoint";
+    private const string SecurityViolationMarkerKey = "Yukiori.History.SecurityViolation";
 
     private readonly TimeSpan lockTimeout;
     private readonly Func<string, FileAttributes>? effectiveFileAttributeReader;
@@ -81,7 +81,7 @@ internal sealed class HistoryStoreFileSystem
         string full = Path.GetFullPath(path);
         if (!AssetPathSafety.IsPathWithinDirectory(full, RootDirectory))
         {
-            throw new IOException("History store path escapes its configured root directory.");
+            throw CreateSecurityViolationException("History store path escapes its configured root directory.");
         }
 
         RejectReparseAncestors(full);
@@ -99,11 +99,7 @@ internal sealed class HistoryStoreFileSystem
             case ReparsePointCheckStatus.Safe:
                 return;
             case ReparsePointCheckStatus.ReparsePointDetected:
-            {
-                var exception = new IOException("History store refuses to follow symbolic links, junctions, or reparse points.");
-                exception.Data[ReparsePointMarkerKey] = true;
-                throw exception;
-            }
+                throw CreateSecurityViolationException("History store refuses to follow symbolic links, junctions, or reparse points.");
             case ReparsePointCheckStatus.InvalidPath:
                 throw new ArgumentException($"History store path could not be inspected: {check.Error?.Message}", nameof(fullPath), check.Error);
             case ReparsePointCheckStatus.AccessOrIoError:
@@ -114,12 +110,13 @@ internal sealed class HistoryStoreFileSystem
 
                 throw new IOException($"History store path attributes could not be inspected: {check.OffendingPath}");
             default:
-                throw new IOException($"Unexpected reparse point check status '{check.Status}' for path: {fullPath}");
+                throw CreateSecurityViolationException($"Unexpected reparse point check status '{check.Status}' for path: {fullPath}");
         }
     }
 
     public FileStream AcquireStoreLock(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         EnsureStoreDirectoriesSafe();
         string lockPath = LockPath;
         long startTimestamp = Stopwatch.GetTimestamp();
@@ -206,8 +203,8 @@ internal sealed class HistoryStoreFileSystem
         {
             while (true)
             {
-                int remaining = maxBytes - (int)output.Length + 1;
-                int toRead = Math.Min(bufferSize, remaining);
+                long remaining = (long)maxBytes - output.Length + 1;
+                int toRead = (int)Math.Min(bufferSize, remaining);
                 int read = stream.Read(buffer, 0, toRead);
                 if (read == 0)
                 {
@@ -250,7 +247,7 @@ internal sealed class HistoryStoreFileSystem
     }
 
     public static bool IsRecoverableCorruptionException(Exception ex)
-        => !ex.Data.Contains(ReparsePointMarkerKey)
+        => !ex.Data.Contains(SecurityViolationMarkerKey)
             && ex is IOException
                 or InvalidDataException
                 or JsonException
@@ -261,8 +258,15 @@ internal sealed class HistoryStoreFileSystem
                 or OverflowException;
 
     private static bool IsLockContentionException(IOException ex)
-        => !ex.Data.Contains(ReparsePointMarkerKey)
+        => !ex.Data.Contains(SecurityViolationMarkerKey)
             && (ex.HResult & 0xffff) is 11 or 32 or 33 or 35;
+
+    private static IOException CreateSecurityViolationException(string message)
+    {
+        var exception = new IOException(message);
+        exception.Data[SecurityViolationMarkerKey] = true;
+        return exception;
+    }
 
     private static Func<string, FileAttributes>? BuildAdditiveAttributeReader(Func<string, FileAttributes>? customReader)
     {
@@ -271,7 +275,17 @@ internal sealed class HistoryStoreFileSystem
             return null;
         }
 
-        // Additive-only composition: real OS FileAttributes.ReparsePoint can never be masked out by a custom reader.
-        return path => File.GetAttributes(path) | customReader(path);
+        // Additive-only composition: short-circuit immediately on real OS FileAttributes.ReparsePoint
+        // so a custom reader can neither mask it nor hide/downgrade it by throwing an exception.
+        return path =>
+        {
+            FileAttributes realAttributes = File.GetAttributes(path);
+            if ((realAttributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return realAttributes;
+            }
+
+            return realAttributes | customReader(path);
+        };
     }
 }

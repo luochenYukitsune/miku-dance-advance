@@ -18,6 +18,7 @@ internal sealed class HistoryCasObjectStore
     private readonly HistoryStoreFileSystem fs;
     private readonly ProjectHistoryStoreOptions options;
     private readonly AssetHashOptions blobHashOptions;
+    private readonly AssetHashOptions inMemoryBlobHashOptions;
 
     public HistoryCasObjectStore(HistoryStoreFileSystem fs, ProjectHistoryStoreOptions options)
     {
@@ -29,6 +30,11 @@ internal sealed class HistoryCasObjectStore
         blobHashOptions = new AssetHashOptions
         {
             MaxBytes = options.MaxBlobBytes,
+            BufferSize = AssetHashOptions.DefaultBufferSize,
+        };
+        inMemoryBlobHashOptions = new AssetHashOptions
+        {
+            MaxBytes = Math.Min(options.MaxBlobBytes, int.MaxValue),
             BufferSize = AssetHashOptions.DefaultBufferSize,
         };
     }
@@ -93,7 +99,7 @@ internal sealed class HistoryCasObjectStore
         }
 
         using var output = new MemoryStream((int)stream.Length);
-        AssetContentFingerprint actual = AssetContentHasher.ComputeAndCopy(stream, output, blobHashOptions, cancellationToken);
+        AssetContentFingerprint actual = AssetContentHasher.ComputeAndCopy(stream, output, inMemoryBlobHashOptions, cancellationToken);
         fs.EnsureSafeStorePath(path);
 
         if (!StringComparer.Ordinal.Equals(actual.Digest, blobSha256))
@@ -215,12 +221,12 @@ internal sealed class HistoryCasObjectStore
         int uniqueBlobCount = 0;
         long physicalBlobBytes = 0;
 
+        fs.EnsureSafeStorePath(shaRoot);
         if (!Directory.Exists(shaRoot))
         {
             return (0, 0);
         }
 
-        fs.EnsureSafeStorePath(shaRoot);
         foreach (string shardDir in Directory.EnumerateDirectories(shaRoot))
         {
             string shardName = Path.GetFileName(shardDir);
@@ -233,7 +239,8 @@ internal sealed class HistoryCasObjectStore
             foreach (string filePath in Directory.EnumerateFiles(shardDir))
             {
                 string fileName = Path.GetFileName(filePath);
-                if (!AssetContentFingerprint.IsValidSha256Hex(fileName))
+                if (!AssetContentFingerprint.IsValidSha256Hex(fileName)
+                    || !fileName.StartsWith(shardName, StringComparison.Ordinal))
                 {
                     continue;
                 }
