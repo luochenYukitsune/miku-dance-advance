@@ -26,16 +26,11 @@ public sealed partial class EditorSceneInspectorViewModel
     };
 
     internal void ValidateRecoveryContext(EditorRecoverySceneState saved, IReadOnlyList<SceneActorMotion> actors)
-    {
-        if (saved.CameraPose.ParentModelIndex < 0) return;
-        var parent = pmmControls?.ResolveCameraParent(saved.CameraPose)
-            ?? throw EditorRecoverySessionState.Invalid("A recovered parented camera requires its PMM actor and bone provenance.");
-        var actor = actors.SingleOrDefault(item => item.ObjectId == parent.ObjectId);
-        if (actor is null || (uint)parent.BoneIndex >= (uint)actor.Model.Bones.Count
-            || !cameraTargets.TryGetValue(parent.ObjectId, out var target)
-            || (uint)parent.BoneIndex >= (uint)target.Model.Bones.Count)
-            throw EditorRecoverySessionState.Invalid("The recovered camera parent is absent from the project.");
-    }
+        => EditorSceneRecoveryValidator.ValidateCameraParent(
+            saved,
+            pmmControls,
+            actors,
+            objectId => cameraTargets.TryGetValue(objectId, out var target) ? target.Model : null);
 
     /// <summary>Called only after schema, roster and PMM parent validation completes for both editors.</summary>
     internal void RestoreRecoveryState(EditorRecoverySceneState saved)

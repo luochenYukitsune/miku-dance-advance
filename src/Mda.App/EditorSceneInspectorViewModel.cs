@@ -371,54 +371,11 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         if (reloadCamera || reloadLight) DraftChanged();
     }
     internal static bool CameraTracksEqual(IReadOnlyList<VmdCameraKeyframe> a, IReadOnlyList<VmdCameraKeyframe> b)
-    {
-        if (ReferenceEquals(a, b)) return true;
-        if (a.Count != b.Count) return false;
-        for (int i = 0; i < a.Count; i++)
-        {
-            var x = a[i];
-            var y = b[i];
-            if (x.Frame != y.Frame
-                || !x.Distance.Equals(y.Distance)
-                || !x.Interest.Equals(y.Interest)
-                || !x.Rotation.Equals(y.Rotation)
-                || x.ViewAngle != y.ViewAngle
-                || x.Perspective != y.Perspective
-                || !x.Interpolation.SequenceEqual(y.Interpolation))
-                return false;
-        }
-        return true;
-    }
+        => SceneTrackEquality.CameraTracksEqual(a, b);
     internal static bool LightTracksEqual(IReadOnlyList<VmdLightKeyframe> a, IReadOnlyList<VmdLightKeyframe> b)
-    {
-        if (ReferenceEquals(a, b)) return true;
-        if (a.Count != b.Count) return false;
-        for (int i = 0; i < a.Count; i++)
-        {
-            var x = a[i];
-            var y = b[i];
-            if (x.Frame != y.Frame
-                || !x.Color.Equals(y.Color)
-                || !x.Direction.Equals(y.Direction))
-                return false;
-        }
-        return true;
-    }
+        => SceneTrackEquality.LightTracksEqual(a, b);
     internal static bool SelfShadowTracksEqual(IReadOnlyList<VmdSelfShadowKeyframe> a, IReadOnlyList<VmdSelfShadowKeyframe> b)
-    {
-        if (ReferenceEquals(a, b)) return true;
-        if (a.Count != b.Count) return false;
-        for (int i = 0; i < a.Count; i++)
-        {
-            var x = a[i];
-            var y = b[i];
-            if (x.Frame != y.Frame
-                || x.Mode != y.Mode
-                || !x.Distance.Equals(y.Distance))
-                return false;
-        }
-        return true;
-    }
+        => SceneTrackEquality.SelfShadowTracksEqual(a, b);
     private void LoadCamera()
     {
         cameraDraftGeneration++;
