@@ -74,7 +74,7 @@ public static class AssetCatalogQueryEngine
 
         string[] searchTerms = ParseSearchTerms(query.SearchText);
         HashSet<AssetCategory>? categoryFilter = query.Categories is { Count: > 0 } ? new HashSet<AssetCategory>(query.Categories) : null;
-        HashSet<AssetKind>? kindFilter = query.Kinds is { Count: > 0 } ? new HashSet<AssetKind>(query.Kinds) : null;
+        HashSet<LocalAssetKind>? kindFilter = query.Kinds is { Count: > 0 } ? new HashSet<LocalAssetKind>(query.Kinds) : null;
         HashSet<string>? rootFilter = query.RootIds is { Count: > 0 } ? new HashSet<string>(query.RootIds, StringComparer.Ordinal) : null;
         HashSet<AssetAvailabilityStatus>? availabilityFilter = query.AvailabilityFilter is { Count: > 0 }
             ? new HashSet<AssetAvailabilityStatus>(query.AvailabilityFilter)
@@ -170,7 +170,7 @@ public static class AssetCatalogQueryEngine
         if (ContainsNfcIgnoreCase(asset.FileName, nfcTerm)) return true;
         if (ContainsNfcIgnoreCase(asset.RelativePath, nfcTerm)) return true;
         if (ContainsNfcIgnoreCase(asset.AssetId, nfcTerm)) return true;
-        if (asset.Digest.Sha256Hex.Contains(nfcTerm, StringComparison.OrdinalIgnoreCase)) return true;
+        if (asset.Digest.Digest.Contains(nfcTerm, StringComparison.OrdinalIgnoreCase)) return true;
         if (ContainsNfcIgnoreCase(asset.Metadata.Comment, nfcTerm)) return true;
 
         foreach (string tag in asset.Tags)
@@ -210,7 +210,7 @@ public static class AssetCatalogQueryEngine
             AssetCatalogSortField.DisplayName => CompareStringsDeterministic(a.DisplayName, b.DisplayName),
             AssetCatalogSortField.UpdatedAtUtc => a.UpdatedAtUtc.CompareTo(b.UpdatedAtUtc),
             AssetCatalogSortField.AddedAtUtc => a.AddedAtUtc.CompareTo(b.AddedAtUtc),
-            AssetCatalogSortField.ByteLength => a.Digest.ByteLength.CompareTo(b.Digest.ByteLength),
+            AssetCatalogSortField.ByteLength => a.Digest.Length.CompareTo(b.Digest.Length),
             AssetCatalogSortField.AssetId => StringComparer.Ordinal.Compare(a.AssetId, b.AssetId),
             _ => throw new ArgumentOutOfRangeException(nameof(sortField), sortField, $"Unsupported sort field '{sortField}'.")
         };
@@ -239,7 +239,7 @@ public static class AssetCatalogQueryEngine
     private static AssetCatalogFacets BuildFacets(List<AssetRecord> matched)
     {
         var categoryCounts = new SortedDictionary<AssetCategory, int>();
-        var kindCounts = new SortedDictionary<AssetKind, int>();
+        var kindCounts = new SortedDictionary<LocalAssetKind, int>();
         var tagBuckets = new Dictionary<string, (string DisplayKey, int Count)>(StringComparer.OrdinalIgnoreCase);
         var rootCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
         int favoriteCount = 0;

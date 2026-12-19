@@ -44,7 +44,7 @@ public sealed class ManagedAssetVaultTests
             InitialTags = ["character", "v1"]
         }, TestContext.Current.CancellationToken);
         Assert.False(res1.WasDeduplicated);
-        Assert.Equal(shaA, res1.Asset.Digest.Sha256Hex);
+        Assert.Equal(shaA, res1.Asset.Digest.Digest);
         Assert.True(File.Exists(res1.StoredBlobPath));
 
         // 2. Re-import identical bytes under another name -> deduplicated, same AssetId & single blob
@@ -62,7 +62,7 @@ public sealed class ManagedAssetVaultTests
         Assert.False(resB.WasDeduplicated);
         Assert.NotEqual(res1.Asset.AssetId, resB.Asset.AssetId);
         Assert.NotEqual(res1.StoredBlobPath, resB.StoredBlobPath);
-        Assert.Equal(shaB, resB.Asset.Digest.Sha256Hex);
+        Assert.Equal(shaB, resB.Asset.Digest.Digest);
 
         // Verify BOTH blobs coexist intact on disk with exact original bytes
         Assert.Equal(pmxA, File.ReadAllBytes(res1.StoredBlobPath));
@@ -140,14 +140,14 @@ public sealed class ManagedAssetVaultTests
 
         byte[] contentA = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "ContentA", comment: "AAAA");
         byte[] contentB = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "ContentB", comment: "BBBB");
-        AssetContentDigest expectedDigestA = AssetContentDigest.CreateSha256(
+        AssetContentFingerprint expectedDigestA = AssetContentFingerprint.CreateSha256(
             contentA.Length,
             AssetCatalogFileSystem.ComputeBytesSha256Hex(contentA));
 
         string srcFile = Path.Combine(srcDir, "mutated.pmx");
         File.WriteAllBytes(srcFile, contentB); // Source changed to B while caller expects A (simulated TOCTOU)
 
-        string targetBlob = Path.Combine(vaultDir, "blobs", expectedDigestA.Sha256Hex[..2], expectedDigestA.Sha256Hex + ".pmx");
+        string targetBlob = Path.Combine(vaultDir, "blobs", expectedDigestA.Digest[..2], expectedDigestA.Digest + ".pmx");
 
         // B-BLK-1: Pre-rename expectedDigest check MUST throw without creating/polluting targetBlob or leaving .tmp files.
         Assert.Throws<AssetCatalogSecurityException>(() =>
@@ -231,7 +231,7 @@ public sealed class ManagedAssetVaultTests
         Assert.Empty(leftoverBlobs);
 
         // 3. Invalid single-dot extension and illegal dependency extension are rejected before writing blobs.
-        AssetContentDigest sampleDigest = AssetContentDigest.CreateSha256(
+        AssetContentFingerprint sampleDigest = AssetContentFingerprint.CreateSha256(
             pmxBytes.Length,
             AssetCatalogFileSystem.ComputeBytesSha256Hex(pmxBytes));
         Assert.Throws<AssetCatalogSecurityException>(() => vault.GetBlobRelativePath(sampleDigest, "."));

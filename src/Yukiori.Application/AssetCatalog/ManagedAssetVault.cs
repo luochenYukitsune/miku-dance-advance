@@ -40,14 +40,14 @@ public sealed class ManagedAssetVault
         LastScannedAtUtc = timestampUtc ?? DateTimeOffset.UtcNow
     };
 
-    public string GetBlobRelativePath(AssetContentDigest digest, string extension)
+    public string GetBlobRelativePath(AssetContentFingerprint digest, string extension)
     {
         string normalizedExt = NormalizeBlobExtension(extension);
-        string prefix = digest.Sha256Hex[..2];
-        return $"{BlobsDirectoryName}/{prefix}/{digest.Sha256Hex}{normalizedExt}";
+        string prefix = digest.Digest[..2];
+        return $"{BlobsDirectoryName}/{prefix}/{digest.Digest}{normalizedExt}";
     }
 
-    public string GetBlobFullPath(AssetContentDigest digest, string extension)
+    public string GetBlobFullPath(AssetContentFingerprint digest, string extension)
     {
         string rel = GetBlobRelativePath(digest, extension);
         return Path.Combine(VaultDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
@@ -76,13 +76,13 @@ public sealed class ManagedAssetVault
             throw new AssetCatalogSecurityException("Source asset path lies outside the declared source root directory.", canonicalSource);
 
         if (Limits.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalSource, sourceStopAtRoot);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalSource, sourceStopAtRoot, Limits.FileAttributeReader);
 
         if (!File.Exists(canonicalSource))
             throw new FileNotFoundException($"Cannot import missing source asset '{canonicalSource}'.", canonicalSource);
 
         // 1. Verify & hash primary source file (64 KiB streaming + TOCTOU)
-        (AssetContentDigest primaryDigest, DateTimeOffset sourceWriteUtc) =
+        (AssetContentFingerprint primaryDigest, DateTimeOffset sourceWriteUtc) =
             AssetCatalogFileSystem.ComputeFileDigestVerified(canonicalSource, Limits, cancellationToken, stopAtRoot: sourceStopAtRoot);
 
         // 2. Extract read-only metadata & classify every dependency BEFORE creating directories or committing any blob
@@ -131,13 +131,13 @@ public sealed class ManagedAssetVault
         // Ensure vault and blobs directory only AFTER all security, policy, and extension validations pass.
         if (Limits.RejectReparsePoints)
         {
-            AssetCatalogFileSystem.EnsureNoReparsePoints(VaultDirectory, VaultDirectory);
-            AssetCatalogFileSystem.EnsureNoReparsePoints(BlobsDirectory, VaultDirectory);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(VaultDirectory, VaultDirectory, Limits.FileAttributeReader);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(BlobsDirectory, VaultDirectory, Limits.FileAttributeReader);
         }
 
         Directory.CreateDirectory(BlobsDirectory);
         if (Limits.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(BlobsDirectory, VaultDirectory);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(BlobsDirectory, VaultDirectory, Limits.FileAttributeReader);
 
         // 4 & 5. Store primary blob and all resolved dependencies atomically; roll back any newly created blobs on failure.
         var newlyCreatedBlobs = new List<string>();
@@ -159,7 +159,7 @@ public sealed class ManagedAssetVault
             {
                 if (dep.Status == AssetDependencyStatus.Resolved && !string.IsNullOrWhiteSpace(dep.ResolvedFullPath))
                 {
-                    (AssetContentDigest depDigest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
+                    (AssetContentFingerprint depDigest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
                         dep.ResolvedFullPath,
                         Limits,
                         cancellationToken,
@@ -274,7 +274,7 @@ public sealed class ManagedAssetVault
     private bool StoreBlobIdempotent(
         string sourceFullPath,
         string blobFullPath,
-        AssetContentDigest expectedDigest,
+        AssetContentFingerprint expectedDigest,
         string? sourceStopAtRoot,
         CancellationToken cancellationToken)
     {
@@ -307,10 +307,10 @@ public sealed class ManagedAssetVault
 
     private void VerifyExistingBlobDigest(
         string blobFullPath,
-        AssetContentDigest expectedDigest,
+        AssetContentFingerprint expectedDigest,
         CancellationToken cancellationToken)
     {
-        (AssetContentDigest existingDigest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
+        (AssetContentFingerprint existingDigest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
             blobFullPath,
             Limits,
             cancellationToken,
@@ -318,7 +318,7 @@ public sealed class ManagedAssetVault
         if (existingDigest != expectedDigest)
         {
             throw new AssetCatalogIntegrityException(
-                $"Existing vault blob '{blobFullPath}' failed SHA-256 verification (expected {expectedDigest.Sha256Hex}, observed {existingDigest.Sha256Hex}).");
+                $"Existing vault blob '{blobFullPath}' failed SHA-256 verification (expected {expectedDigest.Digest}, observed {existingDigest.Digest}).");
         }
     }
 

@@ -161,13 +161,13 @@ public sealed class AssetCatalogSnapshotStoreTests
             FullPath = Path.Combine(rootPath, "hero.pmx"),
             FileName = "hero.pmx",
             Extension = ".pmx",
-            Kind = AssetKind.ModelPmx,
+            Kind = LocalAssetKind.ModelPmx,
             Category = AssetCategory.Character,
             DisplayName = "Hero",
-            Digest = AssetContentDigest.CreateSha256(3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            Digest = AssetContentFingerprint.CreateSha256(3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
             Metadata = new AssetExtractedMetadata
             {
-                Kind = AssetKind.ModelPmx,
+                Kind = LocalAssetKind.ModelPmx,
                 Category = AssetCategory.Character,
                 DisplayName = "Hero"
             },
@@ -286,7 +286,7 @@ public sealed class AssetCatalogSnapshotStoreTests
               "kind": "FutureHologramV99",
               "category": "FutureCategoryV99",
               "displayName": "Holo",
-              "digest": { "algorithm": "sha256", "byteLength": 3, "sha256Hex": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
+              "digest": { "algorithm": "sha256", "length": 3, "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
               "availability": "FutureQuantumV99",
               "metadata": { "kind": "FutureHologramV99", "category": "FutureCategoryV99", "displayName": "Holo" }
             }

@@ -256,6 +256,12 @@ public static partial class PmaProjectStore
     /// Blob digests are still verified by the normal Load path; this is not an integrity acceptance.</summary>
     public static string InspectPackageFormat(string path, PmaLoadOptions? options = null,
         CancellationToken cancellationToken = default)
+        => InspectPackageMetadata(path, options, cancellationToken).Format;
+
+    /// <summary>Reads and validates a PMA/PMC archive manifest summary by path without extracting blobs
+    /// or constructing models/physics. Blob digests remain verified by the full <see cref="Load"/> path.</summary>
+    public static PmaPackageMetadataSummary InspectPackageMetadata(string path, PmaLoadOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var kind = Path.GetExtension(path).ToLowerInvariant() switch
@@ -264,11 +270,39 @@ public static partial class PmaProjectStore
             ".pmc" => PmaPackageKind.Classic,
             _ => throw new ArgumentException("Native projects require a .pma or .pmc extension.", nameof(path))
         };
-        options ??= new(); options.Validate(); cancellationToken.ThrowIfCancellationRequested();
         using var input = File.OpenRead(PackagePath(path, kind));
-        if (input.Length > options.MaxPackageBytes) throw new InvalidDataException("PMA package exceeds its input budget.");
-        using var zip = new ZipArchive(input, ZipArchiveMode.Read);
-        return ValidateArchive(zip, options, cancellationToken, kind, verifyBlobDigests: false).Format;
+        return InspectPackageMetadata(input, options, cancellationToken, kind);
+    }
+
+    /// <summary>Reads and validates a Modern PMA archive manifest summary from an open readable stream
+    /// without extracting blobs or constructing models/physics.</summary>
+    public static PmaPackageMetadataSummary InspectPackageMetadata(Stream archiveStream, PmaLoadOptions? options = null,
+        CancellationToken cancellationToken = default)
+        => InspectPackageMetadata(archiveStream, options, cancellationToken, PmaPackageKind.Modern);
+
+    internal static PmaPackageMetadataSummary InspectPackageMetadata(Stream archiveStream, PmaLoadOptions? options,
+        CancellationToken cancellationToken, PmaPackageKind kind)
+    {
+        ArgumentNullException.ThrowIfNull(archiveStream);
+        if (!archiveStream.CanRead)
+            throw new ArgumentException("Archive stream must be readable.", nameof(archiveStream));
+        options ??= new(); options.Validate(); cancellationToken.ThrowIfCancellationRequested();
+        if (archiveStream.CanSeek && archiveStream.Length > options.MaxPackageBytes)
+            throw new InvalidDataException("PMA package exceeds its input budget.");
+        using var zip = new ZipArchive(archiveStream, ZipArchiveMode.Read, leaveOpen: true);
+        Manifest manifest = ValidateArchive(zip, options, cancellationToken, kind, verifyBlobDigests: false);
+        string[] modelSources = manifest.Models
+            .Select(m => m.OriginalSourcePath)
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .ToArray();
+        return new PmaPackageMetadataSummary(
+            manifest.Format,
+            manifest.Version,
+            manifest.ProjectSchema,
+            manifest.ProjectId,
+            manifest.Producer,
+            manifest.Files.Length,
+            modelSources);
     }
 
     internal static PmaLoadedProject Load(string path, string cacheDirectory,

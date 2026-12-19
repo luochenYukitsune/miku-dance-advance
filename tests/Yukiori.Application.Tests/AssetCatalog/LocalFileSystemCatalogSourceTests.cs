@@ -62,7 +62,7 @@ public sealed class LocalFileSystemCatalogSourceTests
         Assert.Equal(1, scan3.UpdatedCount);
         Assert.Equal(2, scan3.UnchangedCount);
         AssetRecord heroAfterScan3 = scan3.Snapshot.Assets.Single(a => a.AssetId == hero.AssetId);
-        Assert.Equal(AssetCatalogFileSystem.ComputeBytesSha256Hex(heroV2Bytes), heroAfterScan3.Digest.Sha256Hex);
+        Assert.Equal(AssetCatalogFileSystem.ComputeBytesSha256Hex(heroV2Bytes), heroAfterScan3.Digest.Digest);
         Assert.True(heroAfterScan3.IsFavorite);
         Assert.Contains("idol", heroAfterScan3.Tags);
 

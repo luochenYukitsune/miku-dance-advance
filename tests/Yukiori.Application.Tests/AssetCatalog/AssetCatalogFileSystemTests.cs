@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -26,10 +28,10 @@ public sealed class AssetCatalogFileSystemTests
         Assert.Equal(expectedHex, AssetCatalogFileSystem.ComputeBytesSha256Hex(bytes));
 
         using var ms = new MemoryStream(bytes, writable: false);
-        AssetContentDigest digest = AssetCatalogFileSystem.ComputeStreamDigest(ms, expectedLength: bytes.Length, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Equal(AssetContentDigest.Sha256Algorithm, digest.Algorithm);
-        Assert.Equal(bytes.LongLength, digest.ByteLength);
-        Assert.Equal(expectedHex, digest.Sha256Hex);
+        AssetContentFingerprint digest = AssetCatalogFileSystem.ComputeStreamDigest(ms, expectedLength: bytes.Length, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(AssetContentFingerprint.Sha256Algorithm, digest.Algorithm);
+        Assert.Equal(bytes.LongLength, digest.Length);
+        Assert.Equal(expectedHex, digest.Digest);
     }
 
     [Fact]
@@ -42,9 +44,9 @@ public sealed class AssetCatalogFileSystemTests
 
         using (var ms = new MemoryStream(millionA, writable: false))
         {
-            AssetContentDigest digest = AssetCatalogFileSystem.ComputeStreamDigest(ms, expectedLength: millionA.LongLength, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal(1_000_000L, digest.ByteLength);
-            Assert.Equal(expectedOneMillionA, digest.Sha256Hex);
+            AssetContentFingerprint digest = AssetCatalogFileSystem.ComputeStreamDigest(ms, expectedLength: millionA.LongLength, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(1_000_000L, digest.Length);
+            Assert.Equal(expectedOneMillionA, digest.Digest);
         }
 
         // Exact 64 KiB boundary (-1, 0, +1) on real disk files
@@ -59,9 +61,9 @@ public sealed class AssetCatalogFileSystemTests
             File.WriteAllBytes(file, payload);
 
             string expected = AssetCatalogFileSystem.ComputeBytesSha256Hex(payload);
-            (AssetContentDigest actual, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(file, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.Equal(size, actual.ByteLength);
-            Assert.Equal(expected, actual.Sha256Hex);
+            (AssetContentFingerprint actual, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(file, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(size, actual.Length);
+            Assert.Equal(expected, actual.Digest);
         }
     }
 
@@ -132,13 +134,14 @@ public sealed class AssetCatalogFileSystemTests
         string linkedFile = Path.Combine(linkDir, "item.txt");
         File.WriteAllText(linkedFile, "payload");
 
-        using IDisposable scope = AssetCatalogTestFixtures.SimulateReparsePoints(linkDir);
+        Func<string, FileAttributes> reader = AssetCatalogTestFixtures.CreateReparseAttributeReader(linkDir);
+        var limits = new AssetCatalogLimits { FileAttributeReader = reader };
 
-        Assert.True(AssetCatalogFileSystem.IsReparsePoint(linkDir));
+        Assert.True(AssetCatalogFileSystem.IsReparsePoint(linkDir, reader));
         Assert.Throws<AssetCatalogSecurityException>(() =>
-            AssetCatalogFileSystem.ComputeFileDigestVerified(linkedFile, cancellationToken: TestContext.Current.CancellationToken));
+            AssetCatalogFileSystem.ComputeFileDigestVerified(linkedFile, limits, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Throws<AssetCatalogSecurityException>(() =>
-            AssetCatalogFileSystem.EnsureNoReparsePoints(linkedFile));
+            AssetCatalogFileSystem.EnsureNoReparsePoints(linkedFile, fileAttributeReader: reader));
     }
 
     [Fact]
@@ -187,37 +190,37 @@ public sealed class AssetCatalogFileSystemTests
         string srcFile = ws.SubPath("payload.bin");
         File.WriteAllBytes(srcFile, [1, 2, 3, 4]);
 
-        using (AssetCatalogTestFixtures.SimulateReparsePoints(danglingLink, danglingLock, liveLink))
-        {
-            Assert.True(AssetCatalogFileSystem.IsReparsePoint(danglingLink));
-            Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.EnsureNoReparsePoints(danglingLink));
-            Assert.Throws<AssetCatalogSecurityException>(() =>
-                AssetCatalogFileSystem.EnsureNoReparsePoints(Path.Combine(danglingLink, "nested", "catalog.lock")));
-            Assert.Throws<AssetCatalogSecurityException>(() =>
-                AssetCatalogFileSystem.AcquireCatalogWriteLock(danglingLink, TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken));
-            Assert.False(Directory.Exists(danglingLink));
+        Func<string, FileAttributes> reader = AssetCatalogTestFixtures.CreateReparseAttributeReader(danglingLink, danglingLock, liveLink);
+        var limits = new AssetCatalogLimits { FileAttributeReader = reader };
 
-            // Dangling catalog.lock directly inside an existing directory MUST also be rejected before FileMode.OpenOrCreate.
-            string danglingCatalogDir = Path.GetDirectoryName(danglingLock)!;
-            Directory.CreateDirectory(danglingCatalogDir);
-            Assert.False(File.Exists(danglingLock));
-            Assert.Throws<AssetCatalogSecurityException>(() =>
-                AssetCatalogFileSystem.AcquireCatalogWriteLock(danglingCatalogDir, TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken));
-            Assert.False(File.Exists(danglingLock));
+        Assert.True(AssetCatalogFileSystem.IsReparsePoint(danglingLink, reader));
+        Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.EnsureNoReparsePoints(danglingLink, fileAttributeReader: reader));
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.EnsureNoReparsePoints(Path.Combine(danglingLink, "nested", "catalog.lock"), fileAttributeReader: reader));
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.AcquireCatalogWriteLock(danglingLink, TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken, fileAttributeReader: reader));
+        Assert.False(Directory.Exists(danglingLink));
 
-            // A-BLK-2: Live reparse-point ancestor MUST be rejected BEFORE Directory.CreateDirectory creates child directories.
-            Assert.Throws<AssetCatalogSecurityException>(() =>
-                AssetCatalogFileSystem.WriteBytesAtomically(Path.Combine(liveLink, "sub_write", "out.json"), [1, 2, 3]));
-            Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_write")));
+        // Dangling catalog.lock directly inside an existing directory MUST also be rejected before FileMode.OpenOrCreate.
+        string danglingCatalogDir = Path.GetDirectoryName(danglingLock)!;
+        Directory.CreateDirectory(danglingCatalogDir);
+        Assert.False(File.Exists(danglingLock));
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.AcquireCatalogWriteLock(danglingCatalogDir, TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken, fileAttributeReader: reader));
+        Assert.False(File.Exists(danglingLock));
 
-            Assert.Throws<AssetCatalogSecurityException>(() =>
-                AssetCatalogFileSystem.CopyFileAtomicallyWithDigest(srcFile, Path.Combine(liveLink, "sub_copy", "out.bin"), cancellationToken: TestContext.Current.CancellationToken));
-            Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_copy")));
+        // A-BLK-2: Live reparse-point ancestor MUST be rejected BEFORE Directory.CreateDirectory creates child directories.
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.WriteBytesAtomically(Path.Combine(liveLink, "sub_write", "out.json"), [1, 2, 3], fileAttributeReader: reader));
+        Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_write")));
 
-            Assert.Throws<AssetCatalogSecurityException>(() =>
-                AssetCatalogFileSystem.AcquireCatalogWriteLock(Path.Combine(liveLink, "sub_lock"), TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken));
-            Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_lock")));
-        }
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.CopyFileAtomicallyWithDigest(srcFile, Path.Combine(liveLink, "sub_copy", "out.bin"), limits, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_copy")));
+
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.AcquireCatalogWriteLock(Path.Combine(liveLink, "sub_lock"), TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken, fileAttributeReader: reader));
+        Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_lock")));
 
         // When OS permits unprivileged file symlinks (POSIX or Windows Developer Mode), also verify real OS dangling symlink detection.
         string osDanglingLink = ws.SubPath("os-dangling.link");
@@ -252,29 +255,32 @@ public sealed class AssetCatalogFileSystemTests
         byte[] payload = Encoding.UTF8.GetBytes("bounded-root-content");
         File.WriteAllBytes(dataFile, payload);
 
-        using IDisposable scope = AssetCatalogTestFixtures.SimulateReparsePoints(hostAncestor, innerLink);
+        Func<string, FileAttributes> reader = AssetCatalogTestFixtures.CreateReparseAttributeReader(hostAncestor, innerLink);
+        var limits = new AssetCatalogLimits { FileAttributeReader = reader };
 
         // Without stopAtRoot, hostAncestor reparse point IS detected.
-        Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.EnsureNoReparsePoints(dataFile));
+        Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.EnsureNoReparsePoints(dataFile, fileAttributeReader: reader));
 
         // With stopAtRoot set to managedRoot, host-level ancestor symlink is NOT misclassified as an attack.
-        AssetCatalogFileSystem.EnsureNoReparsePoints(dataFile, stopAtRoot: managedRoot);
-        (AssetContentDigest digest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
+        AssetCatalogFileSystem.EnsureNoReparsePoints(dataFile, stopAtRoot: managedRoot, fileAttributeReader: reader);
+        (AssetContentFingerprint digest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
             dataFile,
+            limits,
             cancellationToken: TestContext.Current.CancellationToken,
             stopAtRoot: managedRoot);
-        Assert.Equal(AssetCatalogFileSystem.ComputeBytesSha256Hex(payload), digest.Sha256Hex);
-        Assert.Equal(payload, AssetCatalogFileSystem.ReadBoundedBytes(dataFile, 1024, stopAtRoot: managedRoot));
+        Assert.Equal(AssetCatalogFileSystem.ComputeBytesSha256Hex(payload), digest.Digest);
+        Assert.Equal(payload, AssetCatalogFileSystem.ReadBoundedBytes(dataFile, 1024, stopAtRoot: managedRoot, fileAttributeReader: reader));
 
         string writeTarget = Path.Combine(managedRoot, "sub", "written.json");
-        AssetCatalogFileSystem.WriteBytesAtomically(writeTarget, payload, stopAtRoot: managedRoot);
+        AssetCatalogFileSystem.WriteBytesAtomically(writeTarget, payload, stopAtRoot: managedRoot, fileAttributeReader: reader);
         Assert.Equal(payload, File.ReadAllBytes(writeTarget));
 
         using (CatalogWriteLock writeLock = AssetCatalogFileSystem.AcquireCatalogWriteLock(
             managedRoot,
             TimeSpan.FromMilliseconds(200),
             cancellationToken: TestContext.Current.CancellationToken,
-            stopAtRoot: managedRoot))
+            stopAtRoot: managedRoot,
+            fileAttributeReader: reader))
         {
             Assert.True(File.Exists(writeLock.LockFilePath));
         }
@@ -282,7 +288,7 @@ public sealed class AssetCatalogFileSystemTests
         // An inner reparse point BELOW stopAtRoot MUST still be rejected.
         string innerEscape = Path.Combine(innerLink, "item.bin");
         Assert.Throws<AssetCatalogSecurityException>(() =>
-            AssetCatalogFileSystem.EnsureNoReparsePoints(innerEscape, stopAtRoot: managedRoot));
+            AssetCatalogFileSystem.EnsureNoReparsePoints(innerEscape, stopAtRoot: managedRoot, fileAttributeReader: reader));
     }
 
     [Fact]
@@ -292,14 +298,17 @@ public sealed class AssetCatalogFileSystemTests
         var secEx = new AssetCatalogSecurityException("blocked", "/bad");
         Assert.Null(secEx.InnerException);
 
-        // A-NBLK-1: AssetContentDigest round-trips via [JsonConstructor] and rejects invalid hex under default STJ.
-        var validDigest = AssetContentDigest.CreateSha256(3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        // Unified 4D+4E AssetContentFingerprint round-trips via [JsonConstructor] and rejects invalid hex under default STJ.
+        var validDigest = AssetContentFingerprint.CreateSha256(3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         string json = JsonSerializer.Serialize(validDigest);
-        AssetContentDigest deserialized = JsonSerializer.Deserialize<AssetContentDigest>(json);
+        AssetContentFingerprint deserialized = JsonSerializer.Deserialize<AssetContentFingerprint>(json);
         Assert.Equal(validDigest, deserialized);
 
         Assert.Throws<ArgumentException>(() =>
-            JsonSerializer.Deserialize<AssetContentDigest>("{\"Algorithm\":\"sha256\",\"ByteLength\":3,\"Sha256Hex\":\"not-valid\"}"));
+            JsonSerializer.Deserialize<AssetContentFingerprint>("{\"Algorithm\":\"sha256\",\"Length\":3,\"Digest\":\"not-valid\"}"));
+
+        // Assembly encapsulation guard: Yukiori.Application MUST NOT expose InternalsVisibleTo to test assemblies.
+        Assert.Empty(typeof(LocalAssetCatalogEngine).Assembly.GetCustomAttributes<InternalsVisibleToAttribute>());
 
         // A-NBLK-4: Win32 device prefixes and NTFS ADS colons rejected by NormalizeFullPath.
         Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.NormalizeFullPath(@"\\?\C:\temp\a.png"));

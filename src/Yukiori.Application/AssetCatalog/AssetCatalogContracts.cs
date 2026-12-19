@@ -4,11 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.Json.Serialization;
-
-[assembly: InternalsVisibleTo("Yukiori.Application.Tests")]
+using Yukiori.Application.Assets;
 
 namespace Yukiori.Application.AssetCatalog;
 
@@ -19,19 +16,17 @@ public static class AssetCatalogSchema
     public const int CurrentSchemaVersion = 1;
     public const int MaxSupportedReaderVersion = 1;
     public const int DefaultMaxSnapshotBytes = 16 * 1024 * 1024;
-    public const long DefaultMaxAssetFileBytes = 256L * 1024 * 1024;
-    public const int DefaultHashBufferSize = 64 * 1024;
-    public const int MinHashBufferSize = 4 * 1024;
-    public const int MaxHashBufferSize = 1024 * 1024;
+    public const long DefaultMaxAssetFileBytes = AssetHashOptions.DefaultMaxBytes;
+    public const int DefaultHashBufferSize = AssetHashOptions.DefaultBufferSize;
+    public const int MinHashBufferSize = AssetHashOptions.MinBufferSize;
+    public const int MaxHashBufferSize = AssetHashOptions.MaxBufferSize;
     public const int DefaultMaxScannedFiles = 50_000;
-    public const int DefaultMaxHashedCandidates = 256;
-    public const long DefaultMaxHashedBytes = 2L * 1024 * 1024 * 1024;
     public const int DefaultMaxRetainedSnapshots = 16;
     public const int DefaultPageSize = 50;
     public const int MaxPageSize = 1_000;
 }
 
-public enum AssetKind
+public enum LocalAssetKind
 {
     Unknown,
     ModelPmx,
@@ -122,17 +117,6 @@ public enum MissingDependencyPolicy
     ImportWithMissingDiagnostics
 }
 
-public enum AssetRelocationStatus
-{
-    Resolved,
-    Unchanged,
-    Missing,
-    Ambiguous,
-    Contested,
-    SecurityRejected,
-    BudgetExceeded
-}
-
 public enum AssetCatalogSortField
 {
     DisplayName,
@@ -148,58 +132,6 @@ public enum AssetCatalogSortDirection
     Descending
 }
 
-public enum AssetDriftStatus
-{
-    Healthy,
-    OfflineRoot,
-    Missing,
-    ContentDrifted,
-    DependencyDrifted,
-    SecurityRejected
-}
-
-/// <summary>Immutable content digest pairing exact byte length with lowercase 64-hex SHA-256.</summary>
-public readonly record struct AssetContentDigest
-{
-    public const string Sha256Algorithm = "sha256";
-
-    public string Algorithm { get; }
-    public long ByteLength { get; }
-    public string Sha256Hex { get; }
-
-    [JsonConstructor]
-    public AssetContentDigest(string algorithm, long byteLength, string sha256Hex)
-    {
-        if (!string.Equals(algorithm, Sha256Algorithm, StringComparison.Ordinal))
-            throw new ArgumentException($"Unsupported digest algorithm '{algorithm}'. Expected '{Sha256Algorithm}'.", nameof(algorithm));
-        if (byteLength < 0)
-            throw new ArgumentOutOfRangeException(nameof(byteLength), byteLength, "ByteLength must be non-negative.");
-        if (!IsValidSha256Hex(sha256Hex))
-            throw new ArgumentException("Sha256Hex must be a 64-character lowercase hexadecimal string.", nameof(sha256Hex));
-
-        Algorithm = algorithm;
-        ByteLength = byteLength;
-        Sha256Hex = sha256Hex;
-    }
-
-    public static AssetContentDigest CreateSha256(long byteLength, string sha256Hex) =>
-        new(Sha256Algorithm, byteLength, sha256Hex);
-
-    public static bool IsValidSha256Hex(string? value)
-    {
-        if (value is null || value.Length != 64)
-            return false;
-
-        foreach (char c in value)
-        {
-            if (c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
-                return false;
-        }
-
-        return true;
-    }
-}
-
 /// <summary>Bounded resource, concurrency, and security configuration derived portably from host capabilities.</summary>
 public sealed record AssetCatalogLimits
 {
@@ -208,12 +140,15 @@ public sealed record AssetCatalogLimits
     public long MaxAssetFileBytes { get; init; } = AssetCatalogSchema.DefaultMaxAssetFileBytes;
     public int MaxSnapshotBytes { get; init; } = AssetCatalogSchema.DefaultMaxSnapshotBytes;
     public int MaxScannedFiles { get; init; } = AssetCatalogSchema.DefaultMaxScannedFiles;
-    public int MaxHashedCandidates { get; init; } = AssetCatalogSchema.DefaultMaxHashedCandidates;
-    public long MaxHashedBytes { get; init; } = AssetCatalogSchema.DefaultMaxHashedBytes;
     public int MaxRetainedSnapshots { get; init; } = AssetCatalogSchema.DefaultMaxRetainedSnapshots;
     public int HashBufferSize { get; init; } = AssetCatalogSchema.DefaultHashBufferSize;
     public int MaxConcurrency { get; init; } = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
     public bool RejectReparsePoints { get; init; } = true;
+
+    /// <summary>Optional custom file-attribute reader delegated to <see cref="AssetPathSafety"/> for reparse-point checks.
+    /// Defaults to <see cref="File.GetAttributes(string)"/> when null.</summary>
+    public Func<string, FileAttributes>? FileAttributeReader { get; init; }
+
     public TimeSpan LockTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     public void Validate()
@@ -224,10 +159,6 @@ public sealed record AssetCatalogLimits
             throw new ArgumentOutOfRangeException(nameof(MaxSnapshotBytes), MaxSnapshotBytes, "MaxSnapshotBytes must be between 64 B and 256 MiB.");
         if (MaxScannedFiles <= 0)
             throw new ArgumentOutOfRangeException(nameof(MaxScannedFiles), MaxScannedFiles, "MaxScannedFiles must be positive.");
-        if (MaxHashedCandidates <= 0)
-            throw new ArgumentOutOfRangeException(nameof(MaxHashedCandidates), MaxHashedCandidates, "MaxHashedCandidates must be positive.");
-        if (MaxHashedBytes <= 0)
-            throw new ArgumentOutOfRangeException(nameof(MaxHashedBytes), MaxHashedBytes, "MaxHashedBytes must be positive.");
         if (MaxRetainedSnapshots < 2)
             throw new ArgumentOutOfRangeException(nameof(MaxRetainedSnapshots), MaxRetainedSnapshots, "MaxRetainedSnapshots must be at least 2 to preserve current and previous snapshots.");
         if (HashBufferSize is < AssetCatalogSchema.MinHashBufferSize or > AssetCatalogSchema.MaxHashBufferSize)
@@ -259,13 +190,13 @@ public sealed record AssetDependencyRecord
     public string? TargetAssetId { get; init; }
     public required AssetDependencyKind Kind { get; init; }
     public required AssetDependencyStatus Status { get; init; }
-    public AssetContentDigest? ExpectedDigest { get; init; }
+    public AssetContentFingerprint? ExpectedDigest { get; init; }
     public string? Diagnostic { get; init; }
 }
 
 public sealed record AssetExtractedMetadata
 {
-    public required AssetKind Kind { get; init; }
+    public required LocalAssetKind Kind { get; init; }
     public required AssetCategory Category { get; init; }
     public required string DisplayName { get; init; }
     public string? SecondaryName { get; init; }
@@ -295,11 +226,11 @@ public sealed record AssetRecord
     public required string FullPath { get; init; }
     public required string FileName { get; init; }
     public required string Extension { get; init; }
-    public required AssetKind Kind { get; init; }
+    public required LocalAssetKind Kind { get; init; }
     public required AssetCategory Category { get; init; }
     public required string DisplayName { get; init; }
     public string? SecondaryName { get; init; }
-    public required AssetContentDigest Digest { get; init; }
+    public required AssetContentFingerprint Digest { get; init; }
     public DateTimeOffset LastWriteTimeUtc { get; init; }
     public AssetAvailabilityStatus Availability { get; init; } = AssetAvailabilityStatus.Available;
     public IReadOnlyList<string> Tags { get; init; } = [];
@@ -319,8 +250,8 @@ public sealed record ProjectAssetReferenceRecord
     public required string ActorSlotId { get; init; }
     public required string ActorDisplayName { get; init; }
     public required string AssetId { get; init; }
-    public required AssetContentDigest ExpectedDigest { get; init; }
-    public IReadOnlyDictionary<string, AssetContentDigest>? ExpectedDependencyDigests { get; init; }
+    public required AssetContentFingerprint ExpectedDigest { get; init; }
+    public IReadOnlyDictionary<string, AssetContentFingerprint>? ExpectedDependencyDigests { get; init; }
     public DateTimeOffset RegisteredAtUtc { get; init; }
     public IReadOnlyDictionary<string, JsonElement>? Extensions { get; init; }
 }
@@ -412,7 +343,7 @@ public sealed record AssetCatalogQuery
 {
     public string? SearchText { get; init; }
     public IReadOnlyList<AssetCategory>? Categories { get; init; }
-    public IReadOnlyList<AssetKind>? Kinds { get; init; }
+    public IReadOnlyList<LocalAssetKind>? Kinds { get; init; }
     public IReadOnlyList<string>? RequiredTags { get; init; }
     public bool FavoritesOnly { get; init; }
     public IReadOnlyList<string>? RootIds { get; init; }
@@ -425,7 +356,7 @@ public sealed record AssetCatalogQuery
 
 public sealed record AssetCatalogFacets(
     IReadOnlyDictionary<AssetCategory, int> CategoryCounts,
-    IReadOnlyDictionary<AssetKind, int> KindCounts,
+    IReadOnlyDictionary<LocalAssetKind, int> KindCounts,
     IReadOnlyDictionary<string, int> TagCounts,
     IReadOnlyDictionary<string, int> RootCounts,
     int FavoriteCount,
@@ -458,23 +389,49 @@ public sealed record DirectoryMigrationResult(
     IReadOnlyList<string> MismatchedAssetIds,
     IReadOnlyList<string> Diagnostics);
 
-public sealed record AssetRelocationResult(
-    string AssetId,
-    AssetRelocationStatus Status,
-    string? ResolvedPath,
-    IReadOnlyList<string> Candidates,
+/// <summary>Verification verdict for a single asset dependency delegated to 4D+4E <see cref="AssetChangeDetector"/>.</summary>
+public sealed record CatalogDependencyVerification(
+    string RelativePath,
+    bool IsSecurityRejected,
+    AssetChangeDetectionResult? Result,
     string? Diagnostic);
 
-public sealed record AssetDriftDiagnosis(
+/// <summary>
+/// Cross-project catalog reference verification pairing catalog root availability with 4D+4E
+/// <see cref="AssetChangeDetectionResult"/> verdicts produced by <see cref="AssetChangeDetector"/>.
+/// </summary>
+public sealed record CatalogProjectReferenceVerification(
     string AssetId,
     string? ProjectId,
     string? ActorSlotId,
-    AssetDriftStatus Status,
-    string ExpectedPath,
-    AssetContentDigest ExpectedDigest,
-    AssetContentDigest? ObservedDigest,
-    string? AffectedDependencyRelativePath,
-    string? Diagnostic);
+    bool IsRootOffline,
+    bool IsSecurityRejected,
+    AssetChangeDetectionResult? PrimaryResult,
+    IReadOnlyList<CatalogDependencyVerification> DependencyResults,
+    string? Diagnostic)
+{
+    public bool IsHealthy =>
+        !IsRootOffline &&
+        !IsSecurityRejected &&
+        PrimaryResult?.State == AssetChangeState.Unchanged &&
+        DependencyResults.All(d => !d.IsSecurityRejected && d.Result?.State == AssetChangeState.Unchanged);
+}
+
+/// <summary>
+/// Two-phase catalog asset relocation plan produced by delegating to 4D+4E <see cref="AssetRelocationPlanner"/>,
+/// mapping each planned <see cref="StableAssetId"/> back to its catalog <see cref="AssetRecord.AssetId"/>.
+/// </summary>
+public sealed record CatalogRelocationPlanResult(
+    AssetRelocationPlan Plan,
+    IReadOnlyDictionary<StableAssetId, string> AssetIdsByStableId,
+    IReadOnlyDictionary<string, StableAssetId> StableIdsByAssetId,
+    IReadOnlyList<string> SearchRoots);
+
+/// <summary>Result of committing an explicitly confirmed 4D+4E relocation plan into the local asset catalog snapshot.</summary>
+public sealed record CatalogRelocationCommitResult(
+    AssetRelocationCommitResult CommitResult,
+    AssetCatalogSnapshot Snapshot,
+    IReadOnlyList<string> RelocatedAssetIds);
 
 public sealed record ProjectAssetUsageReport(
     string AssetId,

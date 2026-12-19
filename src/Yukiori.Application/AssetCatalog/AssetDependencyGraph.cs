@@ -8,7 +8,9 @@ namespace Yukiori.Application.AssetCatalog;
 
 /// <summary>
 /// Forward and reverse dependency graph, PMD common built-in toon and EMM reserved-keyword classifiers,
-/// hash-verified directory migration, and bounded single-asset/batch relocation with strict ambiguity rejection.
+/// and hash-verified catalog-root directory prefix migration.
+/// Single-project / missing-asset search and relocation planning is delegated to 4D+4E
+/// <see cref="Assets.AssetRelocationPlanner"/> via <see cref="LocalAssetCatalogEngine.PlanAssetRelocation"/>.
 /// </summary>
 public sealed class AssetDependencyGraph
 {
@@ -179,7 +181,7 @@ public sealed class AssetDependencyGraph
         string canonicalNew = AssetCatalogFileSystem.NormalizeFullPath(newDirectoryPrefix);
 
         if (effective.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalNew);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalNew, fileAttributeReader: effective.FileAttributeReader);
         if (!Directory.Exists(canonicalNew))
             throw new DirectoryNotFoundException($"Migration target directory does not exist: '{canonicalNew}'.");
 
@@ -195,7 +197,7 @@ public sealed class AssetDependencyGraph
             {
                 string rewrittenRoot = RewritePrefix(root.RootPath, canonicalOld, canonicalNew);
                 if (effective.RejectReparsePoints)
-                    AssetCatalogFileSystem.EnsureNoReparsePoints(rewrittenRoot, canonicalNew);
+                    AssetCatalogFileSystem.EnsureNoReparsePoints(rewrittenRoot, canonicalNew, effective.FileAttributeReader);
 
                 updatedRoots.Add(root with
                 {
@@ -227,7 +229,7 @@ public sealed class AssetDependencyGraph
             {
                 // Enforce reparse-point check BEFORE File.Exists so dangling symlinks/junctions are rejected as SecurityRejected.
                 if (effective.RejectReparsePoints)
-                    AssetCatalogFileSystem.EnsureNoReparsePoints(candidateNewPath, canonicalNew);
+                    AssetCatalogFileSystem.EnsureNoReparsePoints(candidateNewPath, canonicalNew, effective.FileAttributeReader);
 
                 if (!File.Exists(candidateNewPath))
                 {
@@ -237,7 +239,7 @@ public sealed class AssetDependencyGraph
                     continue;
                 }
 
-                (AssetContentDigest observedDigest, DateTimeOffset writeUtc) =
+                (AssetContentFingerprint observedDigest, DateTimeOffset writeUtc) =
                     AssetCatalogFileSystem.ComputeFileDigestVerified(
                         candidateNewPath,
                         effective,
@@ -248,7 +250,7 @@ public sealed class AssetDependencyGraph
                 {
                     mismatchedIds.Add(asset.AssetId);
                     diagnostics.Add(
-                        $"Migration rejected silent rebind for asset '{asset.AssetId}': target SHA-256 '{observedDigest.Sha256Hex}' differs from expected '{asset.Digest.Sha256Hex}'.");
+                        $"Migration rejected silent rebind for asset '{asset.AssetId}': target SHA-256 '{observedDigest.Digest}' differs from expected '{asset.Digest.Digest}'.");
                     updatedAssets.Add(asset with { Availability = AssetAvailabilityStatus.Modified });
                     continue;
                 }
@@ -277,7 +279,7 @@ public sealed class AssetDependencyGraph
                         {
                             try
                             {
-                                AssetCatalogFileSystem.EnsureNoReparsePoints(newDepPath, canonicalNew);
+                                AssetCatalogFileSystem.EnsureNoReparsePoints(newDepPath, canonicalNew, effective.FileAttributeReader);
                             }
                             catch (AssetCatalogSecurityException secEx)
                             {
@@ -345,271 +347,6 @@ public sealed class AssetDependencyGraph
             missingIds,
             mismatchedIds,
             diagnostics);
-    }
-
-    /// <summary>
-    /// Relocates a single missing asset across explicit <paramref name="searchRoots"/> using two-stage filtering
-    /// (extension + exact byte length pre-filter, then bounded streaming SHA-256 verification).
-    /// Rejects ambiguity when 2 or more exact content matches exist and never silently guesses.
-    /// </summary>
-    public static AssetRelocationResult RelocateSingleAsset(
-        AssetRecord asset,
-        IReadOnlyList<string> searchRoots,
-        AssetCatalogLimits? limits = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(asset);
-        ArgumentNullException.ThrowIfNull(searchRoots);
-
-        AssetCatalogLimits effective = limits ?? AssetCatalogLimits.Default;
-        effective.Validate();
-
-        if (searchRoots.Count == 0)
-            return new AssetRelocationResult(asset.AssetId, AssetRelocationStatus.Missing, null, [], "No search roots supplied.");
-
-        var normalizedRoots = new List<string>(searchRoots.Count);
-        var seenRoots = new HashSet<string>(AssetCatalogFileSystem.PathComparer);
-        foreach (string rawRoot in searchRoots)
-        {
-            if (string.IsNullOrWhiteSpace(rawRoot))
-                continue;
-
-            string canonical = AssetCatalogFileSystem.NormalizeFullPath(rawRoot);
-            if (effective.RejectReparsePoints)
-            {
-                try
-                {
-                    AssetCatalogFileSystem.EnsureNoReparsePoints(canonical);
-                }
-                catch (AssetCatalogSecurityException secEx)
-                {
-                    return new AssetRelocationResult(
-                        asset.AssetId,
-                        AssetRelocationStatus.SecurityRejected,
-                        null,
-                        [],
-                        $"Search root '{canonical}' failed reparse-point check: {secEx.Message}");
-                }
-            }
-
-            if (!Directory.Exists(canonical))
-                continue;
-
-            if (seenRoots.Add(canonical))
-                normalizedRoots.Add(canonical);
-        }
-
-        int scannedFiles = 0;
-        int hashedCandidates = 0;
-        long hashedBytes = 0;
-        var exactMatches = new List<string>();
-        var seenCandidatePaths = new HashSet<string>(AssetCatalogFileSystem.PathComparer);
-
-        foreach (string rootDir in normalizedRoots)
-        {
-            var stack = new Stack<string>();
-            stack.Push(rootDir);
-
-            while (stack.Count > 0)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                string dir = stack.Pop();
-
-                string[] subDirs;
-                try
-                {
-                    subDirs = Directory.GetDirectories(dir);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    continue;
-                }
-
-                Array.Sort(subDirs, AssetCatalogFileSystem.PathComparer);
-                for (int i = subDirs.Length - 1; i >= 0; i--)
-                {
-                    if (effective.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(subDirs[i]))
-                        continue;
-
-                    stack.Push(subDirs[i]);
-                }
-
-                string[] files;
-                try
-                {
-                    files = Directory.GetFiles(dir);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    continue;
-                }
-
-                Array.Sort(files, AssetCatalogFileSystem.PathComparer);
-                foreach (string filePath in files)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    scannedFiles++;
-                    if (scannedFiles > effective.MaxScannedFiles)
-                    {
-                        return new AssetRelocationResult(
-                            asset.AssetId,
-                            AssetRelocationStatus.BudgetExceeded,
-                            null,
-                            exactMatches,
-                            $"Relocation exceeded MaxScannedFiles ({effective.MaxScannedFiles}).");
-                    }
-
-                    if (effective.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(filePath))
-                        continue;
-
-                    string canonicalFile = AssetCatalogFileSystem.NormalizeFullPath(filePath);
-                    if (!seenCandidatePaths.Add(canonicalFile))
-                        continue;
-
-                    if (!string.IsNullOrEmpty(asset.Extension) &&
-                        !string.Equals(Path.GetExtension(canonicalFile), asset.Extension, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    long length;
-                    try
-                    {
-                        var info = new FileInfo(canonicalFile);
-                        if (!info.Exists)
-                            continue;
-                        length = info.Length;
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        continue;
-                    }
-
-                    // Stage 1: fast exact byte-length filter before any disk hashing
-                    if (length != asset.Digest.ByteLength)
-                        continue;
-
-                    // Stage 2: bounded streaming SHA-256 verification
-                    hashedCandidates++;
-                    if (hashedCandidates > effective.MaxHashedCandidates)
-                    {
-                        return new AssetRelocationResult(
-                            asset.AssetId,
-                            AssetRelocationStatus.BudgetExceeded,
-                            null,
-                            exactMatches,
-                            $"Relocation exceeded MaxHashedCandidates ({effective.MaxHashedCandidates}).");
-                    }
-
-                    if (length > effective.MaxHashedBytes - hashedBytes)
-                    {
-                        return new AssetRelocationResult(
-                            asset.AssetId,
-                            AssetRelocationStatus.BudgetExceeded,
-                            null,
-                            exactMatches,
-                            $"Relocation exceeded MaxHashedBytes ({effective.MaxHashedBytes}).");
-                    }
-
-                    try
-                    {
-                        (AssetContentDigest digest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
-                            canonicalFile,
-                            effective,
-                            cancellationToken,
-                            stopAtRoot: rootDir);
-                        hashedBytes += digest.ByteLength;
-
-                        if (digest == asset.Digest)
-                        {
-                            exactMatches.Add(canonicalFile);
-                            if (exactMatches.Count >= 2)
-                            {
-                                exactMatches.Sort(AssetCatalogFileSystem.PathComparer);
-                                return new AssetRelocationResult(
-                                    asset.AssetId,
-                                    AssetRelocationStatus.Ambiguous,
-                                    null,
-                                    exactMatches,
-                                    $"Ambiguous relocation: found {exactMatches.Count} identical content candidates for asset '{asset.AssetId}'.");
-                            }
-                        }
-                    }
-                    catch (Exception ex) when (ex is AssetCatalogSecurityException or IOException or InvalidDataException)
-                    {
-                        continue;
-                    }
-                }
-            }
-        }
-
-        if (exactMatches.Count == 1)
-        {
-            return new AssetRelocationResult(
-                asset.AssetId,
-                AssetRelocationStatus.Resolved,
-                exactMatches[0],
-                exactMatches,
-                null);
-        }
-
-        return new AssetRelocationResult(
-            asset.AssetId,
-            AssetRelocationStatus.Missing,
-            null,
-            [],
-            $"No matching content found for asset '{asset.AssetId}' across {normalizedRoots.Count} search root(s).");
-    }
-
-    /// <summary>
-    /// Relocates multiple missing assets and flags <see cref="AssetRelocationStatus.Contested"/> when
-    /// distinct assets compete for the same single physical file path.
-    /// </summary>
-    public static IReadOnlyList<AssetRelocationResult> RelocateAssetsBatch(
-        IReadOnlyList<AssetRecord> assets,
-        IReadOnlyList<string> searchRoots,
-        AssetCatalogLimits? limits = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(assets);
-        var individual = new List<AssetRelocationResult>(assets.Count);
-        var targetClaimants = new Dictionary<string, HashSet<string>>(AssetCatalogFileSystem.PathComparer);
-
-        foreach (AssetRecord asset in assets)
-        {
-            AssetRelocationResult result = RelocateSingleAsset(asset, searchRoots, limits, cancellationToken);
-            individual.Add(result);
-            if (result.Status == AssetRelocationStatus.Resolved && !string.IsNullOrEmpty(result.ResolvedPath))
-            {
-                if (!targetClaimants.TryGetValue(result.ResolvedPath, out HashSet<string>? claimants))
-                {
-                    claimants = new HashSet<string>(StringComparer.Ordinal);
-                    targetClaimants[result.ResolvedPath] = claimants;
-                }
-
-                claimants.Add(result.AssetId);
-            }
-        }
-
-        for (int i = 0; i < individual.Count; i++)
-        {
-            AssetRelocationResult r = individual[i];
-            if (r.Status == AssetRelocationStatus.Resolved &&
-                !string.IsNullOrEmpty(r.ResolvedPath) &&
-                targetClaimants.TryGetValue(r.ResolvedPath, out HashSet<string>? claimants) &&
-                claimants.Count > 1)
-            {
-                individual[i] = new AssetRelocationResult(
-                    r.AssetId,
-                    AssetRelocationStatus.Contested,
-                    null,
-                    r.Candidates,
-                    $"Contested target '{r.ResolvedPath}' claimed by {claimants.Count} distinct missing assets.");
-            }
-        }
-
-        return individual;
     }
 
     private static string RewritePrefix(string fullPath, string oldPrefix, string newPrefix)

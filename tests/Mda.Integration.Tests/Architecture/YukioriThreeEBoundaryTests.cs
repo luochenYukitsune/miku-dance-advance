@@ -209,6 +209,16 @@ public sealed class YukioriThreeEBoundaryTests
 
     private static readonly string[] ProjectFiles =
     [
+        "AssetCatalog/AssetCatalogContracts.cs",
+        "AssetCatalog/AssetCatalogFileSystem.cs",
+        "AssetCatalog/AssetCatalogQueryEngine.cs",
+        "AssetCatalog/AssetCatalogSnapshotStore.cs",
+        "AssetCatalog/AssetDependencyGraph.cs",
+        "AssetCatalog/AssetMetadataExtractor.cs",
+        "AssetCatalog/IAssetCatalogSource.cs",
+        "AssetCatalog/LocalAssetCatalogEngine.cs",
+        "AssetCatalog/LocalFileSystemCatalogSource.cs",
+        "AssetCatalog/ManagedAssetVault.cs",
         "AssetContentHasher.cs",
         "AssetPathSafety.cs",
         "Assets/AssetChangeDetector.cs",

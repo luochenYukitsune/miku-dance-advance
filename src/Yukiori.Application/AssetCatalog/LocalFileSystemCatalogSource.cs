@@ -8,6 +8,13 @@ using System.Collections.Concurrent;
 
 namespace Yukiori.Application.AssetCatalog;
 
+/// <summary>Optional delegate for reading a verified file fingerprint and timestamp during local root indexing.</summary>
+public delegate (AssetContentFingerprint Fingerprint, DateTimeOffset LastWriteTimeUtc) CatalogFileFingerprintReader(
+    string fullPath,
+    AssetCatalogLimits limits,
+    CancellationToken cancellationToken,
+    string? stopAtRoot);
+
 /// <summary>
 /// Local filesystem <see cref="IAssetCatalogSource"/> supporting bounded in-place incremental indexing
 /// and offline-root metadata preservation (never wipes metadata when a removable or network root is absent).
@@ -16,17 +23,16 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
 {
     private const int MaxDirectoryDepth = 128;
 
-    private readonly Func<string, AssetCatalogLimits, CancellationToken, string?, (AssetContentDigest Digest, DateTimeOffset LastWriteTimeUtc)>? _fileDigestReader;
+    private readonly CatalogFileFingerprintReader? _fileFingerprintReader;
 
     public LocalFileSystemCatalogSource()
-        : this(fileDigestReader: null)
+        : this(fileFingerprintReader: null)
     {
     }
 
-    internal LocalFileSystemCatalogSource(
-        Func<string, AssetCatalogLimits, CancellationToken, string?, (AssetContentDigest Digest, DateTimeOffset LastWriteTimeUtc)>? fileDigestReader)
+    public LocalFileSystemCatalogSource(CatalogFileFingerprintReader? fileFingerprintReader)
     {
-        _fileDigestReader = fileDigestReader;
+        _fileFingerprintReader = fileFingerprintReader;
     }
 
     public string SourceId => "local-filesystem";
@@ -76,7 +82,7 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
                 TruncatedByBudget: false);
         }
 
-        if (limits.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(canonicalRoot))
+        if (limits.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(canonicalRoot, limits.FileAttributeReader))
         {
             return new AssetSourceScanResult(
                 root.RootId,
@@ -116,7 +122,7 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
             for (int i = childDirs.Length - 1; i >= 0; i--)
             {
                 string subDir = childDirs[i];
-                if (limits.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(subDir))
+                if (limits.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(subDir, limits.FileAttributeReader))
                 {
                     skippedSecurity.Add(subDir);
                     diagnostics.Add($"Skipped reparse-point directory '{Path.GetRelativePath(canonicalRoot, subDir)}'.");
@@ -149,7 +155,7 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (limits.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(filePath))
+                if (limits.RejectReparsePoints && AssetCatalogFileSystem.IsReparsePoint(filePath, limits.FileAttributeReader))
                 {
                     skippedSecurity.Add(filePath);
                     diagnostics.Add($"Skipped reparse-point file '{Path.GetRelativePath(canonicalRoot, filePath)}'.");
@@ -268,7 +274,8 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
             effective.RejectReparsePoints,
             out string? fullPath,
             out _,
-            out string? reason))
+            out string? reason,
+            effective.FileAttributeReader))
         {
             throw new AssetCatalogSecurityException(reason ?? "Invalid relative path.", relativePath);
         }
@@ -382,7 +389,7 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
                 !forceRehash &&
                 existing is not null &&
                 existing.Metadata.ParseSucceeded &&
-                existing.Digest.ByteLength == file.ByteLength &&
+                existing.Digest.Length == file.ByteLength &&
                 existing.LastWriteTimeUtc == file.LastWriteTimeUtc &&
                 existing.Availability is AssetAvailabilityStatus.Available or AssetAvailabilityStatus.OfflineRoot;
 
@@ -398,8 +405,8 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
 
             try
             {
-                (AssetContentDigest digest, DateTimeOffset verifiedWriteUtc) = _fileDigestReader is not null
-                    ? _fileDigestReader(file.FullPath, limits, cancellationToken, onlineRoot.RootPath)
+                (AssetContentFingerprint digest, DateTimeOffset verifiedWriteUtc) = _fileFingerprintReader is not null
+                    ? _fileFingerprintReader(file.FullPath, limits, cancellationToken, onlineRoot.RootPath)
                     : AssetCatalogFileSystem.ComputeFileDigestVerified(
                         file.FullPath,
                         limits,
@@ -488,7 +495,7 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
                         Kind = AssetMetadataExtractor.ClassifyByExtension(file.FullPath),
                         Category = AssetMetadataExtractor.DefaultCategoryForKind(AssetMetadataExtractor.ClassifyByExtension(file.FullPath)),
                         DisplayName = Path.GetFileNameWithoutExtension(file.FullPath),
-                        Digest = AssetContentDigest.CreateSha256(0, AssetCatalogFileSystem.ComputeBytesSha256Hex(ReadOnlySpan<byte>.Empty)),
+                        Digest = AssetContentFingerprint.CreateSha256(0, AssetCatalogFileSystem.ComputeBytesSha256Hex(ReadOnlySpan<byte>.Empty)),
                         LastWriteTimeUtc = file.LastWriteTimeUtc,
                         Availability = failStatus,
                         AddedAtUtc = nowUtc,

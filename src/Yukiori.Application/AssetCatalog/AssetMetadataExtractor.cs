@@ -5,7 +5,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Globalization;
-using System.IO.Compression;
 using System.Text.Json;
 using Yukiori.Core;
 using Yukiori.Formats;
@@ -37,41 +36,41 @@ public static class AssetMetadataExtractor
         ".wav", ".mp3", ".ogg", ".flac", ".mp4", ".mkv", ".avi", ".webm"
     };
 
-    public static AssetKind ClassifyByExtension(string filePath)
+    public static LocalAssetKind ClassifyByExtension(string filePath)
     {
         string ext = Path.GetExtension(filePath);
         if (string.IsNullOrEmpty(ext))
-            return AssetKind.Other;
+            return LocalAssetKind.Other;
 
         return ext.ToLowerInvariant() switch
         {
-            ".pmx" => AssetKind.ModelPmx,
-            ".pmd" => AssetKind.ModelPmd,
-            ".vmd" => AssetKind.MotionVmd,
-            ".vpd" => AssetKind.PoseVpd,
-            ".x" => AssetKind.AccessoryX,
-            ".emm" => AssetKind.EffectEmm,
-            ".pmm" => AssetKind.ProjectPmm,
-            ".pma" => AssetKind.ProjectPma,
-            ".pmc" => AssetKind.ProjectPmc,
-            ".mmdscene" => AssetKind.ProjectMmdScene,
-            _ when TextureExtensions.Contains(ext) => AssetKind.Texture,
-            _ when ShaderExtensions.Contains(ext) => AssetKind.EffectShader,
-            _ when MediaExtensions.Contains(ext) => AssetKind.Media,
-            _ => AssetKind.Other
+            ".pmx" => LocalAssetKind.ModelPmx,
+            ".pmd" => LocalAssetKind.ModelPmd,
+            ".vmd" => LocalAssetKind.MotionVmd,
+            ".vpd" => LocalAssetKind.PoseVpd,
+            ".x" => LocalAssetKind.AccessoryX,
+            ".emm" => LocalAssetKind.EffectEmm,
+            ".pmm" => LocalAssetKind.ProjectPmm,
+            ".pma" => LocalAssetKind.ProjectPma,
+            ".pmc" => LocalAssetKind.ProjectPmc,
+            ".mmdscene" => LocalAssetKind.ProjectMmdScene,
+            _ when TextureExtensions.Contains(ext) => LocalAssetKind.Texture,
+            _ when ShaderExtensions.Contains(ext) => LocalAssetKind.EffectShader,
+            _ when MediaExtensions.Contains(ext) => LocalAssetKind.Media,
+            _ => LocalAssetKind.Other
         };
     }
 
-    public static AssetCategory DefaultCategoryForKind(AssetKind kind) => kind switch
+    public static AssetCategory DefaultCategoryForKind(LocalAssetKind kind) => kind switch
     {
-        AssetKind.ModelPmx or AssetKind.ModelPmd => AssetCategory.Character,
-        AssetKind.MotionVmd => AssetCategory.Motion,
-        AssetKind.PoseVpd => AssetCategory.Pose,
-        AssetKind.AccessoryX => AssetCategory.Accessory,
-        AssetKind.EffectEmm or AssetKind.EffectShader => AssetCategory.Effect,
-        AssetKind.ProjectPmm or AssetKind.ProjectPma or AssetKind.ProjectPmc or AssetKind.ProjectMmdScene => AssetCategory.Project,
-        AssetKind.LightingPreset => AssetCategory.Lighting,
-        AssetKind.Texture => AssetCategory.Texture,
+        LocalAssetKind.ModelPmx or LocalAssetKind.ModelPmd => AssetCategory.Character,
+        LocalAssetKind.MotionVmd => AssetCategory.Motion,
+        LocalAssetKind.PoseVpd => AssetCategory.Pose,
+        LocalAssetKind.AccessoryX => AssetCategory.Accessory,
+        LocalAssetKind.EffectEmm or LocalAssetKind.EffectShader => AssetCategory.Effect,
+        LocalAssetKind.ProjectPmm or LocalAssetKind.ProjectPma or LocalAssetKind.ProjectPmc or LocalAssetKind.ProjectMmdScene => AssetCategory.Project,
+        LocalAssetKind.LightingPreset => AssetCategory.Lighting,
+        LocalAssetKind.Texture => AssetCategory.Texture,
         _ => AssetCategory.Other
     };
 
@@ -104,15 +103,15 @@ public static class AssetMetadataExtractor
             fallbackName = Path.GetFileName(canonicalFile);
 
         string ext = Path.GetExtension(canonicalFile).ToLowerInvariant();
-        AssetKind initialKind = ClassifyByExtension(canonicalFile);
+        LocalAssetKind initialKind = ClassifyByExtension(canonicalFile);
 
         if (ext == ".json")
             return ExtractJsonAsset(canonicalFile, fallbackName, effectiveLimits, stopAtRoot);
 
-        if (initialKind is AssetKind.Texture or AssetKind.EffectShader or AssetKind.Media or AssetKind.Other or AssetKind.Unknown)
+        if (initialKind is LocalAssetKind.Texture or LocalAssetKind.EffectShader or LocalAssetKind.Media or LocalAssetKind.Other or LocalAssetKind.Unknown)
         {
             if (effectiveLimits.RejectReparsePoints)
-                AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalFile, stopAtRoot);
+                AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalFile, stopAtRoot, effectiveLimits.FileAttributeReader);
 
             return new AssetExtractedMetadata
             {
@@ -128,16 +127,16 @@ public static class AssetMetadataExtractor
             using FileStream stream = AssetCatalogFileSystem.OpenReadVerified(canonicalFile, effectiveLimits, stopAtRoot);
             return initialKind switch
             {
-                AssetKind.ModelPmx => ExtractPmx(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits),
-                AssetKind.ModelPmd => ExtractPmd(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits),
-                AssetKind.MotionVmd => ExtractVmd(stream, fallbackName, ansiCodePage),
-                AssetKind.PoseVpd => ExtractVpd(stream, fallbackName),
-                AssetKind.AccessoryX => ExtractX(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits, ansiCodePage),
-                AssetKind.EffectEmm => ExtractEmm(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits, ansiCodePage),
-                AssetKind.ProjectPmm => ExtractPmm(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits, ansiCodePage),
-                AssetKind.ProjectPma => ExtractArchiveProject(stream, fallbackName, AssetKind.ProjectPma, PmaProjectStore.Format),
-                AssetKind.ProjectPmc => ExtractArchiveProject(stream, fallbackName, AssetKind.ProjectPmc, PmcProjectStore.Format),
-                AssetKind.ProjectMmdScene => ExtractMmdScene(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits),
+                LocalAssetKind.ModelPmx => ExtractPmx(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits),
+                LocalAssetKind.ModelPmd => ExtractPmd(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits),
+                LocalAssetKind.MotionVmd => ExtractVmd(stream, fallbackName, ansiCodePage),
+                LocalAssetKind.PoseVpd => ExtractVpd(stream, fallbackName),
+                LocalAssetKind.AccessoryX => ExtractX(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits, ansiCodePage),
+                LocalAssetKind.EffectEmm => ExtractEmm(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits, ansiCodePage),
+                LocalAssetKind.ProjectPmm => ExtractPmm(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits, ansiCodePage),
+                LocalAssetKind.ProjectPma => ExtractArchiveProject(stream, fallbackName, LocalAssetKind.ProjectPma, effectiveLimits),
+                LocalAssetKind.ProjectPmc => ExtractArchiveProject(stream, fallbackName, LocalAssetKind.ProjectPmc, effectiveLimits),
+                LocalAssetKind.ProjectMmdScene => ExtractMmdScene(stream, fallbackName, canonicalRoot, fileDir, effectiveLimits),
                 _ => new AssetExtractedMetadata
                 {
                     Kind = initialKind,
@@ -199,7 +198,7 @@ public static class AssetMetadataExtractor
                     ? AssetDependencyKind.SphereTexture
                     : AssetDependencyKind.Texture;
 
-            AssetDependencyRecord dep = ResolveFileDependency(rawRef, depKind, rootDirectory, fileDirectory, limits.RejectReparsePoints);
+            AssetDependencyRecord dep = ResolveFileDependency(rawRef, depKind, rootDirectory, fileDirectory, limits);
             string dedupKey = (dep.NormalizedRelativePath ?? dep.RawReference) + "|" + depKind;
             if (seen.Add(dedupKey))
                 dependencies.Add(dep);
@@ -215,7 +214,7 @@ public static class AssetMetadataExtractor
 
         return new AssetExtractedMetadata
         {
-            Kind = AssetKind.ModelPmx,
+            Kind = LocalAssetKind.ModelPmx,
             Category = AssetCategory.Character,
             DisplayName = string.IsNullOrWhiteSpace(model.Name) ? fallbackName : model.Name.Trim(),
             SecondaryName = string.IsNullOrWhiteSpace(model.EnglishName) ? null : model.EnglishName.Trim(),
@@ -263,7 +262,7 @@ public static class AssetMetadataExtractor
                     continue;
 
                 AssetDependencyKind depKind = p == 0 ? AssetDependencyKind.Texture : AssetDependencyKind.SphereTexture;
-                AssetDependencyRecord dep = ResolveFileDependency(part, depKind, rootDirectory, fileDirectory, limits.RejectReparsePoints);
+                AssetDependencyRecord dep = ResolveFileDependency(part, depKind, rootDirectory, fileDirectory, limits);
                 string dedupKey = (dep.NormalizedRelativePath ?? dep.RawReference) + "|" + depKind;
                 if (seen.Add(dedupKey))
                     dependencies.Add(dep);
@@ -280,7 +279,7 @@ public static class AssetMetadataExtractor
             if (isCommonToon && !usedToons.Contains(i))
                 continue;
 
-            AssetDependencyRecord dep = ResolvePmdToonDependency(toonName, isCommonToon, rootDirectory, fileDirectory, limits.RejectReparsePoints);
+            AssetDependencyRecord dep = ResolvePmdToonDependency(toonName, isCommonToon, rootDirectory, fileDirectory, limits);
             string dedupKey = (dep.NormalizedRelativePath ?? dep.RawReference) + "|" + dep.Kind;
             if (seen.Add(dedupKey))
                 dependencies.Add(dep);
@@ -288,7 +287,7 @@ public static class AssetMetadataExtractor
 
         return new AssetExtractedMetadata
         {
-            Kind = AssetKind.ModelPmd,
+            Kind = LocalAssetKind.ModelPmd,
             Category = AssetCategory.Character,
             DisplayName = string.IsNullOrWhiteSpace(model.Name) ? fallbackName : model.Name.Trim(),
             SecondaryName = string.IsNullOrWhiteSpace(model.EnglishName) ? null : model.EnglishName.Trim(),
@@ -338,7 +337,7 @@ public static class AssetMetadataExtractor
 
         return new AssetExtractedMetadata
         {
-            Kind = AssetKind.MotionVmd,
+            Kind = LocalAssetKind.MotionVmd,
             Category = AssetCategory.Motion,
             DisplayName = fallbackName,
             SecondaryName = string.IsNullOrWhiteSpace(motion.ModelName) ? null : motion.ModelName.Trim(),
@@ -361,7 +360,7 @@ public static class AssetMetadataExtractor
 
         return new AssetExtractedMetadata
         {
-            Kind = AssetKind.PoseVpd,
+            Kind = LocalAssetKind.PoseVpd,
             Category = AssetCategory.Pose,
             DisplayName = fallbackName,
             SecondaryName = string.IsNullOrWhiteSpace(pose.ParentFileName) ? null : pose.ParentFileName.Trim(),
@@ -396,7 +395,7 @@ public static class AssetMetadataExtractor
             if (string.IsNullOrWhiteSpace(tex))
                 continue;
 
-            AssetDependencyRecord dep = ResolveFileDependency(tex, AssetDependencyKind.Texture, rootDirectory, fileDirectory, limits.RejectReparsePoints);
+            AssetDependencyRecord dep = ResolveFileDependency(tex, AssetDependencyKind.Texture, rootDirectory, fileDirectory, limits);
             string key = dep.NormalizedRelativePath ?? dep.RawReference;
             if (seen.Add(key))
                 dependencies.Add(dep);
@@ -404,7 +403,7 @@ public static class AssetMetadataExtractor
 
         return new AssetExtractedMetadata
         {
-            Kind = AssetKind.AccessoryX,
+            Kind = LocalAssetKind.AccessoryX,
             Category = AssetCategory.Accessory,
             DisplayName = fallbackName,
             FormatVersion = "DirectX",
@@ -442,24 +441,24 @@ public static class AssetMetadataExtractor
 
             modelRefs.Add(obj.Path);
             AssetDependencyKind depKind = obj.IsModel ? AssetDependencyKind.Model : AssetDependencyKind.Accessory;
-            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(obj.Path, depKind, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(obj.Path, depKind, rootDirectory, fileDirectory, limits));
         }
 
         foreach (EmmEffectSection section in doc.EffectSections)
         {
             bool isNamed = !section.IsDefault;
             if (!string.IsNullOrWhiteSpace(section.DefaultPath))
-                AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(section.DefaultPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(section.DefaultPath, isNamed, rootDirectory, fileDirectory, limits));
 
             foreach (EmmEffectEntry entry in section.Entries)
             {
                 if (!string.IsNullOrWhiteSpace(entry.EffectPath))
-                    AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(entry.EffectPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                    AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(entry.EffectPath, isNamed, rootDirectory, fileDirectory, limits));
 
                 foreach (string subsetPath in entry.SubsetPaths.Values)
                 {
                     if (!string.IsNullOrWhiteSpace(subsetPath))
-                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(subsetPath, isNamed, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveEmmEffectDependency(subsetPath, isNamed, rootDirectory, fileDirectory, limits));
                 }
             }
         }
@@ -471,7 +470,7 @@ public static class AssetMetadataExtractor
 
         return new AssetExtractedMetadata
         {
-            Kind = AssetKind.EffectEmm,
+            Kind = LocalAssetKind.EffectEmm,
             Category = AssetCategory.Effect,
             DisplayName = fallbackName,
             FormatVersion = doc.Version.ToString(CultureInfo.InvariantCulture),
@@ -506,7 +505,7 @@ public static class AssetMetadataExtractor
                 continue;
 
             modelRefs.Add(path);
-            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(path, AssetDependencyKind.Model, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(path, AssetDependencyKind.Model, rootDirectory, fileDirectory, limits));
         }
 
         foreach (PmmAccessory accessory in doc.Accessories)
@@ -516,7 +515,7 @@ public static class AssetMetadataExtractor
                 continue;
 
             modelRefs.Add(path);
-            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(path, AssetDependencyKind.Accessory, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+            AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(path, AssetDependencyKind.Accessory, rootDirectory, fileDirectory, limits));
         }
 
         var extra = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -529,7 +528,7 @@ public static class AssetMetadataExtractor
 
         return new AssetExtractedMetadata
         {
-            Kind = AssetKind.ProjectPmm,
+            Kind = LocalAssetKind.ProjectPmm,
             Category = AssetCategory.Project,
             DisplayName = fallbackName,
             FormatVersion = doc.Version.ToString(CultureInfo.InvariantCulture),
@@ -545,88 +544,37 @@ public static class AssetMetadataExtractor
     private static AssetExtractedMetadata ExtractArchiveProject(
         Stream stream,
         string fallbackName,
-        AssetKind kind,
-        string expectedFormat)
+        LocalAssetKind kind,
+        AssetCatalogLimits limits)
     {
-        using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
-        ZipArchiveEntry? manifestEntry = archive.GetEntry("manifest.json");
-        if (manifestEntry is null)
-            throw new InvalidDataException($"Archive does not contain 'manifest.json' for {kind}.");
-
-        if (manifestEntry.Length > MaxZipManifestBytes)
-            throw new InvalidDataException($"Archive manifest exceeds {MaxZipManifestBytes} bytes.");
-
-        using var ms = new MemoryStream();
-        using (Stream entryStream = manifestEntry.Open())
+        var loadOptions = new PmaLoadOptions
         {
-            CopyBounded(entryStream, ms, MaxZipManifestBytes, "Archive manifest");
-        }
+            MaxPackageBytes = limits.MaxAssetFileBytes,
+            MaxManifestBytes = MaxZipManifestBytes
+        };
 
-        ms.Position = 0;
-        using JsonDocument json = JsonDocument.Parse(ms, new JsonDocumentOptions
-        {
-            AllowTrailingCommas = false,
-            CommentHandling = JsonCommentHandling.Disallow,
-            MaxDepth = 32
-        });
-
-        JsonElement root = json.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException($"Archive manifest root must be a JSON object for {kind}.");
-
-        string? format = root.TryGetProperty("format", out JsonElement fmtEl) && fmtEl.ValueKind == JsonValueKind.String
-            ? fmtEl.GetString()
-            : null;
-        if (!string.Equals(format, expectedFormat, StringComparison.Ordinal))
-            throw new InvalidDataException($"Unexpected archive format '{format}'; expected '{expectedFormat}'.");
-
-        string version = root.TryGetProperty("version", out JsonElement verEl) && verEl.ValueKind == JsonValueKind.Number
-            ? verEl.GetRawText()
-            : "1";
-
-        var modelRefs = new List<string>();
-        int modelCount = 0;
-        if (root.TryGetProperty("models", out JsonElement modelsEl) && modelsEl.ValueKind == JsonValueKind.Array)
-        {
-            foreach (JsonElement modelEl in modelsEl.EnumerateArray())
-            {
-                if (modelEl.ValueKind != JsonValueKind.Object)
-                    throw new InvalidDataException($"Archive manifest 'models' element must be a JSON object for {kind}.");
-
-                modelCount++;
-                if (modelEl.TryGetProperty("originalSourcePath", out JsonElement srcEl) &&
-                    srcEl.ValueKind == JsonValueKind.String)
-                {
-                    string? src = srcEl.GetString();
-                    if (!string.IsNullOrWhiteSpace(src))
-                        modelRefs.Add(src);
-                }
-            }
-        }
-
-        int fileCount = root.TryGetProperty("files", out JsonElement filesEl) && filesEl.ValueKind == JsonValueKind.Array
-            ? filesEl.GetArrayLength()
-            : 0;
+        PmaPackageMetadataSummary summary = kind == LocalAssetKind.ProjectPmc
+            ? PmcProjectStore.InspectPackageMetadata(stream, loadOptions)
+            : PmaProjectStore.InspectPackageMetadata(stream, loadOptions);
 
         var extra = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["archiveFormat"] = format!,
-            ["fileCount"] = fileCount.ToString(CultureInfo.InvariantCulture)
+            ["archiveFormat"] = summary.Format,
+            ["fileCount"] = summary.FileCount.ToString(CultureInfo.InvariantCulture),
+            ["projectId"] = summary.ProjectId.ToString(),
+            ["producer"] = summary.Producer,
+            ["projectSchema"] = summary.ProjectSchema.ToString(CultureInfo.InvariantCulture)
         };
-        if (root.TryGetProperty("projectId", out JsonElement pidEl) && pidEl.ValueKind == JsonValueKind.String && pidEl.GetString() is { } pid)
-            extra["projectId"] = pid;
-        if (root.TryGetProperty("producer", out JsonElement prodEl) && prodEl.ValueKind == JsonValueKind.String && prodEl.GetString() is { } prod)
-            extra["producer"] = prod;
 
         return new AssetExtractedMetadata
         {
             Kind = kind,
             Category = AssetCategory.Project,
             DisplayName = fallbackName,
-            FormatVersion = version,
-            ObjectCount = modelCount,
+            FormatVersion = summary.Version.ToString(CultureInfo.InvariantCulture),
+            ObjectCount = summary.ModelOriginalSourcePaths.Count,
             ParseSucceeded = true,
-            ModelReferences = modelRefs,
+            ModelReferences = summary.ModelOriginalSourcePaths,
             ExtraFields = extra
         };
     }
@@ -694,7 +642,7 @@ public static class AssetMetadataExtractor
                     if (!string.IsNullOrWhiteSpace(srcPath))
                     {
                         modelRefs.Add(srcPath);
-                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(srcPath, AssetDependencyKind.Model, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(srcPath, AssetDependencyKind.Model, rootDirectory, fileDirectory, limits));
                     }
                 }
             }
@@ -714,7 +662,7 @@ public static class AssetMetadataExtractor
                 {
                     string? assetPath = pathEl.GetString();
                     if (!string.IsNullOrWhiteSpace(assetPath))
-                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Motion, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Motion, rootDirectory, fileDirectory, limits));
                 }
             }
         }
@@ -724,7 +672,7 @@ public static class AssetMetadataExtractor
         {
             string? assetPath = smPathEl.GetString();
             if (!string.IsNullOrWhiteSpace(assetPath))
-                AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Motion, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Motion, rootDirectory, fileDirectory, limits));
         }
 
         if (root.TryGetProperty("media", out JsonElement mediaEl) && mediaEl.ValueKind == JsonValueKind.Array)
@@ -738,7 +686,7 @@ public static class AssetMetadataExtractor
                 {
                     string? assetPath = mediaPathEl.GetString();
                     if (!string.IsNullOrWhiteSpace(assetPath))
-                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Media, rootDirectory, fileDirectory, limits.RejectReparsePoints));
+                        AddDependencyDeduplicated(dependencies, seenDeps, ResolveFileDependency(assetPath, AssetDependencyKind.Media, rootDirectory, fileDirectory, limits));
                 }
             }
         }
@@ -750,7 +698,7 @@ public static class AssetMetadataExtractor
 
         return new AssetExtractedMetadata
         {
-            Kind = AssetKind.ProjectMmdScene,
+            Kind = LocalAssetKind.ProjectMmdScene,
             Category = AssetCategory.Project,
             DisplayName = fallbackName,
             FormatVersion = version,
@@ -771,7 +719,7 @@ public static class AssetMetadataExtractor
     {
         // Always enforce reparse-point policy before inspecting file length or contents.
         if (limits.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalFile, stopAtRoot);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalFile, stopAtRoot, limits.FileAttributeReader);
 
         byte[] bytes;
         try
@@ -781,7 +729,7 @@ public static class AssetMetadataExtractor
             {
                 return new AssetExtractedMetadata
                 {
-                    Kind = AssetKind.Other,
+                    Kind = LocalAssetKind.Other,
                     Category = AssetCategory.Other,
                     DisplayName = fallbackName,
                     ParseSucceeded = true
@@ -801,7 +749,7 @@ public static class AssetMetadataExtractor
         {
             return new AssetExtractedMetadata
             {
-                Kind = AssetKind.Other,
+                Kind = LocalAssetKind.Other,
                 Category = AssetCategory.Other,
                 DisplayName = fallbackName,
                 ParseSucceeded = false,
@@ -837,7 +785,7 @@ public static class AssetMetadataExtractor
         {
             return new AssetExtractedMetadata
             {
-                Kind = AssetKind.Other,
+                Kind = LocalAssetKind.Other,
                 Category = AssetCategory.Other,
                 DisplayName = fallbackName,
                 ParseSucceeded = true
@@ -848,7 +796,7 @@ public static class AssetMetadataExtractor
         {
             return new AssetExtractedMetadata
             {
-                Kind = AssetKind.Other,
+                Kind = LocalAssetKind.Other,
                 Category = AssetCategory.Other,
                 DisplayName = fallbackName,
                 ParseSucceeded = true
@@ -865,7 +813,7 @@ public static class AssetMetadataExtractor
 
             return new AssetExtractedMetadata
             {
-                Kind = AssetKind.LightingPreset,
+                Kind = LocalAssetKind.LightingPreset,
                 Category = AssetCategory.Lighting,
                 DisplayName = preset.Name,
                 FormatVersion = detectedVersion,
@@ -878,7 +826,7 @@ public static class AssetMetadataExtractor
         {
             return new AssetExtractedMetadata
             {
-                Kind = AssetKind.LightingPreset,
+                Kind = LocalAssetKind.LightingPreset,
                 Category = AssetCategory.Lighting,
                 DisplayName = fallbackName,
                 ParseSucceeded = false,
@@ -927,16 +875,17 @@ public static class AssetMetadataExtractor
         bool isCommonBuiltin,
         string rootDirectory,
         string fileDirectory,
-        bool rejectReparsePoints)
+        AssetCatalogLimits limits)
     {
         if (AssetCatalogFileSystem.TryResolveContainedPath(
             rootDirectory,
             fileDirectory,
             rawReference,
-            rejectReparsePoints,
+            limits.RejectReparsePoints,
             out string? resolvedFullPath,
             out string? normalizedRel,
-            out string? rejectionReason))
+            out string? rejectionReason,
+            limits.FileAttributeReader))
         {
             if (File.Exists(resolvedFullPath))
             {
@@ -990,7 +939,7 @@ public static class AssetMetadataExtractor
         bool isNamedSection,
         string rootDirectory,
         string fileDirectory,
-        bool rejectReparsePoints)
+        AssetCatalogLimits limits)
     {
         if (AssetDependencyGraph.IsEmmReservedKeyword(rawValue, isNamedSection))
         {
@@ -1003,7 +952,7 @@ public static class AssetMetadataExtractor
             };
         }
 
-        return ResolveFileDependency(rawValue, AssetDependencyKind.EffectShader, rootDirectory, fileDirectory, rejectReparsePoints);
+        return ResolveFileDependency(rawValue, AssetDependencyKind.EffectShader, rootDirectory, fileDirectory, limits);
     }
 
     private static AssetDependencyRecord ResolveFileDependency(
@@ -1011,16 +960,17 @@ public static class AssetMetadataExtractor
         AssetDependencyKind kind,
         string rootDirectory,
         string fileDirectory,
-        bool rejectReparsePoints)
+        AssetCatalogLimits limits)
     {
         if (AssetCatalogFileSystem.TryResolveContainedPath(
             rootDirectory,
             fileDirectory,
             rawReference,
-            rejectReparsePoints,
+            limits.RejectReparsePoints,
             out string? resolvedFullPath,
             out string? normalizedRel,
-            out string? rejectionReason))
+            out string? rejectionReason,
+            limits.FileAttributeReader))
         {
             bool exists = File.Exists(resolvedFullPath);
             return new AssetDependencyRecord

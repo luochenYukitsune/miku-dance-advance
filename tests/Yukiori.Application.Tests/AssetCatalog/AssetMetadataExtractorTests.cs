@@ -37,7 +37,7 @@ public sealed class AssetMetadataExtractorTests
             morphCount: 2));
         AssetExtractedMetadata pmx = AssetMetadataExtractor.ExtractFromFile(pmxPath, root);
         Assert.True(pmx.ParseSucceeded);
-        Assert.Equal(AssetKind.ModelPmx, pmx.Kind);
+        Assert.Equal(LocalAssetKind.ModelPmx, pmx.Kind);
         Assert.Equal(AssetCategory.Character, pmx.Category);
         Assert.Equal("雪織", pmx.DisplayName);
         Assert.Equal("Yukiori", pmx.SecondaryName);
@@ -55,7 +55,7 @@ public sealed class AssetMetadataExtractorTests
         File.WriteAllBytes(pmdPath, AssetCatalogTestFixtures.CreateMinimalPmdBytes(name: "ClassicHero", texture: "body.png", toonIndex: 0));
         AssetExtractedMetadata pmd = AssetMetadataExtractor.ExtractFromFile(pmdPath, root);
         Assert.True(pmd.ParseSucceeded);
-        Assert.Equal(AssetKind.ModelPmd, pmd.Kind);
+        Assert.Equal(LocalAssetKind.ModelPmd, pmd.Kind);
         Assert.Equal("ClassicHero", pmd.DisplayName);
         Assert.Equal("1.0", pmd.FormatVersion);
         Assert.Equal(3, pmd.VertexCount);
@@ -68,7 +68,7 @@ public sealed class AssetMetadataExtractorTests
         File.WriteAllBytes(vmdPath, AssetCatalogTestFixtures.CreateMinimalVmdBytes(modelName: "Yukiori", lastFrame: 120));
         AssetExtractedMetadata vmd = AssetMetadataExtractor.ExtractFromFile(vmdPath, root);
         Assert.True(vmd.ParseSucceeded);
-        Assert.Equal(AssetKind.MotionVmd, vmd.Kind);
+        Assert.Equal(LocalAssetKind.MotionVmd, vmd.Kind);
         Assert.Equal(AssetCategory.Motion, vmd.Category);
         Assert.Equal("Yukiori", vmd.SecondaryName);
         Assert.Equal(3, vmd.KeyframeCount);
@@ -80,7 +80,7 @@ public sealed class AssetMetadataExtractorTests
         File.WriteAllBytes(vpdPath, AssetCatalogTestFixtures.CreateMinimalVpdBytes(parentFileName: "yuki.osm"));
         AssetExtractedMetadata vpd = AssetMetadataExtractor.ExtractFromFile(vpdPath, root);
         Assert.True(vpd.ParseSucceeded);
-        Assert.Equal(AssetKind.PoseVpd, vpd.Kind);
+        Assert.Equal(LocalAssetKind.PoseVpd, vpd.Kind);
         Assert.Equal(AssetCategory.Pose, vpd.Category);
         Assert.Equal(1, vpd.BoneCount);
         Assert.Equal(1, vpd.MorphCount);
@@ -91,7 +91,7 @@ public sealed class AssetMetadataExtractorTests
         File.WriteAllBytes(xPath, AssetCatalogTestFixtures.CreateMinimalXBytes("prop_albedo.png"));
         AssetExtractedMetadata xMeta = AssetMetadataExtractor.ExtractFromFile(xPath, root);
         Assert.True(xMeta.ParseSucceeded);
-        Assert.Equal(AssetKind.AccessoryX, xMeta.Kind);
+        Assert.Equal(LocalAssetKind.AccessoryX, xMeta.Kind);
         Assert.Equal(AssetCategory.Accessory, xMeta.Category);
         Assert.Equal(3, xMeta.VertexCount);
         Assert.Equal(1, xMeta.MaterialCount);
@@ -102,7 +102,7 @@ public sealed class AssetMetadataExtractorTests
         File.WriteAllBytes(corruptPath, [0x00, 0x01, 0x02, 0x03]);
         AssetExtractedMetadata corrupt = AssetMetadataExtractor.ExtractFromFile(corruptPath, root);
         Assert.False(corrupt.ParseSucceeded);
-        Assert.Equal(AssetKind.ModelPmx, corrupt.Kind);
+        Assert.Equal(LocalAssetKind.ModelPmx, corrupt.Kind);
         Assert.NotEmpty(corrupt.Diagnostics);
     }
 
@@ -124,7 +124,7 @@ public sealed class AssetMetadataExtractorTests
         File.WriteAllBytes(emmPath, AssetCatalogTestFixtures.CreateMinimalEmmBytes("hero.pmx", "prop.x", "toon.fx"));
         AssetExtractedMetadata emm = AssetMetadataExtractor.ExtractFromFile(emmPath, root);
         Assert.True(emm.ParseSucceeded);
-        Assert.Equal(AssetKind.EffectEmm, emm.Kind);
+        Assert.Equal(LocalAssetKind.EffectEmm, emm.Kind);
         Assert.Equal(AssetCategory.Effect, emm.Category);
         Assert.Equal("3", emm.FormatVersion);
         Assert.Equal(2, emm.ObjectCount);
@@ -138,37 +138,39 @@ public sealed class AssetMetadataExtractorTests
         File.WriteAllBytes(pmmPath, AssetCatalogTestFixtures.CreateMinimalPmmV2Bytes("hero.pmx"));
         AssetExtractedMetadata pmm = AssetMetadataExtractor.ExtractFromFile(pmmPath, root);
         Assert.True(pmm.ParseSucceeded);
-        Assert.Equal(AssetKind.ProjectPmm, pmm.Kind);
+        Assert.Equal(LocalAssetKind.ProjectPmm, pmm.Kind);
         Assert.Equal(AssetCategory.Project, pmm.Category);
         Assert.Equal("2", pmm.FormatVersion);
         Assert.Equal(1, pmm.ObjectCount);
         Assert.Equal("1280", pmm.ExtraFields["outputWidth"]);
         Assert.Contains(pmm.Dependencies, d => d.NormalizedRelativePath == "hero.pmx" && d.Status == AssetDependencyStatus.Resolved);
 
-        // PMA
+        // PMA (validated via canonical PmaProjectStore.InspectPackageMetadata)
         string pmaPath = Path.Combine(root, "modern.pma");
         File.WriteAllBytes(pmaPath, AssetCatalogTestFixtures.CreateMinimalArchiveProjectBytes(PmaProjectStore.Format, "hero.pmx"));
         AssetExtractedMetadata pma = AssetMetadataExtractor.ExtractFromFile(pmaPath, root);
         Assert.True(pma.ParseSucceeded);
-        Assert.Equal(AssetKind.ProjectPma, pma.Kind);
+        Assert.Equal(LocalAssetKind.ProjectPma, pma.Kind);
         Assert.Equal(AssetCategory.Project, pma.Category);
         Assert.Equal(1, pma.ObjectCount);
         Assert.Equal(PmaProjectStore.Format, pma.ExtraFields["archiveFormat"]);
+        Assert.Contains("hero.pmx", pma.ModelReferences);
 
-        // PMC
+        // PMC (validated via canonical PmcProjectStore.InspectPackageMetadata)
         string pmcPath = Path.Combine(root, "classic.pmc");
         File.WriteAllBytes(pmcPath, AssetCatalogTestFixtures.CreateMinimalArchiveProjectBytes(PmcProjectStore.Format, "hero.pmx"));
         AssetExtractedMetadata pmc = AssetMetadataExtractor.ExtractFromFile(pmcPath, root);
         Assert.True(pmc.ParseSucceeded);
-        Assert.Equal(AssetKind.ProjectPmc, pmc.Kind);
+        Assert.Equal(LocalAssetKind.ProjectPmc, pmc.Kind);
         Assert.Equal(PmcProjectStore.Format, pmc.ExtraFields["archiveFormat"]);
+        Assert.Contains("hero.pmx", pmc.ModelReferences);
 
         // .mmdscene (animated + static)
         string animScenePath = Path.Combine(root, "anim.mmdscene");
         File.WriteAllBytes(animScenePath, AssetCatalogTestFixtures.CreateMinimalMmdSceneBytes("hero.pmx", "motions/dance.vmd", animated: true));
         AssetExtractedMetadata animScene = AssetMetadataExtractor.ExtractFromFile(animScenePath, root);
         Assert.True(animScene.ParseSucceeded);
-        Assert.Equal(AssetKind.ProjectMmdScene, animScene.Kind);
+        Assert.Equal(LocalAssetKind.ProjectMmdScene, animScene.Kind);
         Assert.Equal("10", animScene.FormatVersion);
         Assert.Equal(1, animScene.ObjectCount);
         Assert.Equal(1, animScene.LightCount);
@@ -186,7 +188,7 @@ public sealed class AssetMetadataExtractorTests
         File.WriteAllBytes(lightPath, AssetCatalogTestFixtures.CreateMinimalLightingPresetBytes());
         AssetExtractedMetadata light = AssetMetadataExtractor.ExtractFromFile(lightPath, root);
         Assert.True(light.ParseSucceeded);
-        Assert.Equal(AssetKind.LightingPreset, light.Kind);
+        Assert.Equal(LocalAssetKind.LightingPreset, light.Kind);
         Assert.Equal(AssetCategory.Lighting, light.Category);
         Assert.Equal("Portrait soft light", light.DisplayName);
         Assert.Equal(3, light.LightCount);
@@ -218,7 +220,7 @@ public sealed class AssetMetadataExtractorTests
             File.WriteAllText(scenePath, malformedScenes[i], Encoding.UTF8);
             AssetExtractedMetadata meta = AssetMetadataExtractor.ExtractFromFile(scenePath, root);
             Assert.False(meta.ParseSucceeded);
-            Assert.Equal(AssetKind.ProjectMmdScene, meta.Kind);
+            Assert.Equal(LocalAssetKind.ProjectMmdScene, meta.Kind);
             Assert.NotEmpty(meta.Diagnostics);
         }
 
@@ -246,7 +248,7 @@ public sealed class AssetMetadataExtractorTests
 
             AssetExtractedMetadata meta = AssetMetadataExtractor.ExtractFromFile(pmaPath, root);
             Assert.False(meta.ParseSucceeded);
-            Assert.Equal(AssetKind.ProjectPma, meta.Kind);
+            Assert.Equal(LocalAssetKind.ProjectPma, meta.Kind);
             Assert.NotEmpty(meta.Diagnostics);
         }
     }
@@ -261,27 +263,27 @@ public sealed class AssetMetadataExtractorTests
         string commentJson = Path.Combine(root, "tsconfig.json");
         File.WriteAllText(commentJson, "// comment\n{ \"trailing\": true, }\n", Encoding.UTF8);
         AssetExtractedMetadata commentMeta = AssetMetadataExtractor.ExtractFromFile(commentJson, root);
-        Assert.Equal(AssetKind.Other, commentMeta.Kind);
+        Assert.Equal(LocalAssetKind.Other, commentMeta.Kind);
         Assert.Equal(AssetCategory.Other, commentMeta.Category);
         Assert.True(commentMeta.ParseSucceeded);
 
         string deepJson = Path.Combine(root, "deep.json");
         File.WriteAllText(deepJson, new string('[', 24) + new string(']', 24), Encoding.UTF8);
         AssetExtractedMetadata deepMeta = AssetMetadataExtractor.ExtractFromFile(deepJson, root);
-        Assert.Equal(AssetKind.Other, deepMeta.Kind);
+        Assert.Equal(LocalAssetKind.Other, deepMeta.Kind);
         Assert.True(deepMeta.ParseSucceeded);
 
         string brokenOrdinaryJson = Path.Combine(root, "broken.json");
         File.WriteAllText(brokenOrdinaryJson, "{ not valid json", Encoding.UTF8);
         AssetExtractedMetadata brokenOrdinaryMeta = AssetMetadataExtractor.ExtractFromFile(brokenOrdinaryJson, root);
-        Assert.Equal(AssetKind.Other, brokenOrdinaryMeta.Kind);
+        Assert.Equal(LocalAssetKind.Other, brokenOrdinaryMeta.Kind);
         Assert.True(brokenOrdinaryMeta.ParseSucceeded);
 
         // Confirmed MDA_LIGHTING_PRESET with broken payload MUST still be classified as corrupted LightingPreset.
         string brokenPreset = Path.Combine(root, "broken_preset.json");
         File.WriteAllText(brokenPreset, "{\"format\":\"MDA_LIGHTING_PRESET\",\"version\":1,\"lighting\":\"invalid\"}", Encoding.UTF8);
         AssetExtractedMetadata brokenPresetMeta = AssetMetadataExtractor.ExtractFromFile(brokenPreset, root);
-        Assert.Equal(AssetKind.LightingPreset, brokenPresetMeta.Kind);
+        Assert.Equal(LocalAssetKind.LightingPreset, brokenPresetMeta.Kind);
         Assert.Equal(AssetCategory.Lighting, brokenPresetMeta.Category);
         Assert.False(brokenPresetMeta.ParseSucceeded);
 
@@ -292,7 +294,7 @@ public sealed class AssetMetadataExtractorTests
             overLimitJson,
             root,
             new AssetCatalogLimits { MaxAssetFileBytes = 64 });
-        Assert.Equal(AssetKind.Other, overLimitMeta.Kind);
+        Assert.Equal(LocalAssetKind.Other, overLimitMeta.Kind);
         Assert.False(overLimitMeta.ParseSucceeded);
 
         // Large .json (> SceneLightingPreset.MaxFileBytes) behind a reparse point MUST NOT bypass RejectReparsePoints!
@@ -300,10 +302,8 @@ public sealed class AssetMetadataExtractorTests
         string linkedLargeJson = Path.Combine(linkedDir, "large.json");
         File.WriteAllBytes(linkedLargeJson, new byte[SceneLightingPreset.MaxFileBytes + 64]);
 
-        using (AssetCatalogTestFixtures.SimulateReparsePoints(linkedDir))
-        {
-            Assert.Throws<AssetCatalogSecurityException>(() =>
-                AssetMetadataExtractor.ExtractFromFile(linkedLargeJson, root));
-        }
+        AssetCatalogLimits reparseLimits = AssetCatalogTestFixtures.CreateLimitsWithSimulatedReparsePoints(linkedDir);
+        Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetMetadataExtractor.ExtractFromFile(linkedLargeJson, root, reparseLimits));
     }
 }

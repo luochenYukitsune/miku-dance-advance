@@ -31,7 +31,7 @@ public sealed class AssetCatalogQueryEngineTests
             string rootId,
             string displayName,
             string relPath,
-            AssetKind kind,
+            LocalAssetKind kind,
             AssetCategory cat,
             long byteLen,
             bool fav,
@@ -48,7 +48,7 @@ public sealed class AssetCatalogQueryEngineTests
             Kind = kind,
             Category = cat,
             DisplayName = displayName,
-            Digest = AssetContentDigest.CreateSha256(byteLen, id.PadRight(64, 'a')[..64]),
+            Digest = AssetContentFingerprint.CreateSha256(byteLen, id.PadRight(64, 'a')[..64]),
             LastWriteTimeUtc = t0,
             Availability = AssetAvailabilityStatus.Available,
             Tags = AssetCatalogQueryEngine.NormalizeTags(tags),
@@ -66,11 +66,11 @@ public sealed class AssetCatalogQueryEngineTests
 
         var assets = new[]
         {
-            MakeAsset("a001", "r1", "Alpha", "chars/alpha1.pmx", AssetKind.ModelPmx, AssetCategory.Character, 100, true, [nfdEtude, nfdGa, "idol"], "Winter concert"),
-            MakeAsset("a002", "r1", "Alpha", "chars/alpha2.pmx", AssetKind.ModelPmx, AssetCategory.Character, 200, false, [nfcEtude, "idol"], "Summer concert"),
-            MakeAsset("a003", "r2", "Bravo Dance", "motions/bravo.vmd", AssetKind.MotionVmd, AssetCategory.Motion, 150, true, [nfcGa, "concert"]),
-            MakeAsset("a004", "r2", "Stage Hall", "stages/hall.pmx", AssetKind.ModelPmx, AssetCategory.Stage, 500, false, ["concert"]),
-            MakeAsset("a005", "r1", "Portrait Light", "lights/soft.json", AssetKind.LightingPreset, AssetCategory.Lighting, 50, true, ["studio"])
+            MakeAsset("a001", "r1", "Alpha", "chars/alpha1.pmx", LocalAssetKind.ModelPmx, AssetCategory.Character, 100, true, [nfdEtude, nfdGa, "idol"], "Winter concert"),
+            MakeAsset("a002", "r1", "Alpha", "chars/alpha2.pmx", LocalAssetKind.ModelPmx, AssetCategory.Character, 200, false, [nfcEtude, "idol"], "Summer concert"),
+            MakeAsset("a003", "r2", "Bravo Dance", "motions/bravo.vmd", LocalAssetKind.MotionVmd, AssetCategory.Motion, 150, true, [nfcGa, "concert"]),
+            MakeAsset("a004", "r2", "Stage Hall", "stages/hall.pmx", LocalAssetKind.ModelPmx, AssetCategory.Stage, 500, false, ["concert"]),
+            MakeAsset("a005", "r1", "Portrait Light", "lights/soft.json", LocalAssetKind.LightingPreset, AssetCategory.Lighting, 50, true, ["studio"])
         };
 
         // 1. Unicode NFC tag matching (author NFD, query NFC and vice versa)
@@ -143,16 +143,16 @@ public sealed class AssetCatalogQueryEngineTests
             FullPath = $"/virtual/{id}.pmx",
             FileName = $"{id}.pmx",
             Extension = ".pmx",
-            Kind = AssetKind.ModelPmx,
+            Kind = LocalAssetKind.ModelPmx,
             Category = AssetCategory.Character,
             DisplayName = id,
-            Digest = AssetContentDigest.CreateSha256(100, id.PadRight(64, 'b')[..64]),
+            Digest = AssetContentFingerprint.CreateSha256(100, id.PadRight(64, 'b')[..64]),
             LastWriteTimeUtc = t0,
             Availability = AssetAvailabilityStatus.Available,
             Tags = AssetCatalogQueryEngine.NormalizeTags(tags),
             Metadata = new AssetExtractedMetadata
             {
-                Kind = AssetKind.ModelPmx,
+                Kind = LocalAssetKind.ModelPmx,
                 Category = AssetCategory.Character,
                 DisplayName = id
             }

@@ -4,14 +4,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Text;
 using System.Text.Json;
+using Yukiori.Application.Assets;
 
 namespace Yukiori.Application.AssetCatalog;
 
 /// <summary>
-/// High-level local asset catalog engine orchestrating atomic snapshots, managed vault imports,
-/// incremental local-root indexing, querying, dependency graphing, migration/relocation, and
-/// cross-project multi-actor reuse with missing/drift diagnostics.
+/// High-level local asset catalog engine orchestrating cross-project catalog roots, atomic snapshots,
+/// content-addressed managed vault imports, incremental local-root indexing, querying, dependency graphing,
+/// root-prefix migration, and cross-project multi-actor usage tracking.
+/// Single-project / file-level drift detection and two-phase asset relocation are delegated to the 4D+4E
+/// single sources of truth (<see cref="AssetChangeDetector"/> and <see cref="AssetRelocationPlanner"/>).
+/// Belongs to the MDA project management and asset catalog subdomain (non-SDK contract; not part of the
+/// single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction under 3E).
 /// </summary>
 public sealed class LocalAssetCatalogEngine
 {
@@ -54,7 +60,7 @@ public sealed class LocalAssetCatalogEngine
     {
         string canonical = AssetCatalogFileSystem.NormalizeFullPath(rootPath);
         if (Limits.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(canonical);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(canonical, fileAttributeReader: Limits.FileAttributeReader);
 
         string? explicitId = string.IsNullOrWhiteSpace(rootId) ? null : rootId.Trim();
         if (explicitId is not null && string.Equals(explicitId, ManagedAssetVault.VaultRootId, StringComparison.Ordinal))
@@ -232,89 +238,136 @@ public sealed class LocalAssetCatalogEngine
         return migrated with { UpdatedSnapshot = committed.Snapshot };
     }
 
-    public AssetRelocationResult RelocateAsset(
-        string assetId,
-        IReadOnlyList<string> searchRoots,
-        bool applyIfUnique = false,
+    /// <summary>
+    /// Projects the specified catalog assets into a canonical 4D+4E <see cref="ExternalAssetManifest"/>
+    /// for interoperability with <see cref="AssetChangeDetector"/> and <see cref="AssetRelocationPlanner"/>.
+    /// </summary>
+    public (ExternalAssetManifest Manifest, IReadOnlyDictionary<StableAssetId, string> AssetIdsByStableId, IReadOnlyDictionary<string, StableAssetId> StableIdsByAssetId)
+        BuildExternalAssetManifest(IEnumerable<string> assetIds)
+    {
+        ArgumentNullException.ThrowIfNull(assetIds);
+        AssetCatalogSnapshot current = LoadSnapshot();
+        var assetsById = current.Assets.ToDictionary(a => a.AssetId, StringComparer.Ordinal);
+
+        var bindings = new List<ExternalAssetBinding>();
+        var assetIdsByStable = new Dictionary<StableAssetId, string>();
+        var stableIdsByAsset = new Dictionary<string, StableAssetId>(StringComparer.Ordinal);
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (string rawId in assetIds)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(rawId);
+            if (!seenIds.Add(rawId))
+                continue;
+
+            if (!assetsById.TryGetValue(rawId, out AssetRecord? asset))
+                throw new KeyNotFoundException($"Asset '{rawId}' does not exist in catalog.");
+
+            StableAssetId stableId = ToStableAssetId(asset.AssetId);
+            bindings.Add(new ExternalAssetBinding
+            {
+                AssetId = stableId,
+                Kind = ToExternalAssetKind(asset.Kind),
+                SourcePath = asset.FullPath,
+                ExpectedFingerprint = asset.Digest,
+                LogicalName = asset.DisplayName,
+                ExpectedFileName = string.IsNullOrWhiteSpace(asset.FileName) ? Path.GetFileName(asset.FullPath) : asset.FileName,
+                RecordedWriteUtc = asset.LastWriteTimeUtc,
+                AllowLocalModification = false
+            });
+            assetIdsByStable[stableId] = asset.AssetId;
+            stableIdsByAsset[asset.AssetId] = stableId;
+        }
+
+        ExternalAssetManifest manifest = ExternalAssetManifest.Create(bindings);
+        return (manifest, assetIdsByStable, stableIdsByAsset);
+    }
+
+    /// <summary>
+    /// Creates a two-phase relocation plan for one or more catalog assets by delegating directly to the
+    /// 4D+4E <see cref="AssetRelocationPlanner"/> (read-only; never mutates the catalog snapshot).
+    /// </summary>
+    public CatalogRelocationPlanResult PlanAssetRelocation(
+        IReadOnlyList<string> assetIds,
+        AssetRelocationScanOptions scanOptions,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(assetId);
-        AssetCatalogSnapshot current = LoadSnapshot();
-        AssetRecord asset = current.Assets.FirstOrDefault(a => string.Equals(a.AssetId, assetId, StringComparison.Ordinal))
-            ?? throw new KeyNotFoundException($"Asset '{assetId}' does not exist in catalog.");
+        ArgumentNullException.ThrowIfNull(assetIds);
+        ArgumentNullException.ThrowIfNull(scanOptions);
 
-        AssetRelocationResult result = AssetDependencyGraph.RelocateSingleAsset(asset, searchRoots, Limits, cancellationToken);
-        if (applyIfUnique && result.Status == AssetRelocationStatus.Resolved && !string.IsNullOrEmpty(result.ResolvedPath))
+        (ExternalAssetManifest manifest, IReadOnlyDictionary<StableAssetId, string> assetIdsByStable, IReadOnlyDictionary<string, StableAssetId> stableIdsByAsset) =
+            BuildExternalAssetManifest(assetIds);
+
+        AssetRelocationPlanner planner = CreateRelocationPlanner();
+        AssetRelocationPlan plan = planner.CreatePlan(manifest, scanOptions, baseDirectory: null, cancellationToken);
+
+        var normalizedRoots = new List<string>(scanOptions.SearchRoots.Count);
+        foreach (string rawRoot in scanOptions.SearchRoots)
         {
-            string resolvedFullPath = AssetCatalogFileSystem.NormalizeFullPath(result.ResolvedPath);
-            AssetCatalogRootRecord? matchingRoot = current.Roots
+            if (string.IsNullOrWhiteSpace(rawRoot))
+                continue;
+            try
+            {
+                normalizedRoots.Add(AssetCatalogFileSystem.NormalizeFullPath(rawRoot));
+            }
+            catch (Exception ex) when (ex is ArgumentException or AssetCatalogSecurityException)
+            {
+            }
+        }
+
+        return new CatalogRelocationPlanResult(plan, assetIdsByStable, stableIdsByAsset, normalizedRoots);
+    }
+
+    /// <summary>
+    /// Commits explicitly confirmed relocation decisions via the 4D+4E <see cref="AssetRelocationPlanner.Commit"/>
+    /// (with commit-time anti-TOCTOU re-verification) and atomically updates the catalog snapshot's roots and
+    /// asset paths when the 4D+4E commit succeeds. Preserves the catalog snapshot untouched on any failure.
+    /// </summary>
+    public CatalogRelocationCommitResult CommitAssetRelocation(
+        CatalogRelocationPlanResult planResult,
+        AssetRelocationConfirmation confirmation,
+        AssetRelocationCommitOptions? commitOptions = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(planResult);
+        ArgumentNullException.ThrowIfNull(confirmation);
+
+        AssetCatalogSnapshot current = LoadSnapshot();
+        AssetRelocationPlanner planner = CreateRelocationPlanner();
+        AssetRelocationCommitOptions effectiveCommitOptions = commitOptions ?? new AssetRelocationCommitOptions
+        {
+            StoreRelativePathsWhenUnderBaseDirectory = false
+        };
+
+        AssetRelocationCommitResult commitResult = planner.Commit(
+            planResult.Plan,
+            confirmation,
+            effectiveCommitOptions,
+            cancellationToken);
+
+        if (!commitResult.Committed)
+            return new CatalogRelocationCommitResult(commitResult, current, []);
+
+        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        var updatedRootsList = new List<AssetCatalogRootRecord>(current.Roots);
+        var updatedByAssetId = new Dictionary<string, (AssetCatalogRootRecord Root, string RelativePath, string FullPath, DateTimeOffset WriteUtc)>(StringComparer.Ordinal);
+        var relocatedAssetIds = new List<string>(commitResult.AppliedAssetIds.Count);
+
+        foreach (StableAssetId appliedStableId in commitResult.AppliedAssetIds)
+        {
+            if (!planResult.AssetIdsByStableId.TryGetValue(appliedStableId, out string? catalogAssetId))
+                continue;
+
+            ExternalAssetBinding updatedBinding = commitResult.ResultingManifest.FindById(appliedStableId)
+                ?? throw new AssetCatalogIntegrityException($"Committed relocation manifest is missing binding for '{appliedStableId}'.");
+
+            string resolvedFullPath = AssetCatalogFileSystem.NormalizeFullPath(updatedBinding.SourcePath);
+            AssetCatalogRootRecord? matchingRoot = updatedRootsList
                 .Where(r => r.SourceKind != AssetSourceKind.ManagedVault &&
                             AssetCatalogFileSystem.IsPathWithinRoot(r.RootPath, resolvedFullPath))
                 .OrderByDescending(r => r.RootPath.Length)
                 .FirstOrDefault();
 
-            string? containingSearchRoot = null;
-            if (matchingRoot is null)
-            {
-                foreach (string rawRoot in searchRoots)
-                {
-                    if (string.IsNullOrWhiteSpace(rawRoot))
-                        continue;
-
-                    string canonicalRoot = AssetCatalogFileSystem.NormalizeFullPath(rawRoot);
-                    if (AssetCatalogFileSystem.IsPathWithinRoot(canonicalRoot, resolvedFullPath) &&
-                        (containingSearchRoot is null || canonicalRoot.Length > containingSearchRoot.Length))
-                    {
-                        containingSearchRoot = canonicalRoot;
-                    }
-                }
-            }
-
-            string? verifyStopAtRoot = matchingRoot?.RootPath ?? containingSearchRoot;
-            AssetContentDigest observedDigest;
-            DateTimeOffset writeUtc;
-            try
-            {
-                if (Limits.RejectReparsePoints)
-                    AssetCatalogFileSystem.EnsureNoReparsePoints(resolvedFullPath, verifyStopAtRoot);
-
-                (observedDigest, writeUtc) = AssetCatalogFileSystem.ComputeFileDigestVerified(
-                    resolvedFullPath,
-                    Limits,
-                    cancellationToken,
-                    stopAtRoot: verifyStopAtRoot);
-            }
-            catch (AssetCatalogSecurityException secEx)
-            {
-                return new AssetRelocationResult(
-                    asset.AssetId,
-                    AssetRelocationStatus.SecurityRejected,
-                    null,
-                    [],
-                    $"Relocation apply rejected by security policy: {secEx.Message}");
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                return new AssetRelocationResult(
-                    asset.AssetId,
-                    AssetRelocationStatus.Missing,
-                    null,
-                    [],
-                    $"Relocation apply failed during verification: {ex.Message}");
-            }
-
-            if (observedDigest != asset.Digest)
-            {
-                return new AssetRelocationResult(
-                    asset.AssetId,
-                    AssetRelocationStatus.Missing,
-                    null,
-                    [],
-                    $"TOCTOU mismatch applying relocation for asset '{asset.AssetId}': observed SHA-256 '{observedDigest.Sha256Hex}' differs from expected '{asset.Digest.Sha256Hex}'.");
-            }
-
-            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
-            IReadOnlyList<AssetCatalogRootRecord> updatedRoots = current.Roots;
             AssetCatalogRootRecord targetRoot;
             if (matchingRoot is not null)
             {
@@ -322,6 +375,11 @@ public sealed class LocalAssetCatalogEngine
             }
             else
             {
+                string? containingSearchRoot = planResult.SearchRoots
+                    .Where(rootDir => AssetCatalogFileSystem.IsPathWithinRoot(rootDir, resolvedFullPath))
+                    .OrderByDescending(rootDir => rootDir.Length)
+                    .FirstOrDefault();
+
                 string newRootPath = containingSearchRoot
                     ?? Path.GetDirectoryName(resolvedFullPath)
                     ?? throw new AssetCatalogSecurityException("Cannot determine root directory for relocated asset.", resolvedFullPath);
@@ -336,50 +394,56 @@ public sealed class LocalAssetCatalogEngine
                     IsOffline = false,
                     AddedAtUtc = nowUtc
                 };
-                updatedRoots = current.Roots.Append(targetRoot).OrderBy(r => r.RootId, StringComparer.Ordinal).ToArray();
+                updatedRootsList.Add(targetRoot);
             }
 
             string newRelPath = AssetCatalogFileSystem.NormalizeRelativePath(
                 Path.GetRelativePath(targetRoot.RootPath, resolvedFullPath));
+            DateTimeOffset writeUtc = updatedBinding.RecordedWriteUtc ?? nowUtc;
 
-            var updatedAssets = new List<AssetRecord>(current.Assets.Count);
-            foreach (AssetRecord existing in current.Assets)
-            {
-                if (string.Equals(existing.AssetId, asset.AssetId, StringComparison.Ordinal))
-                {
-                    updatedAssets.Add(existing with
-                    {
-                        RootId = targetRoot.RootId,
-                        RelativePath = newRelPath,
-                        FullPath = resolvedFullPath,
-                        FileName = Path.GetFileName(resolvedFullPath),
-                        LastWriteTimeUtc = writeUtc,
-                        Availability = AssetAvailabilityStatus.Available,
-                        UpdatedAtUtc = nowUtc
-                    });
-                }
-                else
-                {
-                    updatedAssets.Add(existing);
-                }
-            }
-
-            updatedAssets.Sort((a, b) =>
-            {
-                int rootCmp = StringComparer.Ordinal.Compare(a.RootId, b.RootId);
-                if (rootCmp != 0) return rootCmp;
-                int relCmp = StringComparer.Ordinal.Compare(a.RelativePath, b.RelativePath);
-                if (relCmp != 0) return relCmp;
-                return StringComparer.Ordinal.Compare(a.AssetId, b.AssetId);
-            });
-
-            SnapshotStore.Commit(
-                current with { Roots = updatedRoots, Assets = updatedAssets, UpdatedAtUtc = nowUtc },
-                expectedRevision: current.Revision,
-                cancellationToken: cancellationToken);
+            updatedByAssetId[catalogAssetId] = (targetRoot, newRelPath, resolvedFullPath, writeUtc);
+            relocatedAssetIds.Add(catalogAssetId);
         }
 
-        return result;
+        updatedRootsList.Sort((a, b) => StringComparer.Ordinal.Compare(a.RootId, b.RootId));
+
+        var updatedAssets = new List<AssetRecord>(current.Assets.Count);
+        foreach (AssetRecord existing in current.Assets)
+        {
+            if (updatedByAssetId.TryGetValue(existing.AssetId, out var relocated))
+            {
+                updatedAssets.Add(existing with
+                {
+                    RootId = relocated.Root.RootId,
+                    RelativePath = relocated.RelativePath,
+                    FullPath = relocated.FullPath,
+                    FileName = Path.GetFileName(relocated.FullPath),
+                    LastWriteTimeUtc = relocated.WriteUtc,
+                    Availability = AssetAvailabilityStatus.Available,
+                    UpdatedAtUtc = nowUtc
+                });
+            }
+            else
+            {
+                updatedAssets.Add(existing);
+            }
+        }
+
+        updatedAssets.Sort((a, b) =>
+        {
+            int rootCmp = StringComparer.Ordinal.Compare(a.RootId, b.RootId);
+            if (rootCmp != 0) return rootCmp;
+            int relCmp = StringComparer.Ordinal.Compare(a.RelativePath, b.RelativePath);
+            if (relCmp != 0) return relCmp;
+            return StringComparer.Ordinal.Compare(a.AssetId, b.AssetId);
+        });
+
+        AssetCatalogCommitResult committedSnapshot = SnapshotStore.Commit(
+            current with { Roots = updatedRootsList, Assets = updatedAssets, UpdatedAtUtc = nowUtc },
+            expectedRevision: current.Revision,
+            cancellationToken: cancellationToken);
+
+        return new CatalogRelocationCommitResult(commitResult, committedSnapshot.Snapshot, relocatedAssetIds);
     }
 
     /// <summary>
@@ -407,7 +471,7 @@ public sealed class LocalAssetCatalogEngine
         AssetRecord asset = current.Assets.FirstOrDefault(a => string.Equals(a.AssetId, assetId, StringComparison.Ordinal))
             ?? throw new KeyNotFoundException($"Asset '{assetId}' does not exist in catalog.");
 
-        Dictionary<string, AssetContentDigest>? depDigests = null;
+        Dictionary<string, AssetContentFingerprint>? depDigests = null;
         if (captureDependencyDigests)
         {
             string? assetRootPath = current.Roots
@@ -419,14 +483,14 @@ public sealed class LocalAssetCatalogEngine
                 if (dep.Status != AssetDependencyStatus.Resolved || string.IsNullOrWhiteSpace(dep.NormalizedRelativePath))
                     continue;
 
-                AssetContentDigest? digest = dep.ExpectedDigest;
+                AssetContentFingerprint? digest = dep.ExpectedDigest;
                 if (!digest.HasValue && !string.IsNullOrWhiteSpace(dep.ResolvedFullPath) && File.Exists(dep.ResolvedFullPath))
                 {
                     string? depStopAtRoot = assetRootPath is not null &&
                         AssetCatalogFileSystem.IsPathWithinRoot(assetRootPath, dep.ResolvedFullPath)
                         ? assetRootPath
                         : null;
-                    (AssetContentDigest computed, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
+                    (AssetContentFingerprint computed, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
                         dep.ResolvedFullPath,
                         Limits,
                         cancellationToken,
@@ -436,7 +500,7 @@ public sealed class LocalAssetCatalogEngine
 
                 if (digest.HasValue)
                 {
-                    depDigests ??= new Dictionary<string, AssetContentDigest>(StringComparer.Ordinal);
+                    depDigests ??= new Dictionary<string, AssetContentFingerprint>(StringComparer.Ordinal);
                     depDigests[dep.NormalizedRelativePath] = digest.Value;
                 }
             }
@@ -509,10 +573,11 @@ public sealed class LocalAssetCatalogEngine
     }
 
     /// <summary>
-    /// Diagnoses missing files, offline roots, primary content drift, and dependency drift across all actor slots
-    /// in <paramref name="projectId"/>, deduplicating physical file hashing when multiple actors share the same file.
+    /// Verifies all registered actor-slot asset references for <paramref name="projectId"/> by delegating
+    /// file-level drift detection to the 4D+4E <see cref="AssetChangeDetector"/> (deduplicating detection
+    /// when multiple actor slots in the same project share the same physical file and expected fingerprint).
     /// </summary>
-    public IReadOnlyList<AssetDriftDiagnosis> DiagnoseProjectReferences(
+    public IReadOnlyList<CatalogProjectReferenceVerification> VerifyProjectReferences(
         string projectId,
         CancellationToken cancellationToken = default)
     {
@@ -521,48 +586,62 @@ public sealed class LocalAssetCatalogEngine
 
         var rootsById = current.Roots.ToDictionary(r => r.RootId, StringComparer.Ordinal);
         var assetsById = current.Assets.ToDictionary(a => a.AssetId, StringComparer.Ordinal);
-        var hashCache = new Dictionary<string, (AssetContentDigest? Digest, AssetDriftStatus? Failure, string? Error)>(AssetCatalogFileSystem.PathComparer);
+        AssetChangeDetector detector = CreateChangeDetector();
+        var detectionCache = new Dictionary<(string Path, AssetContentFingerprint Expected), (AssetChangeDetectionResult? Result, bool SecurityRejected, string? Error)>(PathFingerprintKeyComparer.Instance);
 
         ProjectAssetReferenceRecord[] projectRefs = current.ProjectReferences
             .Where(r => string.Equals(r.ProjectId, projectId, StringComparison.Ordinal))
             .OrderBy(r => r.ActorSlotId, StringComparer.Ordinal)
             .ToArray();
 
-        var results = new List<AssetDriftDiagnosis>(projectRefs.Length);
+        var results = new List<CatalogProjectReferenceVerification>(projectRefs.Length);
         foreach (ProjectAssetReferenceRecord reference in projectRefs)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!assetsById.TryGetValue(reference.AssetId, out AssetRecord? asset))
             {
-                results.Add(new AssetDriftDiagnosis(
+                var missingResult = new AssetChangeDetectionResult(
+                    ToStableAssetId(reference.AssetId),
+                    ResolvedPath: string.Empty,
+                    AssetChangeState.Missing,
+                    reference.ExpectedDigest,
+                    ObservedFingerprint: null,
+                    IsSemanticallyEquivalent: false,
+                    IsSameLengthHashMismatch: false,
+                    DiagnosticMessage: $"Referenced catalog asset '{reference.AssetId}' is no longer present in the catalog.");
+                results.Add(new CatalogProjectReferenceVerification(
                     reference.AssetId,
                     reference.ProjectId,
                     reference.ActorSlotId,
-                    AssetDriftStatus.Missing,
-                    ExpectedPath: string.Empty,
-                    reference.ExpectedDigest,
-                    ObservedDigest: null,
-                    AffectedDependencyRelativePath: null,
-                    Diagnostic: $"Referenced catalog asset '{reference.AssetId}' is no longer present in the catalog."));
+                    IsRootOffline: false,
+                    IsSecurityRejected: false,
+                    PrimaryResult: missingResult,
+                    DependencyResults: [],
+                    Diagnostic: missingResult.DiagnosticMessage));
                 continue;
             }
 
-            results.Add(DiagnoseSingleReference(
+            results.Add(VerifySingleReference(
+                detector,
                 asset,
                 rootsById,
                 reference.ProjectId,
                 reference.ActorSlotId,
                 reference.ExpectedDigest,
                 reference.ExpectedDependencyDigests,
-                hashCache,
+                detectionCache,
                 cancellationToken));
         }
 
         return results;
     }
 
-    public AssetDriftDiagnosis DiagnoseAssetDrift(string assetId, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Verifies a single catalog asset and its expected dependencies by delegating to the 4D+4E
+    /// <see cref="AssetChangeDetector"/>.
+    /// </summary>
+    public CatalogProjectReferenceVerification VerifyAsset(string assetId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assetId);
         AssetCatalogSnapshot current = LoadSnapshot();
@@ -570,25 +649,27 @@ public sealed class LocalAssetCatalogEngine
         AssetRecord asset = current.Assets.FirstOrDefault(a => string.Equals(a.AssetId, assetId, StringComparison.Ordinal))
             ?? throw new KeyNotFoundException($"Asset '{assetId}' does not exist in catalog.");
 
-        Dictionary<string, AssetContentDigest>? depDigests = null;
+        Dictionary<string, AssetContentFingerprint>? depDigests = null;
         foreach (AssetDependencyRecord dep in asset.Dependencies)
         {
             if (dep.Status == AssetDependencyStatus.Resolved &&
                 !string.IsNullOrWhiteSpace(dep.NormalizedRelativePath) &&
                 dep.ExpectedDigest.HasValue)
             {
-                depDigests ??= new Dictionary<string, AssetContentDigest>(StringComparer.Ordinal);
+                depDigests ??= new Dictionary<string, AssetContentFingerprint>(StringComparer.Ordinal);
                 depDigests[dep.NormalizedRelativePath] = dep.ExpectedDigest.Value;
             }
         }
 
-        var hashCache = new Dictionary<string, (AssetContentDigest? Digest, AssetDriftStatus? Failure, string? Error)>(AssetCatalogFileSystem.PathComparer);
-        AssetDriftDiagnosis diagnosis = DiagnoseSingleReference(asset, rootsById, null, null, asset.Digest, depDigests, hashCache, cancellationToken);
-        if (diagnosis.Status != AssetDriftStatus.Healthy)
-            return diagnosis;
+        AssetChangeDetector detector = CreateChangeDetector();
+        var detectionCache = new Dictionary<(string Path, AssetContentFingerprint Expected), (AssetChangeDetectionResult? Result, bool SecurityRejected, string? Error)>(PathFingerprintKeyComparer.Instance);
+        CatalogProjectReferenceVerification verification = VerifySingleReference(detector, asset, rootsById, null, null, asset.Digest, depDigests, detectionCache, cancellationToken);
+        if (!verification.IsHealthy)
+            return verification;
 
         // Also verify existence & reparse-point safety of resolved dependencies lacking a captured ExpectedDigest.
         rootsById.TryGetValue(asset.RootId, out AssetCatalogRootRecord? assetRoot);
+        var extraDepChecks = new List<CatalogDependencyVerification>(verification.DependencyResults);
         foreach (AssetDependencyRecord dep in asset.Dependencies)
         {
             if (dep.Status != AssetDependencyStatus.Resolved ||
@@ -598,107 +679,98 @@ public sealed class LocalAssetCatalogEngine
                 continue;
             }
 
+            string relKey = dep.NormalizedRelativePath ?? dep.RawReference;
             string? depStopAtRoot = assetRoot is not null &&
                 AssetCatalogFileSystem.IsPathWithinRoot(assetRoot.RootPath, dep.ResolvedFullPath)
                 ? assetRoot.RootPath
                 : null;
-            (_, AssetDriftStatus? depFailure, string? depError) = ReadDigestCached(
-                dep.ResolvedFullPath,
-                hashCache,
-                cancellationToken,
-                stopAtRoot: depStopAtRoot);
-            if (depFailure == AssetDriftStatus.SecurityRejected)
+            try
             {
-                return new AssetDriftDiagnosis(
-                    asset.AssetId,
-                    null,
-                    null,
-                    AssetDriftStatus.SecurityRejected,
-                    asset.FullPath,
-                    asset.Digest,
-                    diagnosis.ObservedDigest,
-                    AffectedDependencyRelativePath: dep.NormalizedRelativePath ?? dep.RawReference,
-                    Diagnostic: depError);
-            }
+                if (Limits.RejectReparsePoints)
+                    AssetCatalogFileSystem.EnsureNoReparsePoints(dep.ResolvedFullPath, depStopAtRoot, Limits.FileAttributeReader);
 
-            if (depFailure.HasValue)
+                if (!File.Exists(dep.ResolvedFullPath))
+                {
+                    var missingResult = new AssetChangeDetectionResult(
+                        ToStableAssetId($"{asset.AssetId}|dep|{relKey}"),
+                        dep.ResolvedFullPath,
+                        AssetChangeState.Missing,
+                        AssetContentFingerprint.CreateSha256(0, AssetCatalogFileSystem.ComputeBytesSha256Hex(ReadOnlySpan<byte>.Empty)),
+                        ObservedFingerprint: null,
+                        IsSemanticallyEquivalent: false,
+                        IsSameLengthHashMismatch: false,
+                        DiagnosticMessage: $"Resolved dependency '{relKey}' is missing on disk.");
+                    extraDepChecks.Add(new CatalogDependencyVerification(relKey, IsSecurityRejected: false, missingResult, missingResult.DiagnosticMessage));
+                    return verification with
+                    {
+                        DependencyResults = extraDepChecks,
+                        Diagnostic = missingResult.DiagnosticMessage
+                    };
+                }
+            }
+            catch (AssetCatalogSecurityException secEx)
             {
-                return new AssetDriftDiagnosis(
-                    asset.AssetId,
-                    null,
-                    null,
-                    AssetDriftStatus.DependencyDrifted,
-                    asset.FullPath,
-                    asset.Digest,
-                    diagnosis.ObservedDigest,
-                    AffectedDependencyRelativePath: dep.NormalizedRelativePath ?? dep.RawReference,
-                    Diagnostic: depError ?? $"Resolved dependency '{dep.NormalizedRelativePath ?? dep.RawReference}' is missing or unreadable.");
+                extraDepChecks.Add(new CatalogDependencyVerification(relKey, IsSecurityRejected: true, Result: null, secEx.Message));
+                return verification with
+                {
+                    IsSecurityRejected = true,
+                    DependencyResults = extraDepChecks,
+                    Diagnostic = secEx.Message
+                };
             }
         }
 
-        return diagnosis;
+        return verification;
     }
 
-    private AssetDriftDiagnosis DiagnoseSingleReference(
+    private CatalogProjectReferenceVerification VerifySingleReference(
+        AssetChangeDetector detector,
         AssetRecord asset,
         Dictionary<string, AssetCatalogRootRecord> rootsById,
         string? projectId,
         string? actorSlotId,
-        AssetContentDigest expectedPrimary,
-        IReadOnlyDictionary<string, AssetContentDigest>? expectedDeps,
-        Dictionary<string, (AssetContentDigest? Digest, AssetDriftStatus? Failure, string? Error)> hashCache,
+        AssetContentFingerprint expectedPrimary,
+        IReadOnlyDictionary<string, AssetContentFingerprint>? expectedDeps,
+        Dictionary<(string Path, AssetContentFingerprint Expected), (AssetChangeDetectionResult? Result, bool SecurityRejected, string? Error)> detectionCache,
         CancellationToken cancellationToken)
     {
         if (rootsById.TryGetValue(asset.RootId, out AssetCatalogRootRecord? root) && !Directory.Exists(root.RootPath))
         {
-            return new AssetDriftDiagnosis(
+            string msg = $"Asset root '{root.DisplayName}' is currently offline.";
+            return new CatalogProjectReferenceVerification(
                 asset.AssetId,
                 projectId,
                 actorSlotId,
-                AssetDriftStatus.OfflineRoot,
-                asset.FullPath,
-                expectedPrimary,
-                ObservedDigest: null,
-                AffectedDependencyRelativePath: null,
-                Diagnostic: $"Asset root '{root.DisplayName}' is currently offline.");
+                IsRootOffline: true,
+                IsSecurityRejected: false,
+                PrimaryResult: null,
+                DependencyResults: [],
+                Diagnostic: msg);
         }
 
-        string? primaryStopAtRoot = root is not null &&
+        string? primaryBaseDir = root is not null &&
             AssetCatalogFileSystem.IsPathWithinRoot(root.RootPath, asset.FullPath)
             ? root.RootPath
             : null;
 
-        (AssetContentDigest? observedPrimary, AssetDriftStatus? primaryFailure, string? primaryError) =
-            ReadDigestCached(asset.FullPath, hashCache, cancellationToken, stopAtRoot: primaryStopAtRoot);
+        StableAssetId stablePrimaryId = ToStableAssetId(asset.AssetId);
+        (AssetChangeDetectionResult? primaryResult, bool primarySecurityRejected, string? primaryError) =
+            DetectCached(detector, stablePrimaryId, ToExternalAssetKind(asset.Kind), asset.FullPath, asset.FileName, expectedPrimary, primaryBaseDir, detectionCache, cancellationToken);
 
-        if (primaryFailure.HasValue)
+        if (primarySecurityRejected || primaryResult is null || primaryResult.State != AssetChangeState.Unchanged)
         {
-            return new AssetDriftDiagnosis(
+            return new CatalogProjectReferenceVerification(
                 asset.AssetId,
                 projectId,
                 actorSlotId,
-                primaryFailure.Value,
-                asset.FullPath,
-                expectedPrimary,
-                ObservedDigest: null,
-                AffectedDependencyRelativePath: null,
-                Diagnostic: primaryError);
+                IsRootOffline: false,
+                IsSecurityRejected: primarySecurityRejected,
+                PrimaryResult: primaryResult,
+                DependencyResults: [],
+                Diagnostic: primaryError ?? primaryResult?.DiagnosticMessage);
         }
 
-        if (observedPrimary!.Value != expectedPrimary)
-        {
-            return new AssetDriftDiagnosis(
-                asset.AssetId,
-                projectId,
-                actorSlotId,
-                AssetDriftStatus.ContentDrifted,
-                asset.FullPath,
-                expectedPrimary,
-                observedPrimary.Value,
-                AffectedDependencyRelativePath: null,
-                Diagnostic: $"Primary asset content drifted: expected SHA-256 '{expectedPrimary.Sha256Hex}', observed '{observedPrimary.Value.Sha256Hex}'.");
-        }
-
+        var depVerifications = new List<CatalogDependencyVerification>();
         if (expectedDeps is { Count: > 0 })
         {
             var depLookup = asset.Dependencies
@@ -706,15 +778,15 @@ public sealed class LocalAssetCatalogEngine
                 .GroupBy(d => d.NormalizedRelativePath!, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First().ResolvedFullPath!, StringComparer.Ordinal);
 
-            foreach (KeyValuePair<string, AssetContentDigest> expectedDep in expectedDeps.OrderBy(k => k.Key, StringComparer.Ordinal))
+            foreach (KeyValuePair<string, AssetContentFingerprint> expectedDep in expectedDeps.OrderBy(k => k.Key, StringComparer.Ordinal))
             {
                 string depPath;
-                string? depStopAtRoot = null;
+                string? depBaseDir = null;
                 if (depLookup.TryGetValue(expectedDep.Key, out string? mapped))
                 {
                     depPath = mapped;
                     if (root is not null && AssetCatalogFileSystem.IsPathWithinRoot(root.RootPath, depPath))
-                        depStopAtRoot = root.RootPath;
+                        depBaseDir = root.RootPath;
                 }
                 else if (rootsById.TryGetValue(asset.RootId, out AssetCatalogRootRecord? depRoot))
                 {
@@ -725,22 +797,19 @@ public sealed class LocalAssetCatalogEngine
                         Limits.RejectReparsePoints,
                         out string? resolvedFallback,
                         out _,
-                        out string? rejectReason))
+                        out string? rejectReason,
+                        Limits.FileAttributeReader))
                     {
-                        return new AssetDriftDiagnosis(
-                            asset.AssetId,
-                            projectId,
-                            actorSlotId,
-                            AssetDriftStatus.SecurityRejected,
-                            asset.FullPath,
-                            expectedPrimary,
-                            observedPrimary.Value,
-                            AffectedDependencyRelativePath: expectedDep.Key,
-                            Diagnostic: rejectReason ?? $"Dependency '{expectedDep.Key}' failed root containment validation.");
+                        depVerifications.Add(new CatalogDependencyVerification(
+                            expectedDep.Key,
+                            IsSecurityRejected: true,
+                            Result: null,
+                            Diagnostic: rejectReason ?? $"Dependency '{expectedDep.Key}' failed root containment validation."));
+                        continue;
                     }
 
                     depPath = resolvedFallback!;
-                    depStopAtRoot = depRoot.RootPath;
+                    depBaseDir = depRoot.RootPath;
                 }
                 else
                 {
@@ -749,68 +818,61 @@ public sealed class LocalAssetCatalogEngine
 
                 if (string.IsNullOrEmpty(depPath))
                 {
-                    return new AssetDriftDiagnosis(
-                        asset.AssetId,
-                        projectId,
-                        actorSlotId,
-                        AssetDriftStatus.DependencyDrifted,
-                        asset.FullPath,
-                        expectedPrimary,
-                        observedPrimary.Value,
-                        AffectedDependencyRelativePath: expectedDep.Key,
-                        Diagnostic: $"Dependency '{expectedDep.Key}' path could not be resolved.");
+                    var missingDep = new AssetChangeDetectionResult(
+                        ToStableAssetId($"{asset.AssetId}|dep|{expectedDep.Key}"),
+                        ResolvedPath: string.Empty,
+                        AssetChangeState.Missing,
+                        expectedDep.Value,
+                        ObservedFingerprint: null,
+                        IsSemanticallyEquivalent: false,
+                        IsSameLengthHashMismatch: false,
+                        DiagnosticMessage: $"Dependency '{expectedDep.Key}' path could not be resolved.");
+                    depVerifications.Add(new CatalogDependencyVerification(
+                        expectedDep.Key,
+                        IsSecurityRejected: false,
+                        Result: missingDep,
+                        Diagnostic: missingDep.DiagnosticMessage));
+                    continue;
                 }
 
-                (AssetContentDigest? observedDep, AssetDriftStatus? depFailure, string? depError) =
-                    ReadDigestCached(depPath, hashCache, cancellationToken, stopAtRoot: depStopAtRoot);
+                StableAssetId depStableId = ToStableAssetId($"{asset.AssetId}|dep|{expectedDep.Key}");
+                (AssetChangeDetectionResult? depResult, bool depSecurityRejected, string? depError) =
+                    DetectCached(detector, depStableId, ExternalAssetKind.Other, depPath, Path.GetFileName(depPath), expectedDep.Value, depBaseDir, detectionCache, cancellationToken);
 
-                if (depFailure == AssetDriftStatus.SecurityRejected)
-                {
-                    return new AssetDriftDiagnosis(
-                        asset.AssetId,
-                        projectId,
-                        actorSlotId,
-                        AssetDriftStatus.SecurityRejected,
-                        asset.FullPath,
-                        expectedPrimary,
-                        observedPrimary.Value,
-                        AffectedDependencyRelativePath: expectedDep.Key,
-                        Diagnostic: depError);
-                }
-
-                if (depFailure.HasValue || !observedDep.HasValue || observedDep.Value != expectedDep.Value)
-                {
-                    return new AssetDriftDiagnosis(
-                        asset.AssetId,
-                        projectId,
-                        actorSlotId,
-                        AssetDriftStatus.DependencyDrifted,
-                        asset.FullPath,
-                        expectedPrimary,
-                        observedPrimary.Value,
-                        AffectedDependencyRelativePath: expectedDep.Key,
-                        Diagnostic: depError ?? $"Dependency '{expectedDep.Key}' drifted: expected '{expectedDep.Value.Sha256Hex}', observed '{observedDep?.Sha256Hex}'.");
-                }
+                depVerifications.Add(new CatalogDependencyVerification(
+                    expectedDep.Key,
+                    IsSecurityRejected: depSecurityRejected,
+                    Result: depResult,
+                    Diagnostic: depError ?? depResult?.DiagnosticMessage));
             }
         }
 
-        return new AssetDriftDiagnosis(
+        bool anyDepSecurity = depVerifications.Any(d => d.IsSecurityRejected);
+        string? summaryDiag = depVerifications
+            .FirstOrDefault(d => d.IsSecurityRejected || d.Result?.State != AssetChangeState.Unchanged)
+            ?.Diagnostic;
+
+        return new CatalogProjectReferenceVerification(
             asset.AssetId,
             projectId,
             actorSlotId,
-            AssetDriftStatus.Healthy,
-            asset.FullPath,
-            expectedPrimary,
-            observedPrimary.Value,
-            AffectedDependencyRelativePath: null,
-            Diagnostic: null);
+            IsRootOffline: false,
+            IsSecurityRejected: anyDepSecurity,
+            PrimaryResult: primaryResult,
+            DependencyResults: depVerifications,
+            Diagnostic: summaryDiag);
     }
 
-    private (AssetContentDigest? Digest, AssetDriftStatus? Failure, string? Error) ReadDigestCached(
+    private static (AssetChangeDetectionResult? Result, bool SecurityRejected, string? Error) DetectCached(
+        AssetChangeDetector detector,
+        StableAssetId stableId,
+        ExternalAssetKind kind,
         string fullPath,
-        Dictionary<string, (AssetContentDigest? Digest, AssetDriftStatus? Failure, string? Error)> cache,
-        CancellationToken cancellationToken,
-        string? stopAtRoot = null)
+        string? fileName,
+        AssetContentFingerprint expected,
+        string? baseDirectory,
+        Dictionary<(string Path, AssetContentFingerprint Expected), (AssetChangeDetectionResult? Result, bool SecurityRejected, string? Error)> cache,
+        CancellationToken cancellationToken)
     {
         string canonicalPath;
         try
@@ -819,43 +881,80 @@ public sealed class LocalAssetCatalogEngine
         }
         catch (Exception ex) when (ex is ArgumentException or AssetCatalogSecurityException)
         {
-            return (null, AssetDriftStatus.SecurityRejected, ex.Message);
+            return (null, true, ex.Message);
         }
 
-        if (cache.TryGetValue(canonicalPath, out var cached))
+        var key = (canonicalPath, expected);
+        if (cache.TryGetValue(key, out var cached))
             return cached;
 
-        (AssetContentDigest?, AssetDriftStatus?, string?) result;
+        (AssetChangeDetectionResult?, bool, string?) outcome;
         try
         {
-            if (Limits.RejectReparsePoints)
-                AssetCatalogFileSystem.EnsureNoReparsePoints(canonicalPath, stopAtRoot);
+            var binding = new ExternalAssetBinding
+            {
+                AssetId = stableId,
+                Kind = kind,
+                SourcePath = canonicalPath,
+                ExpectedFingerprint = expected,
+                ExpectedFileName = string.IsNullOrWhiteSpace(fileName) ? Path.GetFileName(canonicalPath) : fileName,
+                AllowLocalModification = false
+            };
 
-            if (!File.Exists(canonicalPath))
-            {
-                result = (null, AssetDriftStatus.Missing, $"File not found at '{canonicalPath}'.");
-            }
-            else
-            {
-                (AssetContentDigest digest, _) = AssetCatalogFileSystem.ComputeFileDigestVerified(
-                    canonicalPath,
-                    Limits,
-                    cancellationToken,
-                    stopAtRoot: stopAtRoot);
-                result = (digest, null, null);
-            }
+            AssetChangeDetectionResult detected = detector.Detect(binding, baseDirectory, cancellationToken);
+            outcome = (detected, false, null);
         }
-        catch (AssetCatalogSecurityException secEx)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            result = (null, AssetDriftStatus.SecurityRejected, secEx.Message);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            result = (null, AssetDriftStatus.Missing, ex.Message);
+            outcome = (null, true, ex.Message);
         }
 
-        cache[canonicalPath] = result;
-        return result;
+        cache[key] = outcome;
+        return outcome;
+    }
+
+    private sealed class PathFingerprintKeyComparer : IEqualityComparer<(string Path, AssetContentFingerprint Expected)>
+    {
+        public static readonly PathFingerprintKeyComparer Instance = new();
+
+        public bool Equals((string Path, AssetContentFingerprint Expected) x, (string Path, AssetContentFingerprint Expected) y) =>
+            AssetCatalogFileSystem.PathComparer.Equals(x.Path, y.Path) && x.Expected == y.Expected;
+
+        public int GetHashCode((string Path, AssetContentFingerprint Expected) obj) =>
+            HashCode.Combine(AssetCatalogFileSystem.PathComparer.GetHashCode(obj.Path), obj.Expected.GetHashCode());
+    }
+
+    private AssetChangeDetector CreateChangeDetector() =>
+        new(options: new AssetChangeDetectionOptions
+        {
+            MaxFileBytes = Limits.MaxAssetFileBytes,
+            RejectReparsePoints = Limits.RejectReparsePoints,
+            FileAttributeReader = Limits.FileAttributeReader
+        });
+
+    private AssetRelocationPlanner CreateRelocationPlanner() =>
+        new(CreateChangeDetector());
+
+    private static ExternalAssetKind ToExternalAssetKind(LocalAssetKind kind) => kind switch
+    {
+        LocalAssetKind.ModelPmx or LocalAssetKind.ModelPmd => ExternalAssetKind.Model,
+        LocalAssetKind.MotionVmd => ExternalAssetKind.Motion,
+        LocalAssetKind.PoseVpd => ExternalAssetKind.Pose,
+        LocalAssetKind.Texture => ExternalAssetKind.Texture,
+        LocalAssetKind.AccessoryX => ExternalAssetKind.Accessory,
+        LocalAssetKind.Media => ExternalAssetKind.Audio,
+        LocalAssetKind.EffectEmm or LocalAssetKind.EffectShader => ExternalAssetKind.Effect,
+        _ => ExternalAssetKind.Other
+    };
+
+    private static StableAssetId ToStableAssetId(string catalogAssetId)
+    {
+        if (StableAssetId.TryParse(catalogAssetId, out StableAssetId parsed))
+            return parsed;
+
+        byte[] utf8 = Encoding.UTF8.GetBytes("yukiori-catalog-asset:" + catalogAssetId);
+        string hex = AssetContentHasher.Compute(utf8).Digest;
+        return new StableAssetId("cat:" + hex[..32]);
     }
 
     private AssetRecord MutateAsset(

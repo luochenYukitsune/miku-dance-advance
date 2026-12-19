@@ -6,6 +6,7 @@
 
 using Xunit;
 using Yukiori.Application.AssetCatalog;
+using Yukiori.Application.Assets;
 
 namespace Yukiori.Application.Tests.AssetCatalog;
 
@@ -146,56 +147,79 @@ public sealed class AssetDependencyGraphTests
         Assert.Equal(AssetAvailabilityStatus.Modified, rejectedSide.Availability);
         Assert.Equal(Path.Combine(oldLib, "side.pmx"), rejectedSide.FullPath);
 
-        // Single-asset relocation:
+        // Remove original file after directory migration so 4D+4E AssetRelocationPlanner treats it as Missing.
+        File.Delete(Path.Combine(oldLib, "side.pmx"));
+
+        // Single-asset & batch relocation delegated to 4D+4E AssetRelocationPlanner:
         string searchRootA = ws.CreateSubDirectory("searchA");
         string searchRootB = ws.CreateSubDirectory("searchB");
 
-        // 1. Only wrong same-length candidate -> Missing (never binds wrong content)
-        File.WriteAllBytes(Path.Combine(searchRootA, "side.pmx"), wrongSameLen);
-        AssetRelocationResult miss = engine.RelocateAsset(sideRecord.AssetId, [searchRootA], cancellationToken: ct);
-        Assert.Equal(AssetRelocationStatus.Missing, miss.Status);
+        // 1. Only wrong same-length candidate -> NotFound (never binds wrong content; records rejected same-name candidate)
+        string wrongNamed = Path.Combine(searchRootA, "side.pmx");
+        File.WriteAllBytes(wrongNamed, wrongSameLen);
+        CatalogRelocationPlanResult missPlan = engine.PlanAssetRelocation(
+            [sideRecord.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [searchRootA] },
+            ct);
+        AssetRelocationEntry missEntry = missPlan.Plan.FindEntry(missPlan.StableIdsByAssetId[sideRecord.AssetId])!;
+        Assert.Equal(AssetRelocationEntryStatus.NotFound, missEntry.Status);
+        Assert.Contains(wrongNamed, missEntry.RejectedSameNameCandidates);
 
-        // 2. Unique exact SHA-256 match (even under a new filename!) -> Resolved
+        // 2. Unique exact SHA-256 match (even under a new filename!) -> Proposed (awaiting explicit confirmation)
         string uniqueRenamed = Path.Combine(searchRootA, "side_renamed.pmx");
         File.WriteAllBytes(uniqueRenamed, otherPmx);
-        AssetRelocationResult uniqueRes = engine.RelocateAsset(sideRecord.AssetId, [searchRootA], cancellationToken: ct);
-        Assert.Equal(AssetRelocationStatus.Resolved, uniqueRes.Status);
-        Assert.Equal(uniqueRenamed, uniqueRes.ResolvedPath);
+        CatalogRelocationPlanResult uniquePlan = engine.PlanAssetRelocation(
+            [sideRecord.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [searchRootA] },
+            ct);
+        AssetRelocationEntry uniqueEntry = uniquePlan.Plan.FindEntry(uniquePlan.StableIdsByAssetId[sideRecord.AssetId])!;
+        Assert.Equal(AssetRelocationEntryStatus.Proposed, uniqueEntry.Status);
+        Assert.Equal(uniqueRenamed, uniqueEntry.ProposedPath);
 
         // 3. Second identical copy in searchRootB -> Ambiguous (MUST NOT pick one silently!)
         string duplicateCopy = Path.Combine(searchRootB, "side_copy.pmx");
         File.WriteAllBytes(duplicateCopy, otherPmx);
-        AssetRelocationResult ambiguousRes = engine.RelocateAsset(sideRecord.AssetId, [searchRootA, searchRootB], cancellationToken: ct);
-        Assert.Equal(AssetRelocationStatus.Ambiguous, ambiguousRes.Status);
-        Assert.Null(ambiguousRes.ResolvedPath);
-        Assert.Equal(2, ambiguousRes.Candidates.Count);
-        Assert.Contains(uniqueRenamed, ambiguousRes.Candidates);
-        Assert.Contains(duplicateCopy, ambiguousRes.Candidates);
-
-        // 4. Tight hash-candidate budget triggers BudgetExceeded instead of guessing
-        var tightLimits = new AssetCatalogLimits { MaxHashedCandidates = 1 };
-        AssetRelocationResult budgetRes = AssetDependencyGraph.RelocateSingleAsset(
-            sideRecord,
-            [searchRootA, searchRootB],
-            tightLimits,
+        CatalogRelocationPlanResult ambiguousPlan = engine.PlanAssetRelocation(
+            [sideRecord.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [searchRootA, searchRootB] },
             ct);
-        Assert.Equal(AssetRelocationStatus.BudgetExceeded, budgetRes.Status);
+        AssetRelocationEntry ambiguousEntry = ambiguousPlan.Plan.FindEntry(ambiguousPlan.StableIdsByAssetId[sideRecord.AssetId])!;
+        Assert.Equal(AssetRelocationEntryStatus.Ambiguous, ambiguousEntry.Status);
+        Assert.Null(ambiguousEntry.ProposedPath);
+        Assert.Equal(2, ambiguousEntry.CandidatePaths.Count);
+        Assert.Contains(uniqueRenamed, ambiguousEntry.CandidatePaths);
+        Assert.Contains(duplicateCopy, ambiguousEntry.CandidatePaths);
+
+        // 4. Tight MaxScannedFiles budget caps scan cleanly without guessing
+        CatalogRelocationPlanResult budgetPlan = engine.PlanAssetRelocation(
+            [sideRecord.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [searchRootA, searchRootB], MaxScannedFiles = 1 },
+            ct);
+        Assert.Contains(budgetPlan.Plan.Diagnostics, d => d.Contains("MaxScannedFiles", StringComparison.Ordinal));
 
         // 5. Batch relocation flags Contested when two distinct missing assets resolve to the same single physical file
-        AssetRecord cloneAsset = sideRecord with { AssetId = "distinct-missing-asset" };
-        IReadOnlyList<AssetRelocationResult> batchRes = AssetDependencyGraph.RelocateAssetsBatch(
-            [sideRecord, cloneAsset],
-            [searchRootA],
-            cancellationToken: ct);
-        Assert.Equal(2, batchRes.Count);
-        Assert.All(batchRes, r => Assert.Equal(AssetRelocationStatus.Contested, r.Status));
+        string extraRootDir = ws.CreateSubDirectory("extra-lib");
+        string dupAssetPath = Path.Combine(extraRootDir, "side_dup.pmx");
+        File.WriteAllBytes(dupAssetPath, otherPmx);
+        AssetCatalogRootRecord extraRoot = engine.AddLocalRoot(extraRootDir, "Extra", cancellationToken: ct);
+        engine.ScanLocalRoot(extraRoot.RootId, cancellationToken: ct);
+        AssetRecord secondAsset = engine.LoadSnapshot().Assets.Single(a => a.RootId == extraRoot.RootId && a.RelativePath == "side_dup.pmx");
+        File.Delete(dupAssetPath);
 
-        // D-NBLK-3: Duplicate input of the SAME AssetId is not falsely marked Contested.
-        IReadOnlyList<AssetRelocationResult> sameIdBatch = AssetDependencyGraph.RelocateAssetsBatch(
-            [sideRecord, sideRecord],
-            [searchRootA],
-            cancellationToken: ct);
-        Assert.All(sameIdBatch, r => Assert.Equal(AssetRelocationStatus.Resolved, r.Status));
+        CatalogRelocationPlanResult batchPlan = engine.PlanAssetRelocation(
+            [sideRecord.AssetId, secondAsset.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [searchRootA] },
+            ct);
+        Assert.Equal(2, batchPlan.Plan.Entries.Count);
+        Assert.All(batchPlan.Plan.Entries, e => Assert.Equal(AssetRelocationEntryStatus.Contested, e.Status));
+
+        // Duplicate input of the SAME AssetId is deduplicated cleanly and NOT falsely marked Contested.
+        CatalogRelocationPlanResult sameIdPlan = engine.PlanAssetRelocation(
+            [sideRecord.AssetId, sideRecord.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [searchRootA] },
+            ct);
+        Assert.Single(sameIdPlan.Plan.Entries);
+        Assert.Equal(AssetRelocationEntryStatus.Proposed, sameIdPlan.Plan.Entries[0].Status);
     }
 
     [Fact]
@@ -223,20 +247,23 @@ public sealed class AssetDependencyGraphTests
         AssetRecord heroRecord = snap.Assets.Single(a => a.RelativePath == "hero.pmx");
         AssetRecord subRecord = snap.Assets.Single(a => a.RelativePath == "sub/sub.pmx");
 
-        // D-BLK-2: RelocateSingleAsset MUST reject searchRoot under an ancestor reparse point (<reparse>/nested).
+        // D-BLK-2: PlanAssetRelocation (delegating to 4D+4E AssetRelocationPlanner) MUST reject searchRoot
+        // under an ancestor reparse point (<reparse>/nested) and never propose it.
         string searchReparseBase = ws.CreateSubDirectory("search-reparse-base");
         string nestedUnderReparse = ws.CreateSubDirectory("search-reparse-base", "nested");
         File.WriteAllBytes(Path.Combine(nestedUnderReparse, "hero.pmx"), heroPmx);
+        File.Delete(Path.Combine(oldLib, "hero.pmx"));
 
-        using (AssetCatalogTestFixtures.SimulateReparsePoints(searchReparseBase))
-        {
-            AssetRelocationResult ancestorRejected = AssetDependencyGraph.RelocateSingleAsset(
-                heroRecord,
-                [nestedUnderReparse],
-                cancellationToken: ct);
-            Assert.Equal(AssetRelocationStatus.SecurityRejected, ancestorRejected.Status);
-            Assert.Null(ancestorRejected.ResolvedPath);
-        }
+        AssetCatalogLimits reparseSearchLimits = AssetCatalogTestFixtures.CreateLimitsWithSimulatedReparsePoints(searchReparseBase);
+        var reparseEngine = new LocalAssetCatalogEngine(catalogDir, reparseSearchLimits);
+        CatalogRelocationPlanResult ancestorRejectedPlan = reparseEngine.PlanAssetRelocation(
+            [heroRecord.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [nestedUnderReparse] },
+            ct);
+        AssetRelocationEntry ancestorRejectedEntry = ancestorRejectedPlan.Plan.FindEntry(ancestorRejectedPlan.StableIdsByAssetId[heroRecord.AssetId])!;
+        Assert.Equal(AssetRelocationEntryStatus.NotFound, ancestorRejectedEntry.Status);
+        Assert.Null(ancestorRejectedEntry.ProposedPath);
+        Assert.Contains(ancestorRejectedPlan.Plan.Diagnostics, d => d.Contains("reparse point", StringComparison.OrdinalIgnoreCase));
 
         // D-BLK-3: MigrateDirectory MUST reject:
         //  (1) dangling reparse point at candidate asset subpath (SecurityRejected, NOT Missing);
@@ -272,11 +299,13 @@ public sealed class AssetDependencyGraphTests
                     : a).ToArray()
         };
 
-        DirectoryMigrationResult mig;
-        using (AssetCatalogTestFixtures.SimulateReparsePoints(newSubDangling, newTexReparse))
-        {
-            mig = AssetDependencyGraph.MigrateDirectory(snapWithRejectedDep, oldLib, newLib, cancellationToken: ct);
-        }
+        AssetCatalogLimits migrateReparseLimits = AssetCatalogTestFixtures.CreateLimitsWithSimulatedReparsePoints(newSubDangling, newTexReparse);
+        DirectoryMigrationResult mig = AssetDependencyGraph.MigrateDirectory(
+            snapWithRejectedDep,
+            oldLib,
+            newLib,
+            migrateReparseLimits,
+            cancellationToken: ct);
 
         // Sub asset behind dangling junction MUST be SecurityRejected (NOT Missing).
         AssetRecord migratedSub = mig.UpdatedSnapshot.Assets.Single(a => a.AssetId == subRecord.AssetId);

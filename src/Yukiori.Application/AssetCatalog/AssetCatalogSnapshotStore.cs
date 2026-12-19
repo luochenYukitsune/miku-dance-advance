@@ -91,13 +91,14 @@ public sealed class AssetCatalogSnapshotStore
             Limits.LockTimeout,
             Limits.RejectReparsePoints,
             cancellationToken,
-            stopAtRoot: CatalogDirectory);
+            stopAtRoot: CatalogDirectory,
+            fileAttributeReader: Limits.FileAttributeReader);
 
         if (Limits.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(SnapshotsDirectoryPath, CatalogDirectory);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(SnapshotsDirectoryPath, CatalogDirectory, Limits.FileAttributeReader);
         Directory.CreateDirectory(SnapshotsDirectoryPath);
         if (Limits.RejectReparsePoints)
-            AssetCatalogFileSystem.EnsureNoReparsePoints(SnapshotsDirectoryPath, CatalogDirectory);
+            AssetCatalogFileSystem.EnsureNoReparsePoints(SnapshotsDirectoryPath, CatalogDirectory, Limits.FileAttributeReader);
 
         AssetCatalogHeadPointer? currentHead = null;
         if (File.Exists(HeadFilePath))
@@ -132,14 +133,14 @@ public sealed class AssetCatalogSnapshotStore
 
         if (File.Exists(snapshotFilePath))
         {
-            byte[] existingBytes = AssetCatalogFileSystem.ReadBoundedBytes(snapshotFilePath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
+            byte[] existingBytes = AssetCatalogFileSystem.ReadBoundedBytes(snapshotFilePath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory, fileAttributeReader: Limits.FileAttributeReader);
             string existingHash = AssetCatalogFileSystem.ComputeBytesSha256Hex(existingBytes);
             if (!string.Equals(existingHash, snapshotSha256, StringComparison.Ordinal))
                 throw new AssetCatalogIntegrityException($"Existing content-addressed snapshot file '{snapshotFilePath}' failed SHA-256 verification.");
         }
         else
         {
-            AssetCatalogFileSystem.WriteBytesAtomically(snapshotFilePath, snapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
+            AssetCatalogFileSystem.WriteBytesAtomically(snapshotFilePath, snapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory, fileAttributeReader: Limits.FileAttributeReader);
         }
 
         var nextHead = new AssetCatalogHeadPointer
@@ -157,7 +158,7 @@ public sealed class AssetCatalogSnapshotStore
         };
 
         byte[] headBytes = SerializeHead(nextHead);
-        AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
+        AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory, fileAttributeReader: Limits.FileAttributeReader);
 
         PruneOldSnapshotsUnlocked(nextHead);
         return new AssetCatalogCommitResult(nextHead, normalizedSnapshot, snapshotFilePath);
@@ -174,7 +175,8 @@ public sealed class AssetCatalogSnapshotStore
             Limits.LockTimeout,
             Limits.RejectReparsePoints,
             cancellationToken,
-            stopAtRoot: CatalogDirectory);
+            stopAtRoot: CatalogDirectory,
+            fileAttributeReader: Limits.FileAttributeReader);
 
         if (!File.Exists(HeadFilePath))
             throw new AssetCatalogIntegrityException($"Cannot recover previous snapshot: '{HeadFilePath}' does not exist.");
@@ -196,7 +198,7 @@ public sealed class AssetCatalogSnapshotStore
         string targetSnapshotSha256,
         CancellationToken cancellationToken = default)
     {
-        if (!AssetContentDigest.IsValidSha256Hex(targetSnapshotSha256))
+        if (!AssetContentFingerprint.IsValidSha256Hex(targetSnapshotSha256))
             throw new ArgumentException("Target snapshot hash must be a 64-character lowercase SHA-256 hex string.", nameof(targetSnapshotSha256));
 
         using CatalogWriteLock writeLock = AssetCatalogFileSystem.AcquireCatalogWriteLock(
@@ -204,7 +206,8 @@ public sealed class AssetCatalogSnapshotStore
             Limits.LockTimeout,
             Limits.RejectReparsePoints,
             cancellationToken,
-            stopAtRoot: CatalogDirectory);
+            stopAtRoot: CatalogDirectory,
+            fileAttributeReader: Limits.FileAttributeReader);
 
         string? replaced = null;
         IReadOnlyDictionary<string, JsonElement>? headExtensions = null;
@@ -227,7 +230,7 @@ public sealed class AssetCatalogSnapshotStore
 
     public string GetSnapshotFilePath(string sha256Hex)
     {
-        if (!AssetContentDigest.IsValidSha256Hex(sha256Hex))
+        if (!AssetContentFingerprint.IsValidSha256Hex(sha256Hex))
             throw new ArgumentException("Snapshot hash must be a 64-character lowercase SHA-256 hex string.", nameof(sha256Hex));
 
         return Path.Combine(SnapshotsDirectoryPath, sha256Hex + ".json");
@@ -242,7 +245,7 @@ public sealed class AssetCatalogSnapshotStore
         if (!File.Exists(targetPath))
             throw new AssetCatalogIntegrityException($"Recovery target snapshot file does not exist: '{targetPath}'.");
 
-        byte[] rawBytes = AssetCatalogFileSystem.ReadBoundedBytes(targetPath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
+        byte[] rawBytes = AssetCatalogFileSystem.ReadBoundedBytes(targetPath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory, fileAttributeReader: Limits.FileAttributeReader);
         string actualSha = AssetCatalogFileSystem.ComputeBytesSha256Hex(rawBytes);
         if (!string.Equals(actualSha, targetSha256, StringComparison.Ordinal))
             throw new AssetCatalogIntegrityException($"Recovery target snapshot '{targetPath}' failed SHA-256 verification (expected {targetSha256}, observed {actualSha}).");
@@ -265,7 +268,7 @@ public sealed class AssetCatalogSnapshotStore
         };
 
         byte[] headBytes = SerializeHead(recoveredHead);
-        AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
+        AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory, fileAttributeReader: Limits.FileAttributeReader);
 
         var diagnostics = new List<string>
         {
@@ -284,7 +287,7 @@ public sealed class AssetCatalogSnapshotStore
         if (!File.Exists(snapshotPath))
             throw new AssetCatalogIntegrityException($"Head references missing snapshot file '{snapshotPath}'.");
 
-        byte[] snapshotBytes = AssetCatalogFileSystem.ReadBoundedBytes(snapshotPath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
+        byte[] snapshotBytes = AssetCatalogFileSystem.ReadBoundedBytes(snapshotPath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory, fileAttributeReader: Limits.FileAttributeReader);
         if (snapshotBytes.LongLength != head.SnapshotByteLength)
         {
             throw new AssetCatalogIntegrityException(
@@ -313,7 +316,7 @@ public sealed class AssetCatalogSnapshotStore
         byte[] headBytes;
         try
         {
-            headBytes = AssetCatalogFileSystem.ReadBoundedBytes(HeadFilePath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory);
+            headBytes = AssetCatalogFileSystem.ReadBoundedBytes(HeadFilePath, Limits.MaxSnapshotBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory, fileAttributeReader: Limits.FileAttributeReader);
         }
         catch (AssetCatalogSecurityException)
         {
@@ -340,11 +343,11 @@ public sealed class AssetCatalogSnapshotStore
 
             if (dto.Revision < 1)
                 throw new AssetCatalogIntegrityException($"Catalog head revision must be positive (observed {dto.Revision}).");
-            if (!AssetContentDigest.IsValidSha256Hex(dto.SnapshotSha256))
+            if (!AssetContentFingerprint.IsValidSha256Hex(dto.SnapshotSha256))
                 throw new AssetCatalogIntegrityException($"Catalog head snapshotSha256 is invalid: '{dto.SnapshotSha256}'.");
             if (dto.SnapshotByteLength <= 0 || dto.SnapshotByteLength > Limits.MaxSnapshotBytes)
                 throw new AssetCatalogIntegrityException($"Catalog head snapshotByteLength ({dto.SnapshotByteLength}) is out of bounds.");
-            if (dto.PreviousSnapshotSha256 is not null && !AssetContentDigest.IsValidSha256Hex(dto.PreviousSnapshotSha256))
+            if (dto.PreviousSnapshotSha256 is not null && !AssetContentFingerprint.IsValidSha256Hex(dto.PreviousSnapshotSha256))
                 throw new AssetCatalogIntegrityException($"Catalog head previousSnapshotSha256 is invalid: '{dto.PreviousSnapshotSha256}'.");
 
             return new AssetCatalogHeadPointer
@@ -428,7 +431,7 @@ public sealed class AssetCatalogSnapshotStore
                     Category = a.Category,
                     DisplayName = a.DisplayName ?? string.Empty,
                     SecondaryName = a.SecondaryName,
-                    Digest = a.Digest?.ToDigest() ?? throw new AssetCatalogIntegrityException("Asset missing digest."),
+                    Digest = ValidateFingerprint(a.Digest, "Asset missing digest."),
                     LastWriteTimeUtc = a.LastWriteTimeUtc,
                     Availability = a.Availability,
                     Tags = a.Tags?.Where(t => t is not null).ToArray() ?? [],
@@ -456,12 +459,10 @@ public sealed class AssetCatalogSnapshotStore
                     ActorSlotId = p.ActorSlotId ?? throw new AssetCatalogIntegrityException("ProjectReference missing actorSlotId."),
                     ActorDisplayName = p.ActorDisplayName ?? string.Empty,
                     AssetId = p.AssetId ?? throw new AssetCatalogIntegrityException("ProjectReference missing assetId."),
-                    ExpectedDigest = p.ExpectedDigest?.ToDigest() ?? throw new AssetCatalogIntegrityException("ProjectReference missing expectedDigest."),
+                    ExpectedDigest = ValidateFingerprint(p.ExpectedDigest, "ProjectReference missing expectedDigest."),
                     ExpectedDependencyDigests = p.ExpectedDependencyDigests?.ToDictionary(
                         kvp => kvp.Key,
-                        kvp => kvp.Value is null
-                            ? throw new AssetCatalogIntegrityException($"ProjectReference expectedDependencyDigests contains null value for '{kvp.Key}'.")
-                            : kvp.Value.ToDigest(),
+                        kvp => ValidateFingerprint(kvp.Value, $"ProjectReference expectedDependencyDigests contains null value for '{kvp.Key}'."),
                         StringComparer.Ordinal),
                     RegisteredAtUtc = p.RegisteredAtUtc,
                     Extensions = MergeExtensions(p.Extensions, p.OverflowExtensions)
@@ -769,19 +770,13 @@ public sealed class AssetCatalogSnapshotStore
         };
     }
 
-    private sealed class DigestDto
+    private static AssetContentFingerprint ValidateFingerprint(AssetContentFingerprint? fingerprint, string missingMessage)
     {
-        public string Algorithm { get; init; } = AssetContentDigest.Sha256Algorithm;
-        public long ByteLength { get; init; }
-        public string Sha256Hex { get; init; } = string.Empty;
+        if (!fingerprint.HasValue)
+            throw new AssetCatalogIntegrityException(missingMessage);
 
-        public AssetContentDigest ToDigest() => new(Algorithm, ByteLength, Sha256Hex);
-        public static DigestDto From(AssetContentDigest d) => new()
-        {
-            Algorithm = d.Algorithm,
-            ByteLength = d.ByteLength,
-            Sha256Hex = d.Sha256Hex
-        };
+        fingerprint.Value.Validate();
+        return fingerprint.Value;
     }
 
     private sealed class DependencyDto
@@ -792,20 +787,25 @@ public sealed class AssetCatalogSnapshotStore
         public string? TargetAssetId { get; init; }
         public AssetDependencyKind Kind { get; init; }
         public AssetDependencyStatus Status { get; init; }
-        public DigestDto? ExpectedDigest { get; init; }
+        public AssetContentFingerprint? ExpectedDigest { get; init; }
         public string? Diagnostic { get; init; }
 
-        public AssetDependencyRecord ToRecord() => new()
+        public AssetDependencyRecord ToRecord()
         {
-            RawReference = RawReference,
-            NormalizedRelativePath = NormalizedRelativePath,
-            ResolvedFullPath = ResolvedFullPath,
-            TargetAssetId = TargetAssetId,
-            Kind = Kind,
-            Status = Status,
-            ExpectedDigest = ExpectedDigest?.ToDigest(),
-            Diagnostic = Diagnostic
-        };
+            if (ExpectedDigest.HasValue)
+                ExpectedDigest.Value.Validate();
+            return new()
+            {
+                RawReference = RawReference,
+                NormalizedRelativePath = NormalizedRelativePath,
+                ResolvedFullPath = ResolvedFullPath,
+                TargetAssetId = TargetAssetId,
+                Kind = Kind,
+                Status = Status,
+                ExpectedDigest = ExpectedDigest,
+                Diagnostic = Diagnostic
+            };
+        }
 
         public static DependencyDto From(AssetDependencyRecord d) => new()
         {
@@ -815,14 +815,14 @@ public sealed class AssetCatalogSnapshotStore
             TargetAssetId = d.TargetAssetId,
             Kind = d.Kind,
             Status = d.Status,
-            ExpectedDigest = d.ExpectedDigest.HasValue ? DigestDto.From(d.ExpectedDigest.Value) : null,
+            ExpectedDigest = d.ExpectedDigest,
             Diagnostic = d.Diagnostic
         };
     }
 
     private sealed class MetadataDto
     {
-        public AssetKind Kind { get; init; }
+        public LocalAssetKind Kind { get; init; }
         public AssetCategory Category { get; init; }
         public string DisplayName { get; init; } = string.Empty;
         public string? SecondaryName { get; init; }
@@ -905,11 +905,11 @@ public sealed class AssetCatalogSnapshotStore
         public string? FullPath { get; init; }
         public string? FileName { get; init; }
         public string? Extension { get; init; }
-        public AssetKind Kind { get; init; }
+        public LocalAssetKind Kind { get; init; }
         public AssetCategory Category { get; init; }
         public string? DisplayName { get; init; }
         public string? SecondaryName { get; init; }
-        public DigestDto? Digest { get; init; }
+        public AssetContentFingerprint? Digest { get; init; }
         public DateTimeOffset LastWriteTimeUtc { get; init; }
         public AssetAvailabilityStatus Availability { get; init; }
         public string[]? Tags { get; init; }
@@ -935,7 +935,7 @@ public sealed class AssetCatalogSnapshotStore
             Category = a.Category,
             DisplayName = a.DisplayName,
             SecondaryName = a.SecondaryName,
-            Digest = DigestDto.From(a.Digest),
+            Digest = a.Digest,
             LastWriteTimeUtc = a.LastWriteTimeUtc,
             Availability = a.Availability,
             Tags = a.Tags.ToArray(),
@@ -956,8 +956,8 @@ public sealed class AssetCatalogSnapshotStore
         public string? ActorSlotId { get; init; }
         public string? ActorDisplayName { get; init; }
         public string? AssetId { get; init; }
-        public DigestDto? ExpectedDigest { get; init; }
-        public Dictionary<string, DigestDto>? ExpectedDependencyDigests { get; init; }
+        public AssetContentFingerprint? ExpectedDigest { get; init; }
+        public Dictionary<string, AssetContentFingerprint?>? ExpectedDependencyDigests { get; init; }
         public DateTimeOffset RegisteredAtUtc { get; init; }
         public Dictionary<string, JsonElement>? Extensions { get; init; }
         [JsonExtensionData]
@@ -971,10 +971,10 @@ public sealed class AssetCatalogSnapshotStore
             ActorSlotId = r.ActorSlotId,
             ActorDisplayName = r.ActorDisplayName,
             AssetId = r.AssetId,
-            ExpectedDigest = DigestDto.From(r.ExpectedDigest),
+            ExpectedDigest = r.ExpectedDigest,
             ExpectedDependencyDigests = r.ExpectedDependencyDigests is null || r.ExpectedDependencyDigests.Count == 0
                 ? null
-                : r.ExpectedDependencyDigests.ToDictionary(kvp => kvp.Key, kvp => DigestDto.From(kvp.Value), StringComparer.Ordinal),
+                : r.ExpectedDependencyDigests.ToDictionary(kvp => kvp.Key, kvp => (AssetContentFingerprint?)kvp.Value, StringComparer.Ordinal),
             RegisteredAtUtc = r.RegisteredAtUtc,
             Extensions = CloneExtensionDictionary(r.Extensions)
         };

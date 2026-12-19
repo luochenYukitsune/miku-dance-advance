@@ -347,38 +347,60 @@ internal static class AssetCatalogTestFixtures
 
     public static byte[] CreateMinimalArchiveProjectBytes(string format, string originalModelPath = "models/hero.pmx")
     {
+        byte[] projectBytes = Encoding.UTF8.GetBytes("{\"format\":\"yukiori.scene-animation-project\",\"version\":10}");
+        byte[] modelBytes = CreateMinimalPmxBytes(name: "ArchiveHero");
+        string projectSha = AssetContentHasher.Compute(projectBytes).Digest;
+        string modelSha = AssetContentHasher.Compute(modelBytes).Digest;
+
+        string normalizedSource = originalModelPath.Replace('\\', '/');
+        var fileEntries = new List<object>
+        {
+            new { path = "project.mmdscene", length = (long)projectBytes.Length, sha256 = projectSha },
+            new { path = "models/0/original/model.pmx", length = (long)modelBytes.Length, sha256 = modelSha },
+            new { path = "models/0/edited/model.pmx", length = (long)modelBytes.Length, sha256 = modelSha }
+        };
+        if (!string.Equals(normalizedSource, "models/0/original/model.pmx", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(normalizedSource, "models/0/edited/model.pmx", StringComparison.OrdinalIgnoreCase))
+        {
+            fileEntries.Add(new { path = normalizedSource, length = (long)modelBytes.Length, sha256 = modelSha });
+        }
+
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
             ZipArchiveEntry entry = zip.CreateEntry("manifest.json");
-            using Stream s = entry.Open();
-            var manifest = new
+            using (Stream s = entry.Open())
             {
-                format,
-                version = 1,
-                minimumReaderVersion = 1,
-                producer = "Yukiori.Test",
-                projectId = Guid.Parse("11111111-2222-3333-4444-555555555555"),
-                projectPath = "scene.mmdscene",
-                projectSchema = 10,
-                files = new[]
+                var manifest = new
                 {
-                    new { path = "scene.mmdscene", length = 128L, sha256 = new string('a', 64) }
-                },
-                models = new[]
-                {
-                    new
+                    format,
+                    version = 1,
+                    minimumReaderVersion = 1,
+                    producer = "Yukiori.Test",
+                    projectId = Guid.Parse("11111111-2222-3333-4444-555555555555"),
+                    projectPath = "project.mmdscene",
+                    projectSchema = 10,
+                    files = fileEntries.ToArray(),
+                    models = new[]
                     {
-                        objectId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
-                        originalSourcePath = originalModelPath,
-                        originalModelPath = "models/0/original/model.pmx",
-                        editedModelPath = "models/0/edited/model.pmx"
-                    }
-                },
-                requiredExtensions = Array.Empty<string>(),
-                optionalExtensions = new Dictionary<string, object>()
-            };
-            JsonSerializer.Serialize(s, manifest);
+                        new
+                        {
+                            objectId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+                            originalSourcePath = normalizedSource,
+                            originalModelPath = "models/0/original/model.pmx",
+                            editedModelPath = "models/0/edited/model.pmx"
+                        }
+                    },
+                    requiredExtensions = Array.Empty<string>(),
+                    optionalExtensions = new Dictionary<string, object>()
+                };
+                JsonSerializer.Serialize(s, manifest);
+            }
+
+            using (Stream blobStream = zip.CreateEntry("blobs/" + projectSha).Open())
+                blobStream.Write(projectBytes);
+            using (Stream blobStream = zip.CreateEntry("blobs/" + modelSha).Open())
+                blobStream.Write(modelBytes);
         }
 
         return ms.ToArray();
@@ -434,15 +456,29 @@ internal static class AssetCatalogTestFixtures
         SceneLightingPreset.CreateBuiltin(SceneLightingBuiltinPreset.PortraitSoft).Serialize();
 
     /// <summary>
-    /// Scoped, thread-isolated reparse-point test fixture that marks the specified canonical paths as
-    /// reparse points without spawning shell processes or requiring elevated OS symlink privileges.
+    /// Creates an explicit <see cref="FileAttributes"/> reader that reports the specified canonical paths
+    /// as <see cref="FileAttributes.ReparsePoint"/> while delegating all other paths to <see cref="File.GetAttributes(string)"/>.
+    /// Zero external processes, zero global state, zero elevated OS privileges required.
     /// </summary>
-    public static IDisposable SimulateReparsePoints(params string[] reparsePaths)
+    public static Func<string, FileAttributes> CreateReparseAttributeReader(params string[] reparsePaths)
     {
         var set = new HashSet<string>(AssetCatalogFileSystem.PathComparer);
         foreach (string path in reparsePaths)
             set.Add(AssetCatalogFileSystem.NormalizeFullPath(path));
 
-        return AssetCatalogFileSystem.PushReparsePointTestHook(segment => set.Contains(segment));
+        return path =>
+        {
+            string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            if (set.Contains(trimmed))
+                return FileAttributes.ReparsePoint;
+
+            return File.GetAttributes(path);
+        };
     }
+
+    public static AssetCatalogLimits CreateLimitsWithSimulatedReparsePoints(params string[] reparsePaths) =>
+        new()
+        {
+            FileAttributeReader = CreateReparseAttributeReader(reparsePaths)
+        };
 }
