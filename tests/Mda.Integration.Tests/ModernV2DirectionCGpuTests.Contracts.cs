@@ -35,6 +35,108 @@ public sealed partial class ModernV2DirectionCGpuTests
         => new(Guid.NewGuid(), "Sun", SceneLightKind.Directional, Vector3.Zero,
             Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI), Vector3.One, intensity, 30f, CastShadows: false);
 
+    private static OriginalFrameScene WithQuadRamp(OriginalFrameScene frame, SceneToonRampMetadata ramp)
+    {
+        var source = frame.Surface.Snapshot;
+        var mesh = new SceneSnapshot(source.Vertices.ToArray(), source.Indices.ToArray(),
+            [source.Materials[0] with { ToonRamp = ramp }], camera: source.Camera, lightDirection: source.LightDirection);
+        return new OriginalFrameScene(new(mesh, frame.Surface.Materials, frame.Surface.Profile),
+            options: frame.Options, materials: frame.Materials);
+    }
+
+    [Fact]
+    public void CommonSkin_BackLightKeepsShouldersCloserToTheFaceThanTheUnclassifiedBody()
+    {
+        using var session = new D3D12FrameSession();
+        var preset = new SceneToonRampMetadata(SceneToonSourceKind.CommonPreset, CommonToonIndex: 1);
+        double Capture(Role role, Vector3 light)
+        {
+            var frame = CreateQuadScene([GrayQuad("Part", role, 1f)], light, new(0.602f), charSpecularIblStrength: 0f);
+            var scene = WithQuadRamp(frame, preset);
+            return Luma(SampleQuadCenter(CaptureChecked(session, LightingScene(scene, frame.Materials)), 0, 1));
+        }
+
+        double face = Capture(Role.Face, Vector3.UnitZ);
+        double skin = Capture(Role.Skin, Vector3.UnitZ);
+        double body = Capture(Role.Body, Vector3.UnitZ);
+        Assert.True(Math.Abs(skin - face) < Math.Abs(skin - body), $"face={face}, skin={skin}, body={body}");
+        Assert.True(skin < Capture(Role.Skin, -Vector3.UnitZ));
+    }
+
+    [Fact]
+    public void CommonHair_ShadowRespondsToOrientationEvenWithoutSpecular()
+    {
+        using var session = new D3D12FrameSession();
+        var preset = new SceneToonRampMetadata(SceneToonSourceKind.CommonPreset, CommonToonIndex: 0);
+        double Capture(Vector3 light)
+        {
+            var frame = CreateQuadScene([GrayQuad("Hair", Role.Hair, 1f)], light, new(0.602f), charSpecularIblStrength: 0f);
+            var scene = WithQuadRamp(frame, preset);
+            var feedback = frame.Options!.ModernV2!.EffectiveLightingFeedback with
+            {
+                HairAnisotropicSpecularStrength = 0, RimStrength = 0
+            };
+            return Luma(SampleQuadCenter(CaptureChecked(session,
+                LightingScene(scene, frame.Materials, feedback: feedback)), 0, 1));
+        }
+
+        // Both normals sample the same unlit texel in the procedural ramp.
+        double away = Capture(Vector3.UnitZ);
+        double grazing = Capture(Vector3.Normalize(new Vector3(1, 0, 0.4f)));
+        Assert.True(grazing > away, $"away={away}, grazing={grazing}");
+        Assert.True(grazing < Capture(-Vector3.UnitZ));
+    }
+
+    [Fact]
+    public void SharedToon_OnlySynthesizedBandsFollowMaterialResponse()
+    {
+        using var session = new D3D12FrameSession();
+        double Capture(SceneToonRampMetadata ramp, Vector3 light, float response)
+        {
+            var frame = CreateQuadScene([GrayQuad("Cloth", Role.Cloth, 1f)], light,
+                new(0.602f), charSpecularIblStrength: 0f);
+            var scene = WithQuadRamp(frame, ramp);
+            var feedback = frame.Options!.ModernV2!.EffectiveLightingFeedback with { SurfaceResponse = response };
+            return Luma(SampleQuadCenter(CaptureChecked(session,
+                LightingScene(scene, frame.Materials, feedback: feedback)), 0, 1));
+        }
+
+        // Hold the image bytes constant. A bitmap in the same slot is authored,
+        // even when it happens to reproduce the built-in flat preset exactly.
+        var generated = new SceneToonRampMetadata(SceneToonSourceKind.CommonPreset, CommonToonIndex: 9);
+        var texture = generated.ResolveTexture()!;
+        var bitmap = new SceneTexture("ramp", texture.Width, texture.Height, texture.Rgba);
+        var shared = generated with { Texture = bitmap };
+        var separate = new SceneToonRampMetadata(SceneToonSourceKind.AuthoredSeparate, Texture: bitmap);
+        Assert.Equal(Capture(shared, Vector3.UnitZ, 1), Capture(separate, Vector3.UnitZ, 1));
+        Assert.Equal(Capture(shared, Vector3.UnitZ, 0), Capture(generated, Vector3.UnitZ, 0));
+        Assert.Equal(Capture(shared, -Vector3.UnitZ, 1), Capture(generated, -Vector3.UnitZ, 1));
+        Assert.True(Capture(generated, Vector3.UnitZ, 1) < Capture(shared, Vector3.UnitZ, 1));
+    }
+
+    [Fact]
+    public void DarkCloth_OnlyAutomaticShadingCanBroadenTheReflection()
+    {
+        using var session = new D3D12FrameSession();
+        var common = new SceneToonRampMetadata(SceneToonSourceKind.CommonPreset, CommonToonIndex: 9);
+        var texture = common.ResolveTexture()!;
+        var authored = common with { Texture = new SceneTexture("ramp", texture.Width, texture.Height, texture.Rgba) };
+        double Capture(float albedo, float gain, SceneToonRampMetadata ramp)
+        {
+            // At normal incidence both the authored and synthesized ramps have
+            // the same white endpoint, so only the textile lobe can differ.
+            var frame = CreateQuadScene(
+                [new("Cloth", Role.Cloth, new(albedo, albedo, albedo, 1), Vector3.Zero, 5)],
+                -Vector3.UnitZ, new(0.602f), charSpecularIblStrength: gain);
+            var scene = WithQuadRamp(frame, ramp);
+            return Luma(SampleQuadCenter(CaptureChecked(session, LightingScene(scene, frame.Materials)), 0, 1));
+        }
+
+        Assert.Equal(Capture(0.02f, 0, authored), Capture(0.02f, 0, common));
+        Assert.Equal(Capture(0.8f, 1, authored), Capture(0.8f, 1, common));
+        Assert.True(Capture(0.02f, 1, common) > Capture(0.02f, 1, authored));
+    }
+
     [Fact]
     public void ExplicitToonThreshold_PreservesTheLitEndpointWithSurfaceFeedback()
     {

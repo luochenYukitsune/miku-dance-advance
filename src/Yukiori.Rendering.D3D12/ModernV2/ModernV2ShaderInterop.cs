@@ -226,6 +226,8 @@ internal enum ModernV2MaterialFlags : uint
     OutOfDomainPalette = 1 << 21,
     UseSmoothNormalOutline = 1 << 22,
     SkyCharacter = 1 << 23,
+    GeneratedCommonToon = 1 << 24,
+    SingleSampleOutline = 1 << 25,
 }
 
 /// <summary>Native additional scene light packed in ByteAddressBuffer (80 bytes per light).</summary>

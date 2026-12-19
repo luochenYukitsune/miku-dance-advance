@@ -67,7 +67,11 @@ public static partial class EditorExportService
                     FfmpegToolchain? resolvedTools = draft.MediaKind == OutputMediaKind.Video
                         ? new(RequireToolPath(ffmpegPath, "FFmpeg"), RequireToolPath(ffprobePath, "FFprobe")) : null;
                     var capturedBinding = workspace.CaptureRenderBinding();
-                    var preparedRequest = capturedBinding.PrepareExport(draft.Request);
+                    var requested = draft.Request;
+                    // A saved draft may be reused after importing another model or opening another PMA.
+                    if (draft.AutomaticAntialiasing && requested.Quality is { } quality)
+                        requested = requested with { Quality = EditorRenderEngineOptions.ResolveExportAa(workspace, draft, quality) };
+                    var preparedRequest = capturedBinding.PrepareExport(requested);
                     diagnostics.ReportEffectiveRequest(preparedRequest);
                     diagnostics.ReportPhase("snapshot.freeze");
                     var capturedSnapshot = source.CapturePosePreviewRequestWithCancellation(new Dictionary<Guid, Yukiori.Formats.VmdMotion>(), token);
@@ -107,6 +111,8 @@ public static partial class EditorExportService
                     cancellation.ThrowIfCancellationRequested();
                     diagnostics.ReportPhase("renderer.create");
                     IViewRenderer renderer;
+                    if (draft.AutomaticAntialiasing)
+                        request = request with { AllowMsaaFallback = true };
                     try { renderer = workspace.RenderCleanup.Track(binding.CreateCapture(request, draft.BackgroundColor)); }
                     catch (Exception error)
                     {
