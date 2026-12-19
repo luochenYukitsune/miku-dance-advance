@@ -627,7 +627,10 @@ internal sealed class D3D12PathTracingRenderer(D3D12GpuRuntime runtime, D3D12Gpu
                 | (straightAlpha ? 4u : 0u);
             var denoiseCb = new DenoiseConstantsGpu(
                 new((uint)width, (uint)height, (uint)nextAccumulated, denoiseModeFlags),
-                new(1.0f, 32.0f, 0.25f, 0.08f));
+                // Mixed frames composite the sharp raster characters after this filter.
+                // Estimate stage radiance confidence from the available path samples.
+                new(options.ShadingMode == PathTracingShadingMode.PhysicalWithStyledCharacters
+                    ? (float)nextAccumulated * effectiveSpp : 0f, 32.0f, 0.25f, 0.08f));
             cmds.SetComputeRootSignature(denoisePipe.Root);
             cmds.SetPipelineState(denoisePipe.State);
             cmds.SetComputeRootConstantBufferView(0, context.UploadConstants(denoiseCb));
