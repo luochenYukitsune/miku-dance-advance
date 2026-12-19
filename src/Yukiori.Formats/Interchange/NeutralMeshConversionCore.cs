@@ -284,16 +284,91 @@ public static class NeutralMeshConversionCore
     public static string StagePackageToDirectory(ConvertedPmxPackage package, string directory)
     {
         ArgumentNullException.ThrowIfNull(package);
+        ArgumentNullException.ThrowIfNull(package.Model, nameof(package));
+        ArgumentNullException.ThrowIfNull(package.Textures, nameof(package));
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
-        Directory.CreateDirectory(directory);
-        foreach (var (fileName, pngBytes) in package.Textures)
-            File.WriteAllBytes(Path.Combine(directory, fileName), pngBytes);
+        string fullDir = Path.GetFullPath(directory);
+        string fullDirWithSep = Path.EndsInDirectorySeparator(fullDir)
+            ? fullDir
+            : fullDir + Path.DirectorySeparatorChar;
+        StringComparison pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        string pmxPath = Path.GetFullPath(Path.Combine(fullDir, "model.pmx"));
 
-        string pmxPath = Path.Combine(directory, "model.pmx");
+        var validatedTextures = new List<(string FullPath, byte[] PngBytes)>(package.Textures.Count);
+        for (int i = 0; i < package.Textures.Count; i++)
+        {
+            var (fileName, pngBytes) = package.Textures[i];
+            ArgumentNullException.ThrowIfNull(pngBytes, nameof(package));
+            string fullTexturePath = ValidateStagedTexturePath(fileName, i, fullDir, fullDirWithSep, pmxPath, pathComparison);
+            validatedTextures.Add((fullTexturePath, pngBytes));
+        }
+
+        Directory.CreateDirectory(fullDir);
+        foreach (var (fullTexturePath, pngBytes) in validatedTextures)
+            File.WriteAllBytes(fullTexturePath, pngBytes);
+
         using var stream = new FileStream(pmxPath, FileMode.Create, FileAccess.Write, FileShare.None);
         PmxWriter.Write(stream, package.Model, new PmxWriteOptions());
         return pmxPath;
+    }
+
+    private static string ValidateStagedTexturePath(
+        string? fileName,
+        int textureIndex,
+        string fullDir,
+        string fullDirWithSep,
+        string pmxPath,
+        StringComparison pathComparison)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+            throw new ArgumentException($"Texture at index {textureIndex} requires a non-empty file name.", "package");
+
+        for (int c = 0; c < fileName.Length; c++)
+        {
+            if (char.IsControl(fileName[c]))
+                throw new ArgumentException($"Texture file name at index {textureIndex} contains control characters.", "package");
+        }
+
+        if (fileName.Contains('/')
+            || fileName.Contains('\\')
+            || fileName.Contains(Path.DirectorySeparatorChar)
+            || fileName.Contains(Path.AltDirectorySeparatorChar)
+            || Path.IsPathRooted(fileName)
+            || (fileName.Length >= 2 && char.IsAsciiLetter(fileName[0]) && fileName[1] == ':')
+            || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || !string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Texture file name '{fileName}' at index {textureIndex} must be a plain file name without directory separators, roots, or invalid path characters.",
+                "package");
+        }
+
+        string trimmed = fileName.Trim();
+        string normalizedName = trimmed.TrimEnd(' ', '.');
+        if (trimmed is "." or ".."
+            || normalizedName is "" or "." or ".."
+            || string.Equals(trimmed, "model.pmx", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalizedName, "model.pmx", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"Texture file name '{fileName}' at index {textureIndex} is a reserved or relative navigation name.",
+                "package");
+        }
+
+        string candidatePath = Path.GetFullPath(Path.Combine(fullDir, fileName));
+        if (!candidatePath.StartsWith(fullDirWithSep, pathComparison)
+            || string.Equals(candidatePath, fullDir, pathComparison)
+            || string.Equals(candidatePath, pmxPath, pathComparison))
+        {
+            throw new ArgumentException(
+                $"Texture file name '{fileName}' at index {textureIndex} resolves outside the staging directory or collides with model.pmx.",
+                "package");
+        }
+
+        return candidatePath;
     }
 
     private static NeutralMeshConversionResult ExecuteConversion(

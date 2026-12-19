@@ -384,6 +384,47 @@ public sealed class PluginInterchangeAndExtensionCodecTests : IDisposable
         Assert.Equal("BlinkPos", legacyKeptMorph.Name);
     }
 
+    [Fact]
+    public void ToConversionInput_MapsAllPixelFormatsExplicitlyAndRejectsUnknownEnumValue()
+    {
+        var vertices = new NeutralImportedVertex[]
+        {
+            new(Vector3.Zero, Vector3.UnitZ, Vector2.Zero),
+            new(Vector3.UnitX, Vector3.UnitZ, Vector2.UnitX),
+            new(Vector3.UnitY, Vector3.UnitZ, Vector2.UnitY)
+        };
+        var materials = new NeutralImportedMaterial[]
+        {
+            new("Mat", Vector4.One, Vector3.Zero, 4f, Vector3.One)
+        };
+
+        var allFormatsMesh = new NeutralImportedMesh(
+            "PixelFormatMatrix",
+            vertices,
+            [0, 1, 2],
+            materials,
+            [
+                new("t0", 1, 1, NeutralImportedPixelFormat.Rgba8Unorm, new byte[4]),
+                new("t1", 1, 1, NeutralImportedPixelFormat.Rgba8UnormSrgb, new byte[4]),
+                new("t2", 1, 1, NeutralImportedPixelFormat.Rgba16Float, new byte[8]),
+                new("t3", 1, 1, NeutralImportedPixelFormat.Rgba32Float, new byte[16]),
+                new("t4", 1, 1, NeutralImportedPixelFormat.R8Unorm, new byte[1])
+            ]);
+
+        NeutralMeshConversionInput mapped = PluginAssetInterchangeConverters.ToConversionInput(allFormatsMesh);
+        Assert.Equal(NeutralPixelFormat.Rgba8Unorm, mapped.Textures[0].Format);
+        Assert.Equal(NeutralPixelFormat.Rgba8UnormSrgb, mapped.Textures[1].Format);
+        Assert.Equal(NeutralPixelFormat.Rgba16Float, mapped.Textures[2].Format);
+        Assert.Equal(NeutralPixelFormat.Rgba32Float, mapped.Textures[3].Format);
+        Assert.Equal(NeutralPixelFormat.R8Unorm, mapped.Textures[4].Format);
+
+        var badFormatMesh = allFormatsMesh with
+        {
+            Textures = [new("bad", 1, 1, (NeutralImportedPixelFormat)99, new byte[4])]
+        };
+        Assert.Throws<ArgumentOutOfRangeException>(() => PluginAssetInterchangeConverters.ToConversionInput(badFormatMesh));
+    }
+
     private SceneProjectSession CreateSimpleProject()
     {
         var model = new PmxModel

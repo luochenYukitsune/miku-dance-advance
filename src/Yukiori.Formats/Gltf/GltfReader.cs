@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -150,8 +151,16 @@ public static class GltfReader
         if (maxJsonBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxJsonBytes), "maxJsonBytes must be positive.");
 
-        using var memory = new MemoryStream(data.ToArray(), writable: false);
-        return TryReadJsonChunk(memory, maxJsonBytes);
+        using Stream stream = CreateReadOnlyStream(data);
+        return TryReadJsonChunk(stream, maxJsonBytes);
+    }
+
+    internal static Stream CreateReadOnlyStream(ReadOnlyMemory<byte> data)
+    {
+        if (MemoryMarshal.TryGetArray(data, out ArraySegment<byte> segment) && segment.Array is not null)
+            return new MemoryStream(segment.Array, segment.Offset, segment.Count, writable: false, publiclyVisible: false);
+
+        return new ReadOnlyMemoryStream(data);
     }
 
     private static GltfJsonChunkReadResult TryReadGlbJsonChunk(Stream stream, int maxJsonBytes)
@@ -264,25 +273,93 @@ public static class GltfReader
 
     private static GltfJsonChunkReadResult TryReadPlainGltfJsonChunk(Stream stream, ReadOnlySpan<byte> prefix, int maxJsonBytes)
     {
-        int remainingBudget = maxJsonBytes - prefix.Length;
-        if (remainingBudget < 0)
+        int offset = 0;
+        if (prefix.Length >= 3 && prefix[0] == 0xEF && prefix[1] == 0xBB && prefix[2] == 0xBF)
+            offset = 3;
+
+        while (offset < prefix.Length && IsAsciiJsonWhitespace(prefix[offset]))
+            offset++;
+
+        bool sawOpenBrace = false;
+        if (offset < prefix.Length)
+        {
+            if (prefix[offset] != (byte)'{')
+                return InvalidSignatureResult();
+            sawOpenBrace = true;
+        }
+        else if (prefix.Length < 4)
+        {
+            return InvalidSignatureResult();
+        }
+
+        int totalRead = prefix.Length;
+        if (totalRead > maxJsonBytes)
         {
             return new GltfJsonChunkReadResult
             {
                 Status = GltfJsonChunkReadStatus.BudgetExceeded,
-                ContainerFormat = GltfContainerFormat.Json,
+                ContainerFormat = sawOpenBrace ? GltfContainerFormat.Json : null,
                 ErrorMessage = $"glTF JSON input exceeds configured maxJsonBytes ({maxJsonBytes}).",
             };
         }
 
-        using MemoryStream memory = new(Math.Min(maxJsonBytes, 4096));
-        memory.Write(prefix);
+        byte firstJsonByte = 0;
+        if (!sawOpenBrace)
+        {
+            Span<byte> single = stackalloc byte[1];
+            while (true)
+            {
+                int read = stream.Read(single);
+                if (read == 0)
+                    return InvalidSignatureResult();
 
-        byte[] scratch = new byte[Math.Min(16 * 1024, Math.Max(remainingBudget + 1, 64))];
+                byte b = single[0];
+                if (!IsAsciiJsonWhitespace(b))
+                {
+                    if (b != (byte)'{')
+                        return InvalidSignatureResult();
+
+                    sawOpenBrace = true;
+                    firstJsonByte = b;
+                    totalRead++;
+                    if (totalRead > maxJsonBytes)
+                    {
+                        return new GltfJsonChunkReadResult
+                        {
+                            Status = GltfJsonChunkReadStatus.BudgetExceeded,
+                            ContainerFormat = GltfContainerFormat.Json,
+                            ErrorMessage = $"glTF JSON input exceeds configured maxJsonBytes ({maxJsonBytes}).",
+                        };
+                    }
+                    break;
+                }
+
+                totalRead++;
+                if (totalRead > maxJsonBytes)
+                {
+                    return new GltfJsonChunkReadResult
+                    {
+                        Status = GltfJsonChunkReadStatus.BudgetExceeded,
+                        ContainerFormat = null,
+                        ErrorMessage = $"glTF JSON input exceeds configured maxJsonBytes ({maxJsonBytes}).",
+                    };
+                }
+            }
+        }
+
+        int remainingBudget = maxJsonBytes - totalRead;
+        using MemoryStream memory = new(Math.Min(maxJsonBytes, 4096));
+        if (offset < prefix.Length)
+            memory.Write(prefix[offset..]);
+        else
+            memory.WriteByte(firstJsonByte);
+
+        int scratchSize = (int)Math.Min(16 * 1024, Math.Max((long)remainingBudget + 1, 64));
+        byte[] scratch = new byte[scratchSize];
         int totalTail = 0;
         while (true)
         {
-            int toRead = Math.Min(scratch.Length, remainingBudget - totalTail + 1);
+            int toRead = (int)Math.Min(scratch.Length, (long)(remainingBudget - totalTail) + 1);
             int read = stream.Read(scratch, 0, toRead);
             if (read == 0)
                 break;
@@ -301,29 +378,59 @@ public static class GltfReader
             memory.Write(scratch, 0, read);
         }
 
-        byte[] combined = memory.ToArray();
-        int offset = 0;
-        if (combined.Length >= 3 && combined[0] == 0xEF && combined[1] == 0xBB && combined[2] == 0xBF)
-            offset = 3;
-
-        while (offset < combined.Length && combined[offset] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
-            offset++;
-
-        if (offset >= combined.Length || combined[offset] != (byte)'{')
-        {
-            return new GltfJsonChunkReadResult
-            {
-                Status = GltfJsonChunkReadStatus.InvalidSignature,
-                ErrorMessage = "Expected GLB ('glTF') binary container or glTF JSON object.",
-            };
-        }
-
         return new GltfJsonChunkReadResult
         {
             Status = GltfJsonChunkReadStatus.Ok,
             ContainerFormat = GltfContainerFormat.Json,
-            JsonBytes = offset == 0 ? combined : combined.AsMemory(offset),
+            JsonBytes = memory.ToArray(),
         };
+    }
+
+    private static bool IsAsciiJsonWhitespace(byte b)
+        => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
+
+    private static GltfJsonChunkReadResult InvalidSignatureResult() => new()
+    {
+        Status = GltfJsonChunkReadStatus.InvalidSignature,
+        ErrorMessage = "Expected GLB ('glTF') binary container or glTF JSON object.",
+    };
+
+    private sealed class ReadOnlyMemoryStream(ReadOnlyMemory<byte> data) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => data.Length;
+        public override long Position
+        {
+            get => _position;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ValidateBufferArguments(buffer, offset, count);
+            return Read(buffer.AsSpan(offset, count));
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int available = data.Length - _position;
+            if (available <= 0 || buffer.Length == 0)
+                return 0;
+
+            int toCopy = Math.Min(buffer.Length, available);
+            data.Span.Slice(_position, toCopy).CopyTo(buffer);
+            _position += toCopy;
+            return toCopy;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static int ReadUpTo(Stream stream, Span<byte> buffer)

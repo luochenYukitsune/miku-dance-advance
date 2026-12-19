@@ -219,7 +219,7 @@ public static class PluginAssetInterchangeConverters
                     t.Name,
                     t.Width,
                     t.Height,
-                    (NeutralPixelFormat)t.Format,
+                    MapPixelFormat(t.Format),
                     t.Pixels);
             }
         }
@@ -526,6 +526,16 @@ public static class PluginAssetInterchangeConverters
 
     internal static byte[] EncodeRgba8Png(int width, int height, ReadOnlySpan<byte> rgba)
         => NeutralRgba8PngEncoder.Encode(width, height, rgba);
+
+    private static NeutralPixelFormat MapPixelFormat(NeutralImportedPixelFormat format) => format switch
+    {
+        NeutralImportedPixelFormat.Rgba8Unorm => NeutralPixelFormat.Rgba8Unorm,
+        NeutralImportedPixelFormat.Rgba8UnormSrgb => NeutralPixelFormat.Rgba8UnormSrgb,
+        NeutralImportedPixelFormat.Rgba16Float => NeutralPixelFormat.Rgba16Float,
+        NeutralImportedPixelFormat.Rgba32Float => NeutralPixelFormat.Rgba32Float,
+        NeutralImportedPixelFormat.R8Unorm => NeutralPixelFormat.R8Unorm,
+        _ => throw new ArgumentOutOfRangeException(nameof(format), format, $"Unsupported imported pixel format '{format}'."),
+    };
 
     private static void ValidateFinite(Vector3 v, string name)
     {

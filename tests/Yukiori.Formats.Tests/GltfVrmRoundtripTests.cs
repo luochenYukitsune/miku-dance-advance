@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
@@ -2112,8 +2113,9 @@ public sealed class GltfVrmRoundtripTests
         uint vrm1JsonChunkLen = BinaryPrimitives.ReadUInt32LittleEndian(vrm1Glb.AsSpan(12, 4));
         long vrm1StopOffset = 20L + vrm1JsonChunkLen;
 
-        // Guarded stream throws if reader ever attempts to read 1 byte past Chunk 0 (into BIN chunk)
-        using (var guardedStream = new ReadBoundaryGuardedStream(vrm1Glb, vrm1StopOffset))
+        // Guarded stream throws if reader ever attempts to read 1 byte past Chunk 0 (into BIN chunk);
+        // maxBytesPerRead=2 exercises fragmented multi-read assembly across header, chunk header, and JSON payload.
+        using (var guardedStream = new ReadBoundaryGuardedStream(vrm1Glb, vrm1StopOffset, maxBytesPerRead: 2))
         {
             VrmHeaderMetadataResult header = VrmMetadataReader.TryReadHeaderMetadata(guardedStream);
             Assert.True(header.IsSuccess);
@@ -2128,7 +2130,7 @@ public sealed class GltfVrmRoundtripTests
             Assert.Equal("SyntheticVrm1Gen", header.GltfAsset?.Generator);
             Assert.Equal("(c) 2026 Synthetic", header.GltfAsset?.Copyright);
 
-            // Compare against full VrmMetadataReader.Read for single-source-of-truth parity
+            // Compare against full VrmMetadataReader.Read for single-source-of-truth parity across all metadata & boolean permissions
             using var fullStream = new MemoryStream(vrm1Glb, writable: false);
             VrmDocumentMetadata full = VrmMetadataReader.Read(fullStream);
             Assert.Equal(full.SpecVersion, header.SpecVersion);
@@ -2136,10 +2138,17 @@ public sealed class GltfVrmRoundtripTests
             Assert.Equal(full.Meta.Version, header.Meta.Version);
             Assert.Equal(full.Meta.Authors, header.Meta.Authors);
             Assert.Equal(full.Meta.CopyrightInformation, header.Meta.CopyrightInformation);
+            Assert.Equal(full.Meta.ContactInformation, header.Meta.ContactInformation);
+            Assert.Equal(full.Meta.References, header.Meta.References);
             Assert.Equal(full.Meta.ThirdPartyLicenses, header.Meta.ThirdPartyLicenses);
             Assert.Equal(full.Meta.LicenseUrl, header.Meta.LicenseUrl);
+            Assert.Equal(full.Meta.OtherLicenseUrl, header.Meta.OtherLicenseUrl);
             Assert.Equal(full.Meta.AvatarPermission, header.Meta.AvatarPermission);
+            Assert.Equal(full.Meta.AllowExcessivelyViolentUsage, header.Meta.AllowExcessivelyViolentUsage);
+            Assert.Equal(full.Meta.AllowExcessivelySexualUsage, header.Meta.AllowExcessivelySexualUsage);
             Assert.Equal(full.Meta.CommercialUsage, header.Meta.CommercialUsage);
+            Assert.Equal(full.Meta.AllowPoliticalOrReligiousUsage, header.Meta.AllowPoliticalOrReligiousUsage);
+            Assert.Equal(full.Meta.AllowAntisocialOrHateUsage, header.Meta.AllowAntisocialOrHateUsage);
             Assert.Equal(full.Meta.CreditNotation, header.Meta.CreditNotation);
             Assert.Equal(full.Meta.AllowRedistribution, header.Meta.AllowRedistribution);
             Assert.Equal(full.Meta.Modification, header.Meta.Modification);
@@ -2200,6 +2209,15 @@ public sealed class GltfVrmRoundtripTests
 
             using var fullStream0 = new MemoryStream(vrm0Glb, writable: false);
             VrmDocumentMetadata full0 = VrmMetadataReader.Read(fullStream0);
+            Assert.Equal(full0.Meta.ContactInformation, header0.Meta.ContactInformation);
+            Assert.Equal(full0.Meta.References, header0.Meta.References);
+            Assert.Equal(full0.Meta.OtherLicenseUrl, header0.Meta.OtherLicenseUrl);
+            Assert.Equal(full0.Meta.OtherPermissionUrl, header0.Meta.OtherPermissionUrl);
+            Assert.Equal(full0.Meta.AvatarPermission, header0.Meta.AvatarPermission);
+            Assert.Equal(full0.Meta.AllowExcessivelyViolentUsage, header0.Meta.AllowExcessivelyViolentUsage);
+            Assert.Equal(full0.Meta.AllowExcessivelySexualUsage, header0.Meta.AllowExcessivelySexualUsage);
+            Assert.Equal(full0.Meta.CommercialUsage, header0.Meta.CommercialUsage);
+            Assert.Equal(full0.Meta.LicenseName, header0.Meta.LicenseName);
             Assert.Equal(full0.Meta.RawViolentUsageName, header0.Meta.RawViolentUsageName);
             Assert.Equal(full0.Meta.RawSexualUsageName, header0.Meta.RawSexualUsageName);
             Assert.Equal(2, full0.Meta.UnknownMetaFieldCount);
@@ -2258,7 +2276,185 @@ public sealed class GltfVrmRoundtripTests
         Assert.Equal(GltfJsonChunkReadStatus.MalformedJson, VrmMetadataReader.TryReadHeaderMetadata(malformedJson).Status);
     }
 
-    private sealed class ReadBoundaryGuardedStream(byte[] buffer, long maxReadableOffset) : Stream
+    [Fact]
+    public void TryReadJsonChunk_NonGlbBinaryLargerThanBudgetAndSmallBudget_RejectsImmediatelyAtFirstBytesWithInvalidSignature()
+    {
+        // Large non-GLB binary payload (PMX signature + 64 KB payload > maxJsonBytes=128)
+        byte[] largePmxLike = new byte[64 * 1024];
+        Encoding.ASCII.GetBytes("PMX ").CopyTo(largePmxLike, 0);
+
+        using (var guarded = new ReadBoundaryGuardedStream(largePmxLike, maxReadableOffset: 4))
+        {
+            GltfJsonChunkReadResult chunk = GltfReader.TryReadJsonChunk(guarded, maxJsonBytes: 128);
+            Assert.Equal(GltfJsonChunkReadStatus.InvalidSignature, chunk.Status);
+            Assert.Null(chunk.ContainerFormat);
+            Assert.Equal(4, guarded.Position);
+        }
+
+        // Propagated through VrmMetadataReader.TryReadHeaderMetadata without over-reading
+        using (var guarded = new ReadBoundaryGuardedStream(largePmxLike, maxReadableOffset: 4))
+        {
+            VrmHeaderMetadataResult header = VrmMetadataReader.TryReadHeaderMetadata(guarded, maxJsonBytes: 128);
+            Assert.Equal(GltfJsonChunkReadStatus.InvalidSignature, header.Status);
+            Assert.Null(header.ContainerFormat);
+            Assert.Equal(4, guarded.Position);
+        }
+
+        // Non-JSON payload with maxJsonBytes < 4 must still report InvalidSignature + ContainerFormat=null (not BudgetExceeded+Json)
+        byte[] notGltf = Encoding.ASCII.GetBytes("NOT_GLTF_HEADER");
+        using (var guarded = new ReadBoundaryGuardedStream(notGltf, maxReadableOffset: 4))
+        {
+            GltfJsonChunkReadResult chunk = GltfReader.TryReadJsonChunk(guarded, maxJsonBytes: 2);
+            Assert.Equal(GltfJsonChunkReadStatus.InvalidSignature, chunk.Status);
+            Assert.Null(chunk.ContainerFormat);
+            Assert.Equal(4, guarded.Position);
+        }
+
+        // UTF-8 BOM followed by non-JSON binary > maxJsonBytes rejects immediately after 4 bytes
+        byte[] bomBinary = new byte[8 * 1024];
+        bomBinary[0] = 0xEF;
+        bomBinary[1] = 0xBB;
+        bomBinary[2] = 0xBF;
+        bomBinary[3] = 0x89; // PNG magic start, not '{'
+        using (var guarded = new ReadBoundaryGuardedStream(bomBinary, maxReadableOffset: 4))
+        {
+            GltfJsonChunkReadResult chunk = GltfReader.TryReadJsonChunk(guarded, maxJsonBytes: 64);
+            Assert.Equal(GltfJsonChunkReadStatus.InvalidSignature, chunk.Status);
+            Assert.Null(chunk.ContainerFormat);
+            Assert.Equal(4, guarded.Position);
+        }
+
+        // Leading whitespace (> 4 bytes) followed by non-JSON stops at the exact first non-whitespace byte
+        byte[] whitespaceBinary = new byte[8 * 1024];
+        Encoding.ASCII.GetBytes("  \r\n  PMX ").CopyTo(whitespaceBinary, 0);
+        using (var guarded = new ReadBoundaryGuardedStream(whitespaceBinary, maxReadableOffset: 7))
+        {
+            GltfJsonChunkReadResult chunk = GltfReader.TryReadJsonChunk(guarded, maxJsonBytes: 64);
+            Assert.Equal(GltfJsonChunkReadStatus.InvalidSignature, chunk.Status);
+            Assert.Null(chunk.ContainerFormat);
+            Assert.Equal(7, guarded.Position);
+        }
+    }
+
+    [Fact]
+    public void TryReadHeaderMetadata_FragmentedStreamsDepthLimitGlbChunkBoundariesAndZeroCopyMemory()
+    {
+        // 1. Fragmented 1-byte-per-read plain glTF JSON with UTF-8 BOM and leading whitespace
+        byte[] bomGltf = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("   \r\n  {\"asset\":{\"version\":\"2.0\",\"generator\":\"FragGen\"}}")];
+        using (var fragStream = new ReadBoundaryGuardedStream(bomGltf, maxReadableOffset: long.MaxValue, maxBytesPerRead: 1))
+        {
+            VrmHeaderMetadataResult fragResult = VrmMetadataReader.TryReadHeaderMetadata(fragStream);
+            Assert.True(fragResult.IsSuccess);
+            Assert.Equal(GltfContainerFormat.Json, fragResult.ContainerFormat);
+            Assert.Equal("2.0", fragResult.GltfAsset?.Version);
+            Assert.Equal("FragGen", fragResult.GltfAsset?.Generator);
+        }
+
+        // 2. Fragmented 1-byte-per-read non-GLB binary stream still stops at 4 bytes with InvalidSignature
+        byte[] fragNonGltf = new byte[4096];
+        Encoding.ASCII.GetBytes("PMX ").CopyTo(fragNonGltf, 0);
+        using (var fragGuarded = new ReadBoundaryGuardedStream(fragNonGltf, maxReadableOffset: 4, maxBytesPerRead: 1))
+        {
+            GltfJsonChunkReadResult fragReject = GltfReader.TryReadJsonChunk(fragGuarded, maxJsonBytes: 128);
+            Assert.Equal(GltfJsonChunkReadStatus.InvalidSignature, fragReject.Status);
+            Assert.Null(fragReject.ContainerFormat);
+            Assert.Equal(4, fragGuarded.Position);
+        }
+
+        // 3. maxJsonDepth exceeded -> MalformedJson (both standalone JSON and GLB)
+        string deepJson = "{\"a\":{\"b\":{\"c\":{\"d\":{}}}}}";
+        VrmHeaderMetadataResult deepPlain = VrmMetadataReader.TryReadHeaderMetadata(Encoding.UTF8.GetBytes(deepJson), maxJsonDepth: 2);
+        Assert.Equal(GltfJsonChunkReadStatus.MalformedJson, deepPlain.Status);
+        Assert.Equal(GltfContainerFormat.Json, deepPlain.ContainerFormat);
+
+        byte[] deepGlb = AssembleRawGlb(deepJson, bin: null);
+        VrmHeaderMetadataResult deepGlbResult = VrmMetadataReader.TryReadHeaderMetadata(deepGlb, maxJsonDepth: 2);
+        Assert.Equal(GltfJsonChunkReadStatus.MalformedJson, deepGlbResult.Status);
+        Assert.Equal(GltfContainerFormat.Glb, deepGlbResult.ContainerFormat);
+
+        // 4. Plain glTF JSON exceeding maxJsonBytes -> BudgetExceeded + ContainerFormat=Json; pure whitespace > budget -> BudgetExceeded + null
+        byte[] plainOverBudget = Encoding.UTF8.GetBytes("{\"asset\":{\"version\":\"2.0\",\"generator\":\"LongGeneratorName\"}}");
+        GltfJsonChunkReadResult plainBudgetRes = GltfReader.TryReadJsonChunk(plainOverBudget, maxJsonBytes: 12);
+        Assert.Equal(GltfJsonChunkReadStatus.BudgetExceeded, plainBudgetRes.Status);
+        Assert.Equal(GltfContainerFormat.Json, plainBudgetRes.ContainerFormat);
+
+        byte[] pureWhitespace = Encoding.ASCII.GetBytes(new string(' ', 32));
+        GltfJsonChunkReadResult wsBudgetRes = GltfReader.TryReadJsonChunk(pureWhitespace, maxJsonBytes: 8);
+        Assert.Equal(GltfJsonChunkReadStatus.BudgetExceeded, wsBudgetRes.Status);
+        Assert.Null(wsBudgetRes.ContainerFormat);
+
+        // 5. GLB Chunk 0 non-JSON type -> InvalidSignature + Glb
+        byte[] nonJsonChunkGlb = new byte[24];
+        BinaryPrimitives.WriteUInt32LittleEndian(nonJsonChunkGlb.AsSpan(0, 4), GltfConstants.GlbMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(nonJsonChunkGlb.AsSpan(4, 4), GltfConstants.GlbVersion);
+        BinaryPrimitives.WriteUInt32LittleEndian(nonJsonChunkGlb.AsSpan(8, 4), 24u);
+        BinaryPrimitives.WriteUInt32LittleEndian(nonJsonChunkGlb.AsSpan(12, 4), 4u);
+        BinaryPrimitives.WriteUInt32LittleEndian(nonJsonChunkGlb.AsSpan(16, 4), GltfConstants.GlbBinChunkType);
+        GltfJsonChunkReadResult nonJsonChunkRes = GltfReader.TryReadJsonChunk(nonJsonChunkGlb);
+        Assert.Equal(GltfJsonChunkReadStatus.InvalidSignature, nonJsonChunkRes.Status);
+        Assert.Equal(GltfContainerFormat.Glb, nonJsonChunkRes.ContainerFormat);
+
+        // 6. GLB Chunk 0 zero length -> MalformedJson + Glb
+        byte[] zeroChunkGlb = new byte[20];
+        BinaryPrimitives.WriteUInt32LittleEndian(zeroChunkGlb.AsSpan(0, 4), GltfConstants.GlbMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(zeroChunkGlb.AsSpan(4, 4), GltfConstants.GlbVersion);
+        BinaryPrimitives.WriteUInt32LittleEndian(zeroChunkGlb.AsSpan(8, 4), 20u);
+        BinaryPrimitives.WriteUInt32LittleEndian(zeroChunkGlb.AsSpan(12, 4), 0u);
+        BinaryPrimitives.WriteUInt32LittleEndian(zeroChunkGlb.AsSpan(16, 4), GltfConstants.GlbJsonChunkType);
+        GltfJsonChunkReadResult zeroChunkRes = GltfReader.TryReadJsonChunk(zeroChunkGlb);
+        Assert.Equal(GltfJsonChunkReadStatus.MalformedJson, zeroChunkRes.Status);
+        Assert.Equal(GltfContainerFormat.Glb, zeroChunkRes.ContainerFormat);
+
+        // 7. GLB Chunk 0 exceeds declared totalLength (20 + chunkLength > totalLength) -> TruncatedData + Glb
+        byte[] overflowTotalGlb = new byte[32];
+        BinaryPrimitives.WriteUInt32LittleEndian(overflowTotalGlb.AsSpan(0, 4), GltfConstants.GlbMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(overflowTotalGlb.AsSpan(4, 4), GltfConstants.GlbVersion);
+        BinaryPrimitives.WriteUInt32LittleEndian(overflowTotalGlb.AsSpan(8, 4), 24u);
+        BinaryPrimitives.WriteUInt32LittleEndian(overflowTotalGlb.AsSpan(12, 4), 12u); // 20 + 12 = 32 > 24
+        BinaryPrimitives.WriteUInt32LittleEndian(overflowTotalGlb.AsSpan(16, 4), GltfConstants.GlbJsonChunkType);
+        GltfJsonChunkReadResult overflowTotalRes = GltfReader.TryReadJsonChunk(overflowTotalGlb);
+        Assert.Equal(GltfJsonChunkReadStatus.TruncatedData, overflowTotalRes.Status);
+        Assert.Equal(GltfContainerFormat.Glb, overflowTotalRes.ContainerFormat);
+
+        // 8. GLB Chunk 0 truncated payload (stream ends before chunkLength bytes) -> TruncatedData + Glb
+        byte[] truncatedPayloadGlb = new byte[24];
+        BinaryPrimitives.WriteUInt32LittleEndian(truncatedPayloadGlb.AsSpan(0, 4), GltfConstants.GlbMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(truncatedPayloadGlb.AsSpan(4, 4), GltfConstants.GlbVersion);
+        BinaryPrimitives.WriteUInt32LittleEndian(truncatedPayloadGlb.AsSpan(8, 4), 36u);
+        BinaryPrimitives.WriteUInt32LittleEndian(truncatedPayloadGlb.AsSpan(12, 4), 16u); // declares 16 bytes, only 4 remain
+        BinaryPrimitives.WriteUInt32LittleEndian(truncatedPayloadGlb.AsSpan(16, 4), GltfConstants.GlbJsonChunkType);
+        GltfJsonChunkReadResult truncatedPayloadRes = GltfReader.TryReadJsonChunk(truncatedPayloadGlb);
+        Assert.Equal(GltfJsonChunkReadStatus.TruncatedData, truncatedPayloadRes.Status);
+        Assert.Equal(GltfContainerFormat.Glb, truncatedPayloadRes.ContainerFormat);
+
+        // 9. Zero-copy ReadOnlyMemory<byte> paths: non-zero-offset ArraySegment slice + custom non-array MemoryManager
+        byte[] sampleGlb = AssembleRawGlb("{\"asset\":{\"version\":\"2.0\",\"generator\":\"ZeroCopyGen\"}}", new byte[4096]);
+        byte[] paddedBacking = new byte[sampleGlb.Length + 17];
+        sampleGlb.CopyTo(paddedBacking, 11);
+        ReadOnlyMemory<byte> offsetSlice = paddedBacking.AsMemory(11, sampleGlb.Length);
+        VrmHeaderMetadataResult sliceHeader = VrmMetadataReader.TryReadHeaderMetadata(offsetSlice);
+        Assert.True(sliceHeader.IsSuccess);
+        Assert.Equal(GltfContainerFormat.Glb, sliceHeader.ContainerFormat);
+        Assert.Equal("ZeroCopyGen", sliceHeader.GltfAsset?.Generator);
+
+        using var customManager = new NonArrayMemoryManager(sampleGlb);
+        GltfJsonChunkReadResult customChunk = GltfReader.TryReadJsonChunk(customManager.Memory);
+        Assert.True(customChunk.IsSuccess);
+        Assert.Equal(GltfContainerFormat.Glb, customChunk.ContainerFormat);
+        VrmHeaderMetadataResult customHeader = VrmMetadataReader.TryReadHeaderMetadata(customManager.Memory);
+        Assert.True(customHeader.IsSuccess);
+        Assert.Equal("ZeroCopyGen", customHeader.GltfAsset?.Generator);
+    }
+
+    private sealed class NonArrayMemoryManager(byte[] backing) : MemoryManager<byte>
+    {
+        public override Span<byte> GetSpan() => backing;
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) { }
+    }
+
+    private sealed class ReadBoundaryGuardedStream(byte[] buffer, long maxReadableOffset, int maxBytesPerRead = int.MaxValue) : Stream
     {
         private int _position;
 
@@ -2282,7 +2478,7 @@ public sealed class GltfVrmRoundtripTests
             if (_position + dest.Length > maxReadableOffset)
                 throw new InvalidOperationException($"Attempted to read past allowed header boundary {maxReadableOffset} (pos={_position}, count={dest.Length}).");
 
-            int toCopy = Math.Min(dest.Length, buffer.Length - _position);
+            int toCopy = Math.Min(Math.Min(dest.Length, maxBytesPerRead), buffer.Length - _position);
             buffer.AsSpan(_position, toCopy).CopyTo(dest);
             _position += toCopy;
             return toCopy;

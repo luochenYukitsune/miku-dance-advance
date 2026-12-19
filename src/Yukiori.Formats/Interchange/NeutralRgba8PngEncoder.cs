@@ -20,7 +20,7 @@ public static class NeutralRgba8PngEncoder
         if (height < 1)
             throw new ArgumentOutOfRangeException(nameof(height), "PNG height must be at least 1.");
 
-        int expectedBytes = checked(width * height * 4);
+        long expectedBytes = (long)width * height * 4;
         if (rgba.Length != expectedBytes)
             throw new ArgumentException($"RGBA8 buffer length {rgba.Length} does not match expected {expectedBytes} bytes for {width}x{height}.", nameof(rgba));
 
@@ -32,6 +32,9 @@ public static class NeutralRgba8PngEncoder
         BinaryPrimitives.WriteInt32BigEndian(header[4..], height);
         header[8] = 8; // bit depth
         header[9] = 6; // color type: RGBA
+        header[10] = 0; // compression method: deflate
+        header[11] = 0; // filter method: adaptive
+        header[12] = 0; // interlace method: none
         WriteChunk(output, "IHDR"u8, header);
         WriteChunk(output, "sRGB"u8, [0]);
 

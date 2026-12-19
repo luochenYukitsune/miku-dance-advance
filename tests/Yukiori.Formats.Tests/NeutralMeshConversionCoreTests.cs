@@ -1322,10 +1322,85 @@ public sealed class NeutralMeshConversionCoreTests
                 Directory.Delete(tempDir, recursive: true);
         }
 
-        // Direct NeutralRgba8PngEncoder validation guards
+        // Direct NeutralRgba8PngEncoder validation guards (including 32-bit overflow-safe length check)
         Assert.Throws<ArgumentOutOfRangeException>(() => NeutralRgba8PngEncoder.Encode(0, 1, []));
         Assert.Throws<ArgumentOutOfRangeException>(() => NeutralRgba8PngEncoder.Encode(1, 0, []));
         Assert.Throws<ArgumentException>(() => NeutralRgba8PngEncoder.Encode(2, 2, new byte[4]));
+        Assert.Throws<ArgumentException>(() => NeutralRgba8PngEncoder.Encode(100_000, 100_000, new byte[4]));
+    }
+
+    [Fact]
+    public void StagePackageToDirectory_RejectsNullPayloadsPathTraversalSeparatorsControlCharsAndModelPmxOverwrite_WithoutWritingOutOfBoundsFiles()
+    {
+        var baseInput = new NeutralMeshConversionInput(
+            Name: "SafeStageTarget",
+            Vertices: CreateQuadStripVertices(3),
+            Indices: [0, 1, 2],
+            Materials: [CreateMaterial("Body", Vector4.One)],
+            Textures: [],
+            Bones: [new NeutralMeshBone("Root", -1, Vector3.Zero)]);
+        PmxModel validModel = NeutralMeshConversionCore.ConvertToPmx(baseInput).Package.Model;
+        byte[] samplePng = NeutralRgba8PngEncoder.Encode(1, 1, [255, 255, 255, 255]);
+
+        string sandboxRoot = Path.Combine(Path.GetTempPath(), "yukiori-stage-sec-" + Guid.NewGuid().ToString("N"));
+        string targetDir = Path.Combine(sandboxRoot, "staged");
+        string escapedSibling = Path.Combine(sandboxRoot, "escaped.png");
+        string escapedAbsolute = Path.Combine(sandboxRoot, "abs_escaped.png");
+        Directory.CreateDirectory(sandboxRoot);
+
+        try
+        {
+            // Null payload validation
+            Assert.Throws<ArgumentNullException>(() => NeutralMeshConversionCore.StagePackageToDirectory(null!, targetDir));
+            Assert.Throws<ArgumentNullException>(() => NeutralMeshConversionCore.StagePackageToDirectory(new ConvertedPmxPackage(null!, []), targetDir));
+            Assert.Throws<ArgumentNullException>(() => NeutralMeshConversionCore.StagePackageToDirectory(new ConvertedPmxPackage(validModel, null!), targetDir));
+            Assert.Throws<ArgumentNullException>(() => NeutralMeshConversionCore.StagePackageToDirectory(
+                new ConvertedPmxPackage(validModel, [("tex_0000.png", null!)]),
+                targetDir));
+
+            string[] maliciousNames =
+            [
+                null!,
+                "",
+                "   ",
+                ".",
+                "..",
+                "../escaped.png",
+                "..\\escaped.png",
+                "sub/tex.png",
+                "sub\\tex.png",
+                escapedAbsolute,
+                "/rooted/tex.png",
+                "\\rooted\\tex.png",
+                "Z:escaped.png",
+                "tex\0.png",
+                "tex\n.png",
+                "tex\r.png",
+                "model.pmx",
+                "MODEL.PMX",
+                "Model.Pmx",
+                "model.pmx ",
+                "model.pmx.",
+            ];
+
+            foreach (string badName in maliciousNames)
+            {
+                // Include a valid first texture so pre-validation atomicity is also verified (zero partial writes).
+                var pkg = new ConvertedPmxPackage(
+                    validModel,
+                    [("tex_0000.png", samplePng), (badName, samplePng)]);
+
+                Assert.Throws<ArgumentException>(() => NeutralMeshConversionCore.StagePackageToDirectory(pkg, targetDir));
+                Assert.False(File.Exists(escapedSibling), $"Traversal file must never be written for '{badName}'.");
+                Assert.False(File.Exists(escapedAbsolute), $"Absolute path file must never be written for '{badName}'.");
+                Assert.False(Directory.Exists(targetDir), $"Target directory must not be created when staging rejects '{badName}'.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(sandboxRoot))
+                Directory.Delete(sandboxRoot, recursive: true);
+        }
     }
 
     private static (int Width, int Height, byte[] RgbaPixels) DecodeAndVerifyPng(byte[] png)
@@ -1356,6 +1431,9 @@ public sealed class NeutralMeshConversionCoreTests
                 height = BinaryPrimitives.ReadInt32BigEndian(data.Slice(4, 4));
                 Assert.Equal(8, data[8]); // 8-bit depth
                 Assert.Equal(6, data[9]); // RGBA color type
+                Assert.Equal(0, data[10]); // deflate compression
+                Assert.Equal(0, data[11]); // adaptive filtering
+                Assert.Equal(0, data[12]); // no interlace
             }
             else if (type.SequenceEqual("IDAT"u8))
             {

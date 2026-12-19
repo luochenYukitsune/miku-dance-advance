@@ -280,7 +280,7 @@ public static class VrmMetadataReader
         if (maxJsonDepth <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxJsonDepth), "maxJsonDepth must be positive.");
 
-        using var memory = new MemoryStream(data.ToArray(), writable: false);
+        using Stream memory = GltfReader.CreateReadOnlyStream(data);
         return TryReadHeaderMetadata(memory, maxJsonBytes, maxJsonDepth);
     }
 
