@@ -11,6 +11,7 @@ using Mda.App.Commands;
 using Xunit;
 using Yukiori.Application;
 using Yukiori.Application.Commands;
+using Yukiori.Core;
 using Yukiori.Formats;
 using Yukiori.Physics;
 using Yukiori.Plugins;
@@ -307,6 +308,239 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         ModelSnapshot afterProp = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models);
         Assert.Equal(WorkspaceModelRole.Prop, afterProp.Role);
         Assert.Null(afterProp.EnvironmentIndoor);
+    }
+
+    [Fact]
+    public async Task Character_Purpose_PreservesPhysicalStageAndAutomaticExportAaWithAtomicUndoRedo()
+    {
+        using var harness = CreateHarness();
+        Guid heroId = await harness.AddModelAsync(WriteRiggedPmx("hero.pmx"));
+        Assert.Equal(FrameAntialiasing.Msaa4X, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        string stagePath = WriteRiggedPmx("physical-stage.pmx");
+        var stageAsset = EditorProjectWorkspace.LoadModelAssetWithLimits(stagePath, harness.Workspace.Preferences.PmxMaxBytes, Ct);
+        Guid stageId = harness.Workspace.AddModel(
+            stagePath,
+            stageAsset,
+            new EditorModelImportOptions(new ModelPurpose(ModelRole.Environment, PhysicalStage: true)));
+
+        // Baseline: PhysicalStage is active and forces 3F automatic export AA off to avoid MSAA/path-tracing conflict.
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, null, PhysicalStage: true), harness.Workspace.Session!.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Off, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+        EditableSceneObject stageObj = harness.Workspace.Session.Objects.Single(o => o.Id == stageId);
+        Assert.All(SceneModelShadingPolicy.Apply(stageObj.Source, harness.Workspace.Session.GetModelPurpose(stageId)).Materials,
+            flags => Assert.True(flags.PhysicalStage));
+
+        // Re-applying role == Environment without environmentIndoor MUST preserve PhysicalStage and 3F AutomaticExportAa.
+        CommandResultEnvelope keepStageRes = await harness.SubmitAsync(
+            "cmd-purpose-keep-physical-stage",
+            CharacterCommandHandler.PurposeCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = stageId,
+                role = "Environment"
+            }));
+        Assert.True(keepStageRes.Succeeded, keepStageRes.Error?.ToString());
+        using (JsonDocument keepDoc = JsonDocument.Parse(keepStageRes.ResultJson!))
+        {
+            Assert.Equal("Environment", keepDoc.RootElement.GetProperty("role").GetString());
+            Assert.False(keepDoc.RootElement.TryGetProperty("environmentIndoor", out _));
+        }
+
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, null, PhysicalStage: true), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Off, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+        Assert.All(SceneModelShadingPolicy.Apply(stageObj.Source, harness.Workspace.Session.GetModelPurpose(stageId)).Materials,
+            flags => Assert.True(flags.PhysicalStage));
+
+        // Explicit legacy indoor choice replaces PhysicalStage per policy, and single-step Undo/Redo restores/reapplies it atomically.
+        CommandResultEnvelope indoorRes = await harness.SubmitAsync(
+            "cmd-purpose-explicit-indoor",
+            CharacterCommandHandler.PurposeCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = stageId,
+                role = "Environment",
+                environmentIndoor = true
+            }));
+        Assert.True(indoorRes.Succeeded, indoorRes.Error?.ToString());
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, true, PhysicalStage: false), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Msaa4X, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        CommandResultEnvelope undoIndoorRes = await harness.SubmitAsync("cmd-purpose-undo-indoor", SceneCommandHandler.UndoCommand, "{}");
+        Assert.True(undoIndoorRes.Succeeded, undoIndoorRes.Error?.ToString());
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, null, PhysicalStage: true), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Off, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        CommandResultEnvelope redoIndoorRes = await harness.SubmitAsync("cmd-purpose-redo-indoor", SceneCommandHandler.RedoCommand, "{}");
+        Assert.True(redoIndoorRes.Succeeded, redoIndoorRes.Error?.ToString());
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, true, PhysicalStage: false), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Msaa4X, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        // Restore PhysicalStage, then switch to Prop and verify atomic Undo/Redo restores PhysicalStage and AutomaticExportAa.
+        CommandResultEnvelope undoBackToStage = await harness.SubmitAsync("cmd-purpose-undo-back", SceneCommandHandler.UndoCommand, "{}");
+        Assert.True(undoBackToStage.Succeeded, undoBackToStage.Error?.ToString());
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, null, PhysicalStage: true), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Off, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        CommandResultEnvelope propRes = await harness.SubmitAsync(
+            "cmd-purpose-to-prop",
+            CharacterCommandHandler.PurposeCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = stageId,
+                role = "Prop"
+            }));
+        Assert.True(propRes.Succeeded, propRes.Error?.ToString());
+        Assert.Equal(new ModelPurpose(ModelRole.Prop, null, PhysicalStage: false), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Msaa4X, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        CommandResultEnvelope undoPropRes = await harness.SubmitAsync("cmd-purpose-undo-prop", SceneCommandHandler.UndoCommand, "{}");
+        Assert.True(undoPropRes.Succeeded, undoPropRes.Error?.ToString());
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, null, PhysicalStage: true), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Off, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        CommandResultEnvelope redoPropRes = await harness.SubmitAsync("cmd-purpose-redo-prop", SceneCommandHandler.RedoCommand, "{}");
+        Assert.True(redoPropRes.Succeeded, redoPropRes.Error?.ToString());
+        Assert.Equal(new ModelPurpose(ModelRole.Prop, null, PhysicalStage: false), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Msaa4X, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        // Hero role remains untouched throughout.
+        Assert.Equal(new ModelPurpose(ModelRole.Character, null, PhysicalStage: false), harness.Workspace.Session.GetModelPurpose(heroId));
+    }
+
+    [Fact]
+    public async Task DirectWorkspaceTransaction_SetModelPurpose_PreservesPhysicalStageUnlessExplicitlyReplaced()
+    {
+        using var harness = CreateHarness();
+        _ = await harness.AddModelAsync(WriteRiggedPmx("tx-hero.pmx"));
+        string stagePath = WriteRiggedPmx("tx-stage.pmx");
+        var stageAsset = EditorProjectWorkspace.LoadModelAssetWithLimits(stagePath, harness.Workspace.Preferences.PmxMaxBytes, Ct);
+        Guid stageId = harness.Workspace.AddModel(
+            stagePath,
+            stageAsset,
+            new EditorModelImportOptions(new ModelPurpose(ModelRole.Environment, PhysicalStage: true)));
+
+        IWorkspaceService ws = harness.Host.CreateScopedWorkspaceService(
+            "direct-plugin",
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                PluginCapabilities.WorkspaceRead,
+                PluginCapabilities.WorkspaceScene
+            });
+
+        WorkspaceEditResult keepResult = await ws.EditAsync(
+            "Keep physical stage",
+            tx =>
+            {
+                tx.SetModelPurpose(stageId, WorkspaceModelRole.Environment, environmentIndoor: null);
+                return ValueTask.CompletedTask;
+            },
+            Ct);
+        Assert.True(keepResult.Succeeded, keepResult.ErrorMessage);
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, null, PhysicalStage: true), harness.Workspace.Session!.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Off, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        WorkspaceEditResult propResult = await ws.EditAsync(
+            "Switch physical stage to prop",
+            tx =>
+            {
+                tx.SetModelPurpose(stageId, WorkspaceModelRole.Prop, environmentIndoor: null);
+                return ValueTask.CompletedTask;
+            },
+            Ct);
+        Assert.True(propResult.Succeeded, propResult.ErrorMessage);
+        Assert.Equal(new ModelPurpose(ModelRole.Prop, null, PhysicalStage: false), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Msaa4X, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+
+        Assert.True(harness.Workspace.Undo());
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, null, PhysicalStage: true), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Off, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+        Assert.True(harness.Workspace.Redo());
+        Assert.Equal(new ModelPurpose(ModelRole.Prop, null, PhysicalStage: false), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Msaa4X, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+    }
+
+    [Fact]
+    public async Task SixDomains_PartialUpdates_PreservePhysicalStageAndAutoGeneratedLightMetadata()
+    {
+        using var harness = CreateHarness();
+        Guid heroId = await harness.AddModelAsync(WriteRiggedPmx("sweep-hero.pmx"));
+        string stagePath = WriteRiggedPmx("sweep-stage.pmx");
+        var stageAsset = EditorProjectWorkspace.LoadModelAssetWithLimits(stagePath, harness.Workspace.Preferences.PmxMaxBytes, Ct);
+        Guid stageId = harness.Workspace.AddModel(
+            stagePath,
+            stageAsset,
+            new EditorModelImportOptions(new ModelPurpose(ModelRole.Environment, PhysicalStage: true)));
+
+        Guid stageLightId = Guid.NewGuid();
+        var autoLight = new NativeSceneLight(
+            stageLightId,
+            "AutoOverhead",
+            SceneLightKind.Area,
+            new Vector3(0f, 12f, 0f),
+            Quaternion.Identity,
+            new Vector3(1f, 0.95f, 0.9f),
+            Intensity: 2.0f,
+            Range: 25f,
+            Enabled: true,
+            CastShadows: true,
+            Parent: new SceneLightParent(heroId, 0),
+            Receivers: new SceneLightReceivers(SceneLightReceiverMode.StageAndCharacters, [stageId]),
+            AreaSize: new Vector2(3f, 2f),
+            AimDistance: 6f,
+            IsAutoGeneratedPhysicalStage: true);
+        harness.Workspace.EditLighting(new EditorLightingDraft(new SceneLightingSnapshot([autoLight]), stageLightId));
+
+        // 1. lighting.native.update must preserve IsAutoGeneratedPhysicalStage, AreaSize, AimDistance, Parent, and Receivers.
+        CommandResultEnvelope lightUpd = await harness.SubmitAsync(
+            "cmd-sweep-light-upd",
+            LightingCommandHandler.NativeUpdateCommand,
+            JsonSerializer.Serialize(new { lightId = stageLightId, intensity = 3.5f }));
+        Assert.True(lightUpd.Succeeded, lightUpd.Error?.ToString());
+
+        NativeSceneLight updatedLight = harness.Workspace.Session!.Lighting.Lights.Single(l => l.Id == stageLightId);
+        Assert.Equal(3.5f, updatedLight.Intensity, 1e-5f);
+        Assert.True(updatedLight.IsAutoGeneratedPhysicalStage);
+        Assert.Equal(SceneLightKind.Area, updatedLight.Kind);
+        Assert.Equal(new Vector2(3f, 2f), updatedLight.AreaSize);
+        Assert.Equal(6f, updatedLight.AimDistance);
+        Assert.Equal(new SceneLightParent(heroId, 0), updatedLight.Parent);
+        Assert.NotNull(updatedLight.Receivers);
+        Assert.Equal(SceneLightReceiverMode.StageAndCharacters, updatedLight.Receivers!.Mode);
+        Assert.Equal([stageId], updatedLight.Receivers.ObjectIds);
+
+        CommandResultEnvelope undoLight = await harness.SubmitAsync("cmd-sweep-light-undo", SceneCommandHandler.UndoCommand, "{}");
+        Assert.True(undoLight.Succeeded, undoLight.Error?.ToString());
+        NativeSceneLight undoneLight = harness.Workspace.Session.Lighting.Lights.Single(l => l.Id == stageLightId);
+        Assert.Equal(2.0f, undoneLight.Intensity, 1e-5f);
+        Assert.True(undoneLight.IsAutoGeneratedPhysicalStage);
+
+        CommandResultEnvelope redoLight = await harness.SubmitAsync("cmd-sweep-light-redo", SceneCommandHandler.RedoCommand, "{}");
+        Assert.True(redoLight.Succeeded, redoLight.Error?.ToString());
+        Assert.Equal(3.5f, harness.Workspace.Session.Lighting.Lights.Single(l => l.Id == stageLightId).Intensity, 1e-5f);
+
+        // 2. character.rename / character.transform / character.visibility on the PhysicalStage preserve PhysicalStage & AutomaticExportAa.
+        Assert.True((await harness.SubmitAsync("cmd-sweep-rename", CharacterCommandHandler.RenameCommand,
+            JsonSerializer.Serialize(new { objectId = stageId, name = "HallStage" }))).Succeeded);
+        Assert.True((await harness.SubmitAsync("cmd-sweep-xform", CharacterCommandHandler.TransformCommand,
+            JsonSerializer.Serialize(new { objectId = stageId, position = new[] { 1f, 0f, -2f } }))).Succeeded);
+        Assert.True((await harness.SubmitAsync("cmd-sweep-vis", CharacterCommandHandler.VisibilityCommand,
+            JsonSerializer.Serialize(new { objectId = stageId, visible = false }))).Succeeded);
+
+        // 3. motion.flags.set and scene.settings.update preserve unrelated flags and PhysicalStage / AutomaticExportAa.
+        ProjectPhysicsBackend? initialDefaultRigid = harness.Workspace.Session.Settings.Physics.DefaultRigidBackend;
+        Assert.True((await harness.SubmitAsync("cmd-sweep-flags", MotionCommandHandler.FlagsSetCommand,
+            JsonSerializer.Serialize(new { objectId = heroId, physicsEnabled = false }))).Succeeded);
+        Assert.True((await harness.SubmitAsync("cmd-sweep-settings", SceneCommandHandler.SettingsUpdateCommand,
+            JsonSerializer.Serialize(new { outlineEnabled = false }))).Succeeded);
+
+        Assert.Equal(new ModelPurpose(ModelRole.Environment, null, PhysicalStage: true), harness.Workspace.Session.GetModelPurpose(stageId));
+        Assert.Equal(FrameAntialiasing.Off, EditorRenderEngineOptions.AutomaticExportAa(harness.Workspace));
+        Assert.Equal(initialDefaultRigid, harness.Workspace.Session.Settings.Physics.DefaultRigidBackend);
+        ModelSnapshot heroSnap = (await harness.CaptureSnapshotAsync()).Scene.Models.Single(m => m.ObjectId == heroId);
+        Assert.True(heroSnap.IkEnabled);
+        Assert.True(heroSnap.MorphsEnabled);
+        Assert.False(heroSnap.PhysicsEnabled);
     }
 
     [Fact]
