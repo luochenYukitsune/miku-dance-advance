@@ -49,6 +49,11 @@ public sealed partial class SceneAnimationSession : IDisposable
             Math.Clamp(Clock?.At(sceneFrame) ?? sceneFrame, 0, Controller!.DurationFrames);
     }
     private Entry[] entries = [];
+    private readonly IRuntimeSceneControlTrackProvider? controlTrackProvider;
+    private IRuntimeSceneControlTrackSession? controlTracks;
+    private bool HasControlTracks => controlTracks is not null;
+    private SceneMotionAsset? sceneMotion;
+    private RuntimeSceneTrackSampler? sceneTrackSampler;
     private readonly Func<EditableSceneObject, ICharacterPhysicsBackend> physicsFactory;
     private readonly Func<EditableSceneObject, ISoftBodyBackend>? softPhysicsFactory;
     private readonly bool coupledSoftBodies;
@@ -113,7 +118,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame,
         CancellationToken token, Action<Exception> reportWorldCleanup)
         : this(objects, null, motions, _ => throw new InvalidOperationException(), null, token, initialFrame, null,
-            sceneMotion: null, sharedPhysicsFactory, softPhysicsFactory: null, gravity, pmmControls: null,
+            sceneMotion: null, sharedPhysicsFactory, softPhysicsFactory: null, gravity, controlTrackProvider: null,
             coupledSoftBodies: false, modelRoles: null, deferInitialComposition: false, initialTextureSource: null,
             deferVertexSkinning: false, reportWorldCleanup)
     { }
@@ -122,7 +127,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame,
         CancellationToken token, Action<Exception> reportWorldCleanup)
         : this(null, null, motions, _ => throw new InvalidOperationException(), null, token, initialFrame, null,
-            sceneMotion: null, sharedPhysicsFactory, softPhysicsFactory: null, gravity, pmmControls: null,
+            sceneMotion: null, sharedPhysicsFactory, softPhysicsFactory: null, gravity, controlTrackProvider: null,
             coupledSoftBodies: false, modelRoles: null, deferInitialComposition: false, initialTextureSource: null,
             deferVertexSkinning: false, reportWorldCleanup, runtimeObjects: objects)
     { }
@@ -132,7 +137,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         SceneLightingSnapshot? lighting, CancellationToken cancellationToken, double initialFrame,
         IEnumerable<SceneOutsideParentBinding>? outsideParents, SceneMotionAsset? sceneMotion,
         Func<ICharacterPhysicsMutableBackend>? sharedPhysicsFactory, Func<EditableSceneObject, ISoftBodyBackend>? softPhysicsFactory,
-        Vector3? sharedWorldGravity, ScenePmmControlState? pmmControls, bool coupledSoftBodies,
+        Vector3? sharedWorldGravity, IRuntimeSceneControlTrackProvider? controlTrackProvider, bool coupledSoftBodies,
         IReadOnlyDictionary<string, ModelPurpose>? modelRoles, bool deferInitialComposition, SceneSnapshot? initialTextureSource,
         bool deferVertexSkinning, Action<Exception>? reportWorldCleanup = null, IEnumerable<RuntimeSceneObject>? runtimeObjects = null)
     {
@@ -147,7 +152,8 @@ public sealed partial class SceneAnimationSession : IDisposable
         this.coupledSoftBodies = coupledSoftBodies;
         if (coupledSoftBodies && softPhysicsFactory is not null)
             throw new ArgumentException("Select coupled soft content or an independent soft factory.", nameof(softPhysicsFactory));
-        this.pmmControls = pmmControls;
+        this.controlTrackProvider = controlTrackProvider;
+        this.controlTracks = controlTrackProvider?.CreateRuntimeControlSession();
         // Explicit opt-in for soft proxy worlds; omitted values preserve custom factory gravity.
         if (sharedWorldGravity is { } gravity && (!float.IsFinite(gravity.X) || !float.IsFinite(gravity.Y)
             || !float.IsFinite(gravity.Z) || sharedPhysicsFactory is null))
@@ -158,7 +164,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         if (!double.IsFinite(initialFrame) || initialFrame < 0 || initialFrame > uint.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(initialFrame));
-        sceneTracks = PrepareSceneMotion(sceneMotion, initialFrame);
+        sceneTrackSampler = RuntimeSceneTrackSampler.Prepare(sceneMotion, initialFrame);
         this.sceneMotion = sceneMotion;
         // Only frozen project content can supply this proof. Public callers still validate the full
         // source layout before numerical backends exist; mutable binding.Model is checked below on every PrepareEntry.
@@ -198,7 +204,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             }
             using (PoseEvaluationMetrics.Measure("session.constructor.create-worlds"))
                 sharedWorld = CreateSessionWorlds(entries, initialFrame);
-            if (pmmControls is not null)
+            if (HasControlTracks)
                 using (PoseEvaluationMetrics.Measure("session.constructor.pmm-reset"))
                     EvaluateSharedBoundary(entries, sharedWorld!, new(initialFrame, initialFrame, BoundaryAction.Reset), cancellationToken);
             // Only the internal project Prepare path may defer this unpublished frame; it immediately
@@ -292,7 +298,7 @@ public sealed partial class SceneAnimationSession : IDisposable
     {
         RequireHealthyWithoutPreviewCompletion();
         return new(Array.AsReadOnly(entries.Select(entry => RequireEditorObject(entry.EditorObject)).ToArray()),
-            Array.AsReadOnly(entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray()), lighting, CurrentFrame, OutsideParents, sceneMotion, pmmControls,
+            Array.AsReadOnly(entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray()), lighting, CurrentFrame, OutsideParents, sceneMotion, controlTrackProvider as ScenePmmControlState,
             coupledSoftBodies, sharedPhysicsFactory is not null);
     }
 
@@ -332,7 +338,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
 
         var (target, elapsed, remainder) = ResolveAdvance(elapsedSeconds);
-        bool hasWorld = pmmControls is not null || sharedWorld is not null;
+        bool hasWorld = HasControlTracks || sharedWorld is not null;
         if (!preview) CompletePreviewLeaves(cancellationToken);
         // A positive sub-ULP advance still counts toward both clocks. A solver can owe a
         // physical tick even when the display remains on the same representable frame.
@@ -446,7 +452,7 @@ public sealed partial class SceneAnimationSession : IDisposable
     /// <summary>Prepare, sample and compose a candidate before replacing the old actor. Others retain their solver state.</summary>
     public void BindMotion(SceneActorMotion motion, CancellationToken cancellationToken = default)
     {
-        RequireProjectControlEdit();
+        RequireMutableSceneStructure();
         RequireHealthyWithoutPreviewCompletion(); ArgumentNullException.ThrowIfNull(motion); cancellationToken.ThrowIfCancellationRequested();
         int index = Index(motion.ObjectId); CompletePreviewLeaves(cancellationToken);
         bool modelChanged = !ReferenceEquals(entries[index].Motion?.Model, motion.Model);
@@ -484,7 +490,7 @@ public sealed partial class SceneAnimationSession : IDisposable
 
     public void ClearMotion(Guid objectId)
     {
-        RequireProjectControlEdit();
+        RequireMutableSceneStructure();
         RequireHealthyWithoutPreviewCompletion(); int index = Index(objectId); var previous = entries[index];
         if (outsideBindings.Any(binding => binding.ObjectId == objectId || binding.ParentObjectId == objectId))
             throw new InvalidOperationException("Remove outside-parent relationships before clearing this model's motion.");
@@ -513,7 +519,7 @@ public sealed partial class SceneAnimationSession : IDisposable
 
     private OriginalFrameScene Evaluate(double frame, double elapsed, bool reset, CancellationToken token, FrameRemainder remainder)
     {
-        if (pmmControls is not null || sharedWorld is not null) return EvaluateShared(frame, elapsed, reset, token, remainder);
+        if (HasControlTracks || sharedWorld is not null) return EvaluateShared(frame, elapsed, reset, token, remainder);
         token.ThrowIfCancellationRequested();
         return EvaluateIndependent((Entry[])entries.Clone(), frame, elapsed, reset, token, remainder);
     }
@@ -708,12 +714,12 @@ public sealed partial class SceneAnimationSession : IDisposable
                 ControllerPreparedObserverForTesting?.Invoke(item.Id, controller);
             }
             else controller = prepared.TakeController();
-            controller.HasOutsideParentTrack = pmmControls?.HasOutsideParentTrack(item.Id) == true;
+            controller.HasOutsideParentTrack = controlTracks?.HasOutsideParentTrack(item.Id) == true;
             controller.SetOutsideParentTrackWindows(ControlTrackWindows(item.Id, frame));
             controller.SetOutsideParents(parents);
             controller.DeferVertexSkinning = deferVertexSkinning;
             ICharacterPhysicsBackend? backend = null; double local = Math.Min(frame, controller.DurationFrames);
-            if (binding.PhysicsEnabled && (controller.SupportsPhysics || coupledSoftBodies && controller.SupportsSoftBodies) && sharedPhysicsFactory is null && pmmControls is null)
+            if (binding.PhysicsEnabled && (controller.SupportsPhysics || coupledSoftBodies && controller.SupportsSoftBodies) && sharedPhysicsFactory is null && !HasControlTracks)
             {
                 backend = physicsFactory(RequireEditorObject(editorObject)) ?? throw new InvalidOperationException("Physics factory returned no backend.");
                 if (entries.Any(entry => ReferenceEquals(entry.Backend, backend)) || candidates?.Any(entry => ReferenceEquals(entry.Backend, backend)) == true)
@@ -818,7 +824,7 @@ public sealed partial class SceneAnimationSession : IDisposable
             var src = sourceFlags[m];
             if ((src.CharacterOutlineStyle is { } style && flags.CharacterOutlineStyle != style)
                 || (src.CharacterToonResponse is { } response && flags.CharacterToonResponse != response)
-                || (pmmControls is not null && ((flags.CastSelfShadow && !src.CastSelfShadow)
+                || (HasControlTracks && ((flags.CastSelfShadow && !src.CastSelfShadow)
                     || (flags.ReceiveSelfShadow && !src.ReceiveSelfShadow))))
             {
                 needsSourceStyleUpdate = true;
@@ -838,8 +844,8 @@ public sealed partial class SceneAnimationSession : IDisposable
                     CharacterToonResponse = src.CharacterToonResponse ?? flags.CharacterToonResponse,
                     // PMM's model-local self-shadow switch is captured in the static source.
                     // Animated material evaluation may disable a flag, but cannot re-enable that switch.
-                    CastSelfShadow = flags.CastSelfShadow && (pmmControls is null || src.CastSelfShadow),
-                    ReceiveSelfShadow = flags.ReceiveSelfShadow && (pmmControls is null || src.ReceiveSelfShadow),
+                    CastSelfShadow = flags.CastSelfShadow && (!HasControlTracks || src.CastSelfShadow),
+                    ReceiveSelfShadow = flags.ReceiveSelfShadow && (!HasControlTracks || src.ReceiveSelfShadow),
                 };
             }
             local = new(local.Surface, local.Outline, local.OutlineOptions, local.Options,
@@ -944,9 +950,22 @@ public sealed partial class SceneAnimationSession : IDisposable
             if (!string.Equals(a[i], b[i], StringComparison.Ordinal)) return false;
         return true;
     }
+    private RuntimeCameraPoseData? ResolveCurrentCameraPoseData()
+    {
+        var local = sceneTrackSampler?.CameraAt(CurrentFrame) ?? controlTracks?.CameraDataAt(CurrentFrame);
+        if (local is not { } pose || controlTracks is null) return local;
+        var target = controlTracks.CameraDataAt(CurrentFrame);
+        return pose with
+        {
+            ParentModelIndex = target.ParentModelIndex,
+            ParentBoneIndex = target.ParentBoneIndex,
+            IgnoreParentRotation = target.IgnoreParentRotation
+        };
+    }
+
     private uint Duration(Entry[] input) => Math.Max(Math.Max(input.Max(entry => Math.Max(entry.Controller?.DurationFrames ?? 0,
         entry.Motion?.Motion.BoneKeyframes.Select(k => k.Frame).Concat(entry.Motion.Motion.MorphKeyframes.Select(k => k.Frame))
-            .Concat(entry.Motion.Motion.IkKeyframes.Select(k => k.Frame)).DefaultIfEmpty(0u).Max() ?? 0)), sceneTracks?.DurationFrames ?? 0), pmmControls?.DurationFrames ?? 0);
+            .Concat(entry.Motion.Motion.IkKeyframes.Select(k => k.Frame)).DefaultIfEmpty(0u).Max() ?? 0)), sceneTrackSampler?.DurationFrames ?? 0), controlTracks?.DurationFrames ?? 0);
     private int Index(Guid id)
     { int index = Array.FindIndex(entries, entry => entry.Object.Id == id); return index >= 0 ? index : throw new ArgumentException("Unknown scene object.", nameof(id)); }
     private void RequireAlive() => ObjectDisposedException.ThrowIf(disposed, this);

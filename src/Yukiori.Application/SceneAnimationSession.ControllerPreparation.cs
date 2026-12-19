@@ -80,7 +80,7 @@ public sealed partial class SceneAnimationSession
         // Match PrepareEntry's independent backend routes. A factory or backend method can
         // change a later caller-owned PMX/VMD, so that later controller must remain unbuilt.
         if (soft && !coupledSoftBodies) return true;
-        return sharedPhysicsFactory is null && pmmControls is null
+        return sharedPhysicsFactory is null && !HasControlTracks
             && (binding.Model.RigidBodies.Count != 0 || coupledSoftBodies && soft);
     }
 

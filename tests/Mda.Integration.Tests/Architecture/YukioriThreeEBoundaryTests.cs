@@ -98,6 +98,7 @@ public sealed class YukioriThreeEBoundaryTests
         "PmxSoftBodyPlayback.cs",
         "PoseEvaluationMetrics.cs",
         "ProjectSceneAssembler.cs",
+        "RuntimeSceneControlTracks.cs",
         "RuntimeSceneObject.cs",
         "SceneAnimationSession.CameraParent.cs",
         "SceneAnimationSession.ControllerPreparation.cs",
@@ -294,27 +295,16 @@ public sealed class YukioriThreeEBoundaryTests
     private static readonly HashSet<(string SourceFile, string TargetType)> FrozenCompatAllowlist =
     [
         // Runtime -> shared value DTOs currently declared in upper files
-        ("CharacterAnimationController.SharedPhysics.cs", "ScenePmmGroundOutsideParent"),
-        ("CharacterFrozenAttachmentReprojector.cs", "ScenePmmGroundOutsideParent"),
         ("RuntimeSceneObject.cs", "ModelRole"),
         ("SceneAnimationSession.CameraParent.cs", "PmmCameraPose"),
-        ("SceneAnimationSession.CameraParent.cs", "ScenePmmCameraParent"),
         ("SceneAnimationSession.RenderInputs.cs", "ModelPurpose"),
         ("SceneAnimationSession.RenderInputs.cs", "OfflineExportModelPose"),
-        ("SceneAnimationSession.SharedPhysics.cs", "ScenePmmGroundOutsideParent"),
         ("SceneAnimationSession.cs", "ModelPurpose"),
         ("SceneModelShadingPolicy.cs", "ModelPurpose"),
         ("SceneModelShadingPolicy.cs", "ModelRole"),
 
         // Runtime -> Timeline VMD/PMM keyframe adapter helper (explicitly tracked separately from pure value DTOs)
         ("VpdMotionAdapter.cs", "PmmMotionAdapter"),
-
-        // Runtime -> low-level step parameter structs declared in SceneAnimationSession.Realtime.cs
-        ("CharacterAnimationController.cs", "RealtimeAdvance"),
-        ("CharacterAnimationController.cs", "RealtimeBoundary"),
-        ("CharacterPhysicsPlayback.cs", "RealtimeAdvance"),
-        ("PlaybackStepPlan.cs", "RealtimeAdvance"),
-        ("SceneAnimationSession.cs", "RealtimeBoundary"),
 
         // Runtime -> intentional Wave-1 backward-compatible EditableSceneObject/SceneCompositionEditor/PMM-control overloads
         // (runtime paths are separately guarded to be 100% editor-free)
@@ -346,8 +336,7 @@ public sealed class YukioriThreeEBoundaryTests
         ("PmmProjectPlayback.cs", "PreparedPmmModel"),
         ("PmmProjectPlayback.cs", "ScenePmmControlState"),
         ("SceneAnimationSession.PmmControls.cs", "ScenePmmControlSample"),
-        ("SceneAnimationSession.PmmControls.cs", "ScenePmmControlState"),
-        ("SceneAnimationSession.PmmControls.cs", "ScenePmmGroundOutsideParent")
+        ("SceneAnimationSession.PmmControls.cs", "ScenePmmControlState")
     ];
 
     private static IReadOnlyDictionary<LogicalModule, string[]> ModuleManifest =>
@@ -564,6 +553,169 @@ public sealed class YukioriThreeEBoundaryTests
         Assert.Contains("Projects/LeakyProjects.cs -> Realtime.SharedReplaySession", result.Violations);
         Assert.Contains("Projects/LeakyProjects.cs -> Realtime.JoinGuest", result.Violations);
         Assert.Equal(11, result.Violations.Count);
+    }
+
+    [Fact]
+    public void FiveModuleDagGuard_RejectsCrossModulePartialMemberReferencesAcrossMethodsFieldsPropertiesEventsDelegatesAndNestedTypes()
+    {
+        var files = new (string File, LogicalModule Module, string Source)[]
+        {
+            ("Session.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial class Session
+                {
+                    private sealed record RuntimeRow(TimelineNested? BadNested = null);
+                    internal int RuntimeCount;
+                    internal void RuntimeBaseMethod() { }
+                    partial void PartialHookToTimeline();
+
+                    internal void LeakyRuntimeCaller(Session other)
+                    {
+                        TimelineMethod();
+                        _ = timelineField;
+                        timelineField = 1;
+                        _ = TimelineProp;
+                        TimelineProp = 2;
+                        TimelineEvent += Handle;
+                        System.Action del = TimelineMethod;
+                        _ = del;
+                        _ = nameof(timelineField);
+                        _ = other.timelineField;
+                        PartialHookToTimeline();
+                        _ = RealtimeFlag;
+                        RealtimeMethod();
+                    }
+
+                    // Negative controls: shadowed local/param, unrelated receiver property, named arg, with-initializer.
+                    internal void CleanRuntimeShadowAndInit(int timelineField, System.Collections.Generic.List<int> list)
+                    {
+                        _ = timelineField;
+                        _ = list.Count;
+                        var x = new RuntimeRow(BadNested: null) with { BadNested = null };
+                        _ = x;
+                    }
+
+                    private void Handle() { }
+                }
+                """),
+            ("Session.Timeline.cs", LogicalModule.Timeline, """
+                namespace Yukiori.Application;
+                public sealed partial class Session
+                {
+                    private sealed record TimelineNested(int Value);
+                    private int timelineField;
+                    private int TimelineProp { get; set; }
+                    private event System.Action? TimelineEvent;
+                    partial void PartialHookToTimeline() { }
+                    private void TimelineMethod()
+                    {
+                        // Legal downward reference to Runtime member
+                        RuntimeBaseMethod();
+                        _ = RuntimeCount;
+                        // Forbidden peer reference to Realtime partial member
+                        if (RealtimeFlag) RealtimeMethod();
+                    }
+                }
+                """),
+            ("Session.Realtime.cs", LogicalModule.Realtime, """
+                namespace Yukiori.Application;
+                public sealed partial class Session
+                {
+                    public bool RealtimeInitProp { get; init; }
+                    private bool RealtimeFlag => RuntimeCount > 0;
+                    private void RealtimeMethod()
+                    {
+                        // Legal downward reference to Runtime member
+                        RuntimeBaseMethod();
+                        // Forbidden peer references to Timeline partial members
+                        TimelineMethod();
+                        timelineField = 3;
+                        _ = this.TimelineProp;
+                        TimelineEvent?.Invoke();
+                    }
+                }
+                """),
+            ("ExternalRealtimeCaller.cs", LogicalModule.Realtime, """
+                namespace Yukiori.Application;
+                internal sealed class ExternalRealtimeCaller
+                {
+                    internal void CallTimelineMember(Session session)
+                    {
+                        session.TimelineMethod();
+                    }
+                }
+                """),
+            ("ExternalTimelineCaller.cs", LogicalModule.Timeline, """
+                namespace Yukiori.Application;
+                internal sealed class ExternalTimelineCaller
+                {
+                    internal Session CreateWithRealtimeInit() => new Session() { RealtimeInitProp = true };
+                }
+                """),
+            ("CleanEditingCaller.cs", LogicalModule.Editing, """
+                namespace Yukiori.Application;
+                public sealed partial class Session
+                {
+                    internal void EditingAllowedCaller()
+                    {
+                        RuntimeBaseMethod();
+                        TimelineMethod();
+                        RealtimeMethod();
+                        _ = TimelineProp;
+                        _ = RealtimeFlag;
+                    }
+                }
+                """)
+        };
+
+        var fileToModule = new Dictionary<string, LogicalModule>(StringComparer.OrdinalIgnoreCase);
+        var scans = new Dictionary<string, CSharpFileScan>(StringComparer.OrdinalIgnoreCase);
+        var typeToModules = new Dictionary<string, HashSet<LogicalModule>>(StringComparer.Ordinal);
+        foreach (var (file, module, source) in files)
+        {
+            fileToModule[file] = module;
+            var scan = CSharpBoundaryScanner.Parse(source);
+            scans[file] = scan;
+            foreach (string declaredType in scan.DeclaredTopLevelTypes)
+            {
+                if (!typeToModules.TryGetValue(declaredType, out var ownerModules))
+                    typeToModules[declaredType] = ownerModules = [];
+                ownerModules.Add(module);
+            }
+        }
+
+        var result = EvaluateFiveModuleDag(
+            fileToModule,
+            scans,
+            typeToModules,
+            new HashSet<(string SourceFile, string TargetType)>(),
+            new HashSet<(string SourceFile, string NamespaceName)>());
+
+        // Editing partial calling Runtime/Timeline/Realtime produces zero violations.
+        Assert.DoesNotContain(result.Violations, v => v.Contains("CleanEditingCaller.cs", StringComparison.Ordinal));
+
+        // Runtime -> Timeline partial members (method, field, property, event, nested type, partial hook) + Runtime -> Realtime
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineMethod", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.timelineField", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineProp", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineEvent", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineNested", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.PartialHookToTimeline", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Realtime.Session.RealtimeFlag", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Realtime.Session.RealtimeMethod", result.Violations);
+
+        // Timeline <-> Realtime peer partial member violations
+        Assert.Contains("Timeline/Session.Timeline.cs -> Realtime.Session.RealtimeFlag", result.Violations);
+        Assert.Contains("Timeline/Session.Timeline.cs -> Realtime.Session.RealtimeMethod", result.Violations);
+        Assert.Contains("Realtime/Session.Realtime.cs -> Timeline.Session.TimelineMethod", result.Violations);
+        Assert.Contains("Realtime/Session.Realtime.cs -> Timeline.Session.timelineField", result.Violations);
+        Assert.Contains("Realtime/Session.Realtime.cs -> Timeline.Session.TimelineProp", result.Violations);
+        Assert.Contains("Realtime/Session.Realtime.cs -> Timeline.Session.TimelineEvent", result.Violations);
+
+        // External file in Realtime calling Timeline-owned member on Session instance,
+        // and external file in Timeline initializing Realtime-owned init property on Session.
+        Assert.Contains("Realtime/ExternalRealtimeCaller.cs -> Timeline.Session.TimelineMethod", result.Violations);
+        Assert.Contains("Timeline/ExternalTimelineCaller.cs -> Realtime.Session.RealtimeInitProp", result.Violations);
     }
 
     [Fact]
@@ -877,6 +1029,52 @@ public sealed class YukioriThreeEBoundaryTests
             forbiddenTypesBySource[sourceModule] = forbiddenForSource;
         }
 
+        // Build cross-module partial member ownership map (zero-allowlist enforcement).
+        // For every top-level partial type spanning >= 2 logical modules, collect every member's
+        // implementing modules (excluding body-less `partial` method signatures).
+        var partialMemberOwners = new Dictionary<(string TypeName, string MemberName), (HashSet<LogicalModule> Modules, bool IsStaticOrNestedType)>();
+        foreach (var (file, scan) in scans)
+        {
+            LogicalModule ownerModule = fileToModule[file];
+            foreach (var partial in scan.PartialTypes)
+            {
+                if (!typeToModules.TryGetValue(partial.TypeName, out var owningTypeModules) || owningTypeModules.Count < 2)
+                    continue;
+                foreach (var member in partial.DeclaredMembers)
+                {
+                    if (member.IsPartialSignatureOnly) continue;
+                    var key = (partial.TypeName, member.Name);
+                    bool staticOrNested = member.IsStatic || member.Kind == PartialMemberKind.NestedType;
+                    if (!partialMemberOwners.TryGetValue(key, out var entry))
+                        partialMemberOwners[key] = ([ownerModule], staticOrNested);
+                    else
+                    {
+                        entry.Modules.Add(ownerModule);
+                        if (staticOrNested && !entry.IsStaticOrNestedType)
+                            partialMemberOwners[key] = (entry.Modules, true);
+                    }
+                }
+            }
+        }
+
+        var forbiddenPartialMembersBySource = new Dictionary<LogicalModule, Dictionary<string, Dictionary<string, (IReadOnlyList<LogicalModule> MinimalOwners, bool IsStaticOrNestedType)>>>();
+        foreach (LogicalModule sourceModule in Enum.GetValues<LogicalModule>())
+        {
+            var forbiddenSet = ForbiddenTargets(sourceModule).ToHashSet();
+            var byType = new Dictionary<string, Dictionary<string, (IReadOnlyList<LogicalModule>, bool)>>(StringComparer.Ordinal);
+            foreach (var ((typeName, memberName), (ownerModules, isStaticOrNested)) in partialMemberOwners)
+            {
+                var minimalOwners = ResolveMinimalOwners(ownerModules);
+                if (minimalOwners.Count > 0 && minimalOwners.All(forbiddenSet.Contains))
+                {
+                    if (!byType.TryGetValue(typeName, out var members))
+                        byType[typeName] = members = new Dictionary<string, (IReadOnlyList<LogicalModule>, bool)>(StringComparer.Ordinal);
+                    members[memberName] = (minimalOwners, isStaticOrNested);
+                }
+            }
+            forbiddenPartialMembersBySource[sourceModule] = byType;
+        }
+
         var violations = new List<string>();
         var observedAllowlistHits = new HashSet<(string SourceFile, string TargetType)>();
         var observedNamespaceAllowlistHits = new HashSet<(string SourceFile, string NamespaceName)>();
@@ -920,6 +1118,50 @@ public sealed class YukioriThreeEBoundaryTests
 
                 string targetLabel = string.Join("+", minimalOwners);
                 violations.Add($"{sourceModule}/{file} -> {targetLabel}.{targetType}");
+            }
+
+            // Cross-module partial class internal member references (strictly zero-allowlist).
+            var forbiddenPartialMembers = forbiddenPartialMembersBySource[sourceModule];
+            var recordedPartialViolations = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var partial in scan.PartialTypes)
+            {
+                if (!forbiddenPartialMembers.TryGetValue(partial.TypeName, out var forbiddenMembers))
+                    continue;
+
+                foreach (var (memberName, (minimalOwners, isStaticOrNested)) in forbiddenMembers.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                {
+                    bool hit = partial.DirectMemberReferences.Contains(memberName)
+                        || partial.SameTypeInstanceReferences.Contains(memberName)
+                        || (isStaticOrNested && partial.NestedTypeStaticReferences.Contains(memberName))
+                        || partial.DeclaredMembers.Any(d => d.IsPartialSignatureOnly && d.Name.Equals(memberName, StringComparison.Ordinal));
+                    if (!hit) continue;
+
+                    string targetLabel = string.Join("+", minimalOwners);
+                    string violation = $"{sourceModule}/{file} -> {targetLabel}.{partial.TypeName}.{memberName}";
+                    if (recordedPartialViolations.Add(violation))
+                        violations.Add(violation);
+                }
+            }
+
+            foreach (var (typeName, accessedMembers) in scan.ExternalTypeMemberAccesses.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+            {
+                // Top-level forbidden types are already enforced (and subject to the shrink-only compat allowlist) above;
+                // here we guard external member accesses on cross-module partial types whose minimal owner is allowed.
+                if (forbiddenTypes.ContainsKey(typeName))
+                    continue;
+                if (!forbiddenPartialMembers.TryGetValue(typeName, out var forbiddenMembers))
+                    continue;
+
+                foreach (string memberName in accessedMembers.OrderBy(m => m, StringComparer.Ordinal))
+                {
+                    if (!forbiddenMembers.TryGetValue(memberName, out var ownerInfo))
+                        continue;
+
+                    string targetLabel = string.Join("+", ownerInfo.MinimalOwners);
+                    string violation = $"{sourceModule}/{file} -> {targetLabel}.{typeName}.{memberName}";
+                    if (recordedPartialViolations.Add(violation))
+                        violations.Add(violation);
+                }
             }
 
             // Projects -> Realtime is strictly zero-exception, including method-level realtime hooks on SceneAnimationSession.

@@ -285,4 +285,66 @@ public sealed class CSharpBoundaryScannerTests
 
         CSharpBoundaryScanner.AssertNoForbiddenIdentifiers("Helper.TargetMethod", targetBlock, ["EditableSceneObject"]);
     }
+
+    [Fact]
+    public void PartialTypeScan_ExtractsAllMemberKindsAndCrossPartialReferencesAccurately()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed class PrecedingNonPartialException(string msg) : System.Exception(msg)
+            {
+                public string Detail { get; } = msg;
+            }
+
+            public sealed partial class SampleSession
+            {
+                private sealed record NestedEntry(OtherNested? Tag = null);
+                private delegate void NestedCallback(int step);
+                private double fieldA, fieldB = 1.0;
+                private int PropValue { get; set; }
+                private event System.Action? Changed;
+                partial void HookMethod();
+
+                private void Run(SampleSession peer, int shadowedParam)
+                {
+                    _ = fieldA;
+                    _ = this.shadowedParam;
+                    _ = peer.RemoteField;
+                    RemoteMethod();
+                    System.Action del = RemoteDelegateTarget;
+                    _ = del;
+                    RemoteEvent += OnChanged;
+                    _ = RemoteProp;
+                    RemoteProp = 5;
+                    var row = new NestedEntry(Tag: null) with { Tag = null };
+                    _ = row;
+                }
+
+                private void OnChanged() { }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+        Assert.Equal("SampleSession", partial.TypeName);
+
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "NestedEntry" && m.Kind == PartialMemberKind.NestedType && m.IsStatic);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "NestedCallback" && m.Kind == PartialMemberKind.NestedType && m.IsStatic);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "fieldA" && m.Kind == PartialMemberKind.Field);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "fieldB" && m.Kind == PartialMemberKind.Field);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "PropValue" && m.Kind == PartialMemberKind.Property);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "Changed" && m.Kind == PartialMemberKind.Event);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "HookMethod" && m.Kind == PartialMemberKind.Method && m.IsPartialSignatureOnly);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "Run" && m.Kind == PartialMemberKind.Method && !m.IsPartialSignatureOnly);
+
+        Assert.Contains("RemoteMethod", partial.DirectMemberReferences);
+        Assert.Contains("RemoteDelegateTarget", partial.DirectMemberReferences);
+        Assert.Contains("RemoteEvent", partial.DirectMemberReferences);
+        Assert.Contains("RemoteProp", partial.DirectMemberReferences);
+        Assert.Contains("shadowedParam", partial.DirectMemberReferences); // explicit this.shadowedParam
+        Assert.Contains("RemoteField", partial.SameTypeInstanceReferences);
+        Assert.Contains("OtherNested", partial.NestedTypeStaticReferences);
+        Assert.DoesNotContain("Tag", partial.DirectMemberReferences);
+    }
 }

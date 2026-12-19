@@ -24,6 +24,273 @@ public sealed partial class SceneAnimationSession
     public bool UsesSharedPhysicsWorld => sharedPhysicsFactory is not null && sharedWorld is not null;
     public long SharedPhysicsStepCount => UsesSharedPhysicsWorld ? sharedWorld!.StepCount : 0;
     private CharacterAnimationController.SharedPhysicsStatus? sharedStatus;
+    private readonly Dictionary<Guid, SharedCharacterPhysicsSession> controlledWorlds = [];
+    private readonly List<CharacterAnimationController.SharedPhysicsStatus> controlledStatuses = [];
+    private sealed record CachedControlParents(SceneOutsideParentBinding[] StaticBindings, SceneOutsideParentBinding[] Combined);
+    private CachedControlParents?[]? controlParentsByInterval;
+    private Vector3? currentControlGravity;
+
+    // Seeking evaluates the latest mapping in either direction, without replaying past edits.
+    private sealed record ActorClock(double SceneFrame, double LocalFrame, double Speed, LoopRange? Loop = null)
+    {
+        public double At(double frame) => Loop is { } range
+            ? range.Sample(frame, this)
+            : Math.FusedMultiplyAdd(frame - SceneFrame, Speed, LocalFrame);
+    }
+
+    private readonly record struct LoopRange(double Start, double End)
+    {
+        public double Sample(double frame, ActorClock anchor)
+        {
+            if (anchor.Speed == 0 || frame == anchor.SceneFrame) return anchor.LocalFrame;
+
+            // Reduce before rounding. Even a finite speed can overflow a double product,
+            // and rounding a point just inside the end to the seam would select the wrong pose.
+            const int scale = -FrameRemainder.UnitExponent;
+            BigInteger start = FrameRemainder.Units(Start);
+            BigInteger period = (FrameRemainder.Units(End) - start) << scale;
+            BigInteger delta = FrameRemainder.Units(frame) - FrameRemainder.Units(anchor.SceneFrame);
+            BigInteger offset = ((FrameRemainder.Units(anchor.LocalFrame) - start) << scale)
+                + delta * FrameRemainder.Units(anchor.Speed);
+            BigInteger phase = offset % period;
+            if (phase.Sign < 0) phase += period;
+            double local = FrameRemainder.Round((start << scale) + phase, scale);
+            return local == End ? Math.BitDecrement(End) : local;
+        }
+    }
+
+    private bool HasIndependentActorClocks => entries.Length == 2 && (entries[0].Clock is not null || entries[1].Clock is not null);
+
+    private void RequireMutableSceneStructure()
+    {
+        RequireAlive();
+        if (HasIndependentActorClocks)
+            throw new InvalidOperationException("Clear independent clocks before changing bindings or outside parents.");
+        if (HasControlTracks)
+            throw new InvalidOperationException("Edit PMM-bound motions and parent tracks through SceneProjectSession.Edit so controls, authored motion and solver candidates commit together.");
+    }
+
+    // Pause holds authored input only. The body stays dynamic, and the shared solver
+    // still steps. Test the unclamped time so holding a last pose cannot repeat a push.
+    private bool ShouldApplySharedImpulses(Entry entry, BoundaryClock boundary)
+    {
+        if (entry.Clock is not { } clock) return ShouldApplyMotionImpulses(entry.Controller!, boundary.Frame);
+        if (!boundary.Step || clock.Speed == 0) return false;
+        if (clock.Loop is not null) return true;
+        double local = clock.At(boundary.Frame);
+        return local >= 0 && ShouldApplyMotionImpulses(entry.Controller!, local);
+    }
+
+    private void EvaluateRealtimeBoundary(Entry entry, RealtimeBoundary tick, bool suppliesParent)
+    {
+        var controller = entry.Controller!;
+        var motion = entry.Motion!;
+        controller.EvaluateRealtimeBoundary(tick, motion.IkEnabled, motion.MorphsEnabled, suppliesParent,
+            applyImpulses: tick.Step && ShouldApplyMotionImpulses(controller, tick.Frame));
+    }
+
+    private void AdvanceRealtimeAttachments(Entry[] source, double frame, double elapsed, CancellationToken token)
+    {
+        // An attached graph is always rebuilt together. Each solver charges the same interval once.
+        // Finish the parent at each tick before resolving the child's effective outside parents.
+        var topology = GetSharedBoundaryTopology(source, outsideBindings);
+        RealtimeAdvance? clock = null;
+        foreach (var entry in source)
+        {
+            if (entry.Backend is null) continue;
+            var timing = entry.Controller!.BeginRealtimeAdvance(CurrentFrame, elapsed);
+            clock ??= timing;
+            if (clock != timing) throw new InvalidOperationException("Attached physics clocks must start at the same boundary.");
+        }
+        var plan = clock!.Value;
+        var ticks = plan.Boundaries(frame, elapsed, stackalloc RealtimeBoundary[plan.Steps + 1]);
+        foreach (var tick in ticks)
+        {
+            foreach (int index in topology.TopologicalOrder)
+            {
+                token.ThrowIfCancellationRequested();
+                var entry = source[index];
+                if (entry.Controller is not { } controller) continue;
+                var motion = entry.Motion!;
+                bool suppliesParent = topology.ParentObjectIds.Contains(entry.Object.Id);
+                if (!tick.Display && entry.Backend is null && !controller.SoftBodiesEnabled && !suppliesParent) continue;
+                try
+                {
+                    var parents = BuildBoundaryOutsideParents(source, entry, topology.BindingsByIndex[index],
+                        topology.ParentActorIndicesByBinding[index], [], (parent, _) => source[parent].Controller!.BoneWorldMatrices);
+                    if (parents is not null) controller.SetOutsideParents(parents);
+                    if (entry.Backend is not null)
+                        EvaluateRealtimeBoundary(entry, tick, suppliesParent);
+                    else
+                    {
+                        // The solver origin can round past the source limit even for a valid display time.
+                        double localFrame = Math.Min(tick.Frame, controller.DurationFrames);
+                        if (!tick.Display && !controller.SoftBodiesEnabled)
+                            controller.SampleRigidInitializationBoneWorlds(localFrame, motion.IkEnabled, motion.MorphsEnabled);
+                        else
+                            controller.Advance(localFrame, tick.SoftElapsed, motion.IkEnabled, motion.MorphsEnabled);
+                    }
+                    if (tick.Display && LocalFrameIfPoseChanged(entry, controller.CurrentSample) is { } local)
+                        source[index] = entry with { LocalFrame = local };
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                { throw new SceneActorAnimationException(entry.Object.Id, "advance", error); }
+            }
+        }
+    }
+
+    // Candidates must reject a factory alias before initializing or disposing any live solver.
+    private bool UsesPhysicsBackend(ICharacterPhysicsBackend backend)
+        => entries.Any(e => ReferenceEquals(e.Backend, backend)) || sharedWorld?.UsesBackend(backend) == true
+            || controlledWorlds.Values.Any(world => world.UsesBackend(backend));
+
+    private SceneOutsideParentBinding[] ControlParents(double frame)
+    {
+        if (controlTracks is null) return outsideBindings;
+        int interval = controlTracks.ParentIntervalIndexAt(frame);
+        var cache = EnsureControlParentsCache();
+        var entry = Volatile.Read(ref cache[interval]);
+        if (entry is not null && ReferenceEquals(entry.StaticBindings, outsideBindings))
+            return entry.Combined;
+        var computed = BuildControlParents(interval, outsideBindings);
+        var next = new CachedControlParents(outsideBindings, computed);
+        var raced = Interlocked.CompareExchange(ref cache[interval], next, entry);
+        return raced is not null && ReferenceEquals(raced.StaticBindings, outsideBindings) ? raced.Combined : computed;
+    }
+
+    private CachedControlParents?[] EnsureControlParentsCache()
+    {
+        var cache = Volatile.Read(ref controlParentsByInterval);
+        if (cache is not null) return cache;
+        var created = new CachedControlParents?[controlTracks!.ParentIntervalCount];
+        return Interlocked.CompareExchange(ref controlParentsByInterval, created, null) ?? created;
+    }
+
+    private SceneOutsideParentBinding[] BuildControlParents(int interval, SceneOutsideParentBinding[] staticBindings)
+    {
+        var dynamic = controlTracks!.OutsideParentsArrayAtInterval(interval);
+        var ground = controlTracks.GroundOutsideParentsAtInterval(interval);
+        SceneOutsideParentBinding[] result;
+        if (staticBindings.Length == 0)
+            result = dynamic;
+        else if (dynamic.Length == 0)
+            result = staticBindings;
+        else
+        {
+            result = new SceneOutsideParentBinding[staticBindings.Length + dynamic.Length];
+            staticBindings.CopyTo(result, 0);
+            dynamic.CopyTo(result, staticBindings.Length);
+        }
+        if (staticBindings.Length > 0)
+        {
+            var subjects = new HashSet<(Guid ObjectId, int BoneIndex)>(result.Length + ground.Count);
+            for (int i = 0; i < result.Length; i++)
+                if (!subjects.Add((result[i].ObjectId, result[i].BoneIndex)))
+                    throw new InvalidDataException("Static and PMM outside-parent tracks cannot author the same active subject.");
+            for (int i = 0; i < ground.Count; i++)
+                if (!subjects.Add((ground[i].ObjectId, ground[i].BoneIndex)))
+                    throw new InvalidDataException("Static and PMM outside-parent tracks cannot author the same active subject.");
+        }
+        return result;
+    }
+
+    private ScenePmmGroundOutsideParent[] ControlGroundParents(Guid id, double frame)
+        => controlTracks is null ? [] : controlTracks.GroundParentsForActorAtInterval(id, controlTracks.ParentIntervalIndexAt(frame));
+
+    private IReadOnlyDictionary<int, OutsideParentTrackWindow>? ControlTrackWindows(Guid id, double frame)
+        => controlTracks is null ? null : controlTracks.TrackWindowsForActorAtInterval(id, controlTracks.ParentIntervalIndexAt(frame));
+
+    private static Matrix4x4 GroundOutsideParentTransform(PmxModel model, int boneIndex, Matrix4x4 inverseObjectWorld)
+        => AffineProduct(Matrix4x4.CreateTranslation(model.Bones[boneIndex].Position) * inverseObjectWorld);
+
+    private static Dictionary<int, Matrix4x4>? CombineWithGroundParents(RuntimeSceneObject item, PmxModel model,
+        IReadOnlyDictionary<int, Matrix4x4>? parents, IReadOnlyList<ScenePmmGroundOutsideParent> groundParents)
+    {
+        if (groundParents.Count == 0) return parents is null ? null : new Dictionary<int, Matrix4x4>(parents);
+        Matrix4x4.Invert(item.World, out var inverseWorld);
+        var combined = parents is null ? new Dictionary<int, Matrix4x4>(groundParents.Count) : new Dictionary<int, Matrix4x4>(parents);
+        for (int i = 0; i < groundParents.Count; i++)
+            combined[groundParents[i].BoneIndex] = GroundOutsideParentTransform(model, groundParents[i].BoneIndex, inverseWorld);
+        return combined;
+    }
+
+    private IReadOnlySet<int> ControlDisabled(Guid id, double frame)
+        => controlTracks is null ? EmptyDisabledBones
+            : controlTracks.DisabledBoneSetForActorAtInterval(id, controlTracks.DisabledIntervalIndexAt(frame)) ?? EmptyDisabledBones;
+
+    private void ValidateControls(Entry[] source)
+    {
+        if (controlTracks is null) return;
+        if (source.Any(e => e.Motion is null)) throw new InvalidDataException("PMM controls require an explicitly bound motion and skeleton for every actor.");
+        controlTracks.ValidateActors(source.ToDictionary(e => e.Object.Id, e => e.Motion!.Model));
+        int lastInterval = -1;
+        foreach (int frame in controlTracks.BoundaryFrames)
+        {
+            int interval = controlTracks.ParentIntervalIndexAt(frame);
+            if (interval == lastInterval) continue;
+            lastInterval = interval;
+            _ = ValidateOutsideParents(ControlParents(frame), source);
+        }
+    }
+
+    private SharedCharacterPhysicsSession? CreateSessionWorlds(Entry[] source, double frame)
+    {
+        if (controlTracks is null) return sharedPhysicsFactory is null ? null : CreateSharedWorld(source, frame);
+        _ = controlTracks.ResetGravity(frame);
+        if (sharedPhysicsFactory is not null) return CreateSharedWorld(source, frame);
+        var allocated = new HashSet<ICharacterPhysicsBackend>(ReferenceEqualityComparer.Instance);
+        try
+        {
+            for (int i = 0; i < source.Length; i++)
+            {
+                var entry = source[i];
+                if (entry.Motion is not { PhysicsEnabled: true } || entry.Controller is not { } controller
+                    || !(controller.SupportsPhysics || coupledSoftBodies && controller.SupportsSoftBodies)) continue;
+                var backend = physicsFactory(RequireEditorObject(entry.EditorObject)) ?? throw new InvalidOperationException("PMM control physics factory returned no backend.");
+                if (!allocated.Add(backend)) throw new InvalidOperationException("Independent PMM control actors require distinct backend instances.");
+                if (backend is not ICharacterPhysicsMutableBackend mutable)
+                { backend.Dispose(); throw new NotSupportedException("PMM dynamic controls require an incremental mutable physics backend."); }
+                var actor = new[] { entry };
+                var world = CreateSharedWorld(actor, frame, mutable);
+                controlledWorlds.Add(entry.Object.Id, world); controlledStatuses.Add(sharedStatus!); source[i] = actor[0];
+            }
+            sharedStatus = new("Independent PMM control worlds", []);
+            sharedAccumulator = 0; sharedSampleFrame = frame;
+            return controlledWorlds.Values.FirstOrDefault();
+        }
+        catch { DisposeSessionWorlds(); throw; }
+    }
+
+    private SharedCharacterPhysicsSession? ActorWorld(Entry entry, SharedCharacterPhysicsSession? fallback)
+        => HasControlTracks && sharedPhysicsFactory is null ? controlledWorlds.GetValueOrDefault(entry.Object.Id) : fallback;
+
+    private void ApplyControlGravity(Entry[] source, double frame, bool reset, bool step)
+    {
+        if (controlTracks is null) return;
+        Vector3 gravity = reset
+            ? controlTracks.ResetGravity(frame)
+            : controlTracks.AdvanceGravity(frame, step ? CharacterPhysicsSession.FixedStepSeconds : 0);
+        SetControlGravity(source, gravity);
+    }
+
+    private void SetControlGravity(Entry[] source, Vector3 gravity)
+    {
+        currentControlGravity = gravity;
+        for (int i = 0; i < source.Length; i++)
+        {
+            var entry = source[i];
+            if (entry.Controller?.SoftBodiesEnabled != true) continue;
+            Matrix4x4.Invert(entry.Object.World, out var inverse);
+            entry.Controller.SetSoftBodyGravity(Vector3.TransformNormal(gravity, inverse));
+        }
+    }
+
+    private void DisposeSessionWorlds()
+    {
+        if (controlledWorlds.Count == 0) sharedWorld?.Dispose();
+        else foreach (var world in controlledWorlds.Values) world.Dispose();
+        controlledWorlds.Clear(); controlledStatuses.Clear(); sharedWorld = null;
+    }
     // Encapsulates deferred preview leaf state so every transition (working, commit, clear) goes through one owner.
     private sealed class PreviewLeafState
     {
@@ -547,7 +814,7 @@ public sealed partial class SceneAnimationSession
                 }
                 return null;
             }
-            if (pmmControls is not null)
+            if (HasControlTracks)
             {
                 if (controller.RefreshSharedFrozenOutsideParents(afterParents, deferSkinning: false))
                     return SharedLocalFrame(entry, controller.CurrentSample);
@@ -651,7 +918,7 @@ public sealed partial class SceneAnimationSession
         // Preserve membership at the start of an uncontrolled boundary, including when a
         // later actor invokes user code. PMM-controlled actors consult their live world.
         bool[]? physicalAtBoundary = null;
-        if (pmmControls is null && world is not null)
+        if (!HasControlTracks && world is not null)
         {
             physicalAtBoundary = new bool[source.Length];
             for (int i = 0; i < source.Length; i++)
@@ -688,7 +955,7 @@ public sealed partial class SceneAnimationSession
         out bool fullEvalFrozen, out bool sampleFrozen, out bool publishedFrozenDisplay)
     {
         var controller = entry.Controller!;
-        fullEvalFrozen = frozen && (attached || pmmControls is not null)
+        fullEvalFrozen = frozen && (attached || HasControlTracks)
             && controller.RequiresFullEvaluationForFrozenOutsideParents(parents, trackWindowChanged);
         sampleFrozen = frozen && !fullEvalFrozen;
         publishedFrozenDisplay = false;
@@ -697,7 +964,7 @@ public sealed partial class SceneAnimationSession
             controller.SetOutsideParents(parents);
             return null;
         }
-        if (pmmControls is not null && frozen)
+        if (HasControlTracks && frozen)
         {
             bool updated = controller.RefreshSharedFrozenOutsideParents(parents ?? [], deferFrozenSkin);
             if (updated)
@@ -718,7 +985,7 @@ public sealed partial class SceneAnimationSession
             }
             return null;
         }
-        if (attached || pmmControls is not null)
+        if (attached || HasControlTracks)
             controller.SetOutsideParents(parents);
         return null;
     }
@@ -842,7 +1109,7 @@ public sealed partial class SceneAnimationSession
                 var trackWindows = boundaryGraph is not null ? boundaryGraph.TrackWindowsByIndex[index] : ControlTrackWindows(entry.Object.Id, frame);
                 bool hasBindings = bindings.Length != 0;
                 bool attached = hasBindings || groundParents.Length != 0;
-                bool trackWindowChanged = pmmControls is not null && controller.SetOutsideParentTrackWindows(trackWindows);
+                bool trackWindowChanged = HasControlTracks && controller.SetOutsideParentTrackWindows(trackWindows);
                 bool physical = physicalAtBoundary?[index] ?? (ActorWorld(entry, world)?.ContainsActor(entry.Object.Id) == true);
 
                 if (!physical && deferRigidSkinning && requiredParents is not null && frozen && !initializing && !reset
@@ -856,15 +1123,15 @@ public sealed partial class SceneAnimationSession
                 {
                     if (CanDeferVisualLeaf(entry, requiredParents, frame, frozen, attached, reset))
                     {
-                        if (pmmControls is not null) controller.SetOutsideParents(null);
+                        if (HasControlTracks) controller.SetOutsideParents(null);
                         previewLeaves.SetWorking(entry.Object.Id, local);
                         continue;
                     }
                     if (frozen && !reset && !attached && !trackWindowChanged
                         && (!controller.HasUnpublishedRigidBonePose || deferRigidSkinning)
-                        && (pmmControls is null || !controller.HasAnyOutsideParents))
+                        && (!HasControlTracks || !controller.HasAnyOutsideParents))
                     {
-                        if (pmmControls is not null)
+                        if (HasControlTracks)
                         {
                             poses.BeforeParents[index] = null;
                             poses.HasBeforeParents[index] = true;
@@ -880,7 +1147,7 @@ public sealed partial class SceneAnimationSession
                     _ = poses.WorldsForChild(source, parentIndices[b], bindings[b].ParentBoneIndex);
 
                 var disabled = physical
-                    ? (boundaryGraph?.DisabledByIndex[index] ?? (pmmControls is null ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame)))
+                    ? (boundaryGraph?.DisabledByIndex[index] ?? (!HasControlTracks ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame)))
                     : null;
                 levelWork.Add(new(index, local, frozen, bindings, parentIndices, groundParents, trackWindowChanged, physical, disabled));
             }
@@ -906,7 +1173,7 @@ public sealed partial class SceneAnimationSession
                         ? BuildBoundaryOutsideParents(source, entry, item.Bindings, item.ParentIndices, item.GroundParents,
                             (parentIdx, parentBone) => poses.WorldsForChild(source, parentIdx, parentBone))
                         : null;
-                    if (attached || pmmControls is not null)
+                    if (attached || HasControlTracks)
                     {
                         phase1ParentsOut[w] = parents;
                         hasPhase1ParentsOut[w] = true;
