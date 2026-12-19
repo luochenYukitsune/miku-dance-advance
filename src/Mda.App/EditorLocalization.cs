@@ -96,6 +96,63 @@ public static class EditorLocalization
     internal static ArgumentException Error(string originalChineseOrKey, params object?[] args) =>
         new EditorLocalizedArgumentException(originalChineseOrKey, args);
 
+    internal static ArgumentOutOfRangeException OutOfRange(string? paramName, string originalChineseOrKey, params object?[] args) =>
+        new EditorLocalizedArgumentOutOfRangeException(paramName, originalChineseOrKey, args);
+
+    internal static InvalidOperationException InvalidOperation(string originalChineseOrKey, params object?[] args) =>
+        new EditorLocalizedInvalidOperationException(originalChineseOrKey, args);
+
+    internal static InvalidDataException InvalidData(string originalChineseOrKey, params object?[] args) =>
+        InvalidData(null, originalChineseOrKey, args);
+
+    internal static InvalidDataException InvalidData(Exception? innerException, string originalChineseOrKey, params object?[] args)
+    {
+        var localized = new EditorLocalizedMessage(originalChineseOrKey, args);
+        var error = new InvalidDataException(localized.Format(), innerException);
+        error.Data[EditorLocalizedMessage.DataKey] = localized;
+        return error;
+    }
+
+    internal static EndOfStreamException EndOfStream(string originalChineseOrKey, params object?[] args)
+    {
+        var localized = new EditorLocalizedMessage(originalChineseOrKey, args);
+        var error = new EndOfStreamException(localized.Format());
+        error.Data[EditorLocalizedMessage.DataKey] = localized;
+        return error;
+    }
+
+    internal static NotSupportedException NotSupported(string originalChineseOrKey, params object?[] args) =>
+        new EditorLocalizedNotSupportedException(originalChineseOrKey, args);
+
+    internal static bool TryGetLocalizedMessageArg(Exception? error, out object? arg)
+    {
+        error = UnwrapSingleAggregate(error);
+        arg = error is IEditorLocalizedException localized ? new EditorLocalizedMessageArgument(localized)
+            : error?.Data[EditorLocalizedMessage.DataKey] is EditorLocalizedMessage attached ? attached
+            : null;
+        return arg is not null;
+    }
+
+    internal static string? TryGetLocalizedMessage(Exception? error)
+    {
+        error = UnwrapSingleAggregate(error);
+        string? message = error is IEditorLocalizedException localized ? localized.Message
+            : error?.Data[EditorLocalizedMessage.DataKey] is EditorLocalizedMessage attached ? attached.Format()
+            : null;
+        return string.IsNullOrWhiteSpace(message) ? null : message;
+    }
+
+    private static Exception? UnwrapSingleAggregate(Exception? error)
+    {
+        while (error is AggregateException aggregate)
+        {
+            var flattened = aggregate.Flatten();
+            if (flattened.InnerExceptions.Count != 1) return null;
+            error = flattened.InnerExceptions[0];
+        }
+        return error;
+    }
+
     /// <summary>Marks an application-authored field label used inside a validation template.</summary>
     internal static object Label(string originalChineseOrKey) => new EditorLocalizedLabel(originalChineseOrKey);
 

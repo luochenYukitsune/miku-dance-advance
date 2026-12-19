@@ -74,7 +74,8 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
             pluginService: PluginService,
             hasPhysicalStageMaterial: EditorWindow.HasPhysicalStageMaterial(project),
             inheritedAntialiasing: inheritedAa,
-            inheritedSpatialSamples: inheritedSpatial);
+            inheritedSpatialSamples: inheritedSpatial,
+            automaticAntialiasing: EditorRenderEngineOptions.AutomaticExportAa(Workspace));
     }
     public void ApplyOutputSettings(OutputSettingsDraft settings)
     {
