@@ -65,6 +65,7 @@ public sealed class EditorWorkspaceDisposalAggregationTests : IDisposable
 
         var thrown = Assert.Throws<AggregateException>(() => workspace.Dispose());
 
+        Assert.Equal(2, thrown.InnerExceptions.Count);
         Assert.Contains(ex0, thrown.InnerExceptions);
         Assert.Contains(ex1, thrown.InnerExceptions);
         Assert.All(sharedWorlds, world =>
@@ -75,6 +76,76 @@ public sealed class EditorWorkspaceDisposalAggregationTests : IDisposable
         Assert.Null(workspace.Session);
         Assert.False(workspace.CanUndo);
         Assert.False(workspace.CanRedo);
+
+        // Second disposal must be idempotent and must not re-dispose any backend.
+        workspace.Dispose();
+        Assert.All(sharedWorlds, world => Assert.Equal(1, world.DisposeCount));
+    }
+
+    [Fact]
+    public void DisposeWorkspace_InsideEditTransactionIsRejectedWithoutOrphaningSession()
+    {
+        var model = CreateRigidModel("actor");
+        string modelPath = Path.Combine(directory, "actor-reentrant.pmx");
+        File.WriteAllBytes(modelPath, PmxWriter.ToBytes(model));
+        var rest = new OriginalFrameScene(
+            PmxOriginalStyleAdapter.FromRestPose(model).Scene,
+            PmxOriginalOutlineAdapter.FromRestPose(model),
+            new(Vector4.One, Matrix4x4.Identity, new(0, 0, -10), 30, 1),
+            materials: PmxOriginalFrameAdapter.FromMaterials(model));
+        var asset = new SceneAnimationModelAsset(model, rest);
+
+        var sharedWorlds = new List<FaultySharedBackend>();
+        var workspace = new EditorProjectWorkspace
+        {
+            PhysicsProviderFactory = () => new CustomPhysicsProvider(() =>
+            {
+                var backend = new FaultySharedBackend();
+                sharedWorlds.Add(backend);
+                return backend;
+            })
+        };
+
+        workspace.AddModel(modelPath, asset, ModelRole.Character);
+        workspace.Edit(edit => edit.Settings = edit.Settings with { Physics = edit.Settings.Physics with { SharedWorld = true } });
+        var activeSession = workspace.Session;
+        Assert.NotNull(activeSession);
+        Assert.Single(sharedWorlds);
+
+        workspace.Edit(_ =>
+        {
+            Assert.Throws<InvalidOperationException>(() => workspace.Dispose());
+            Assert.Same(activeSession, workspace.Session);
+            Assert.False(activeSession!.IsDisposed);
+            Assert.Equal(0, sharedWorlds[0].DisposeCount);
+        });
+
+        Assert.Same(activeSession, workspace.Session);
+        Assert.False(activeSession!.IsDisposed);
+        Assert.Equal(2, sharedWorlds.Count);
+        Assert.Equal(0, sharedWorlds[1].DisposeCount);
+
+        // After the edit transaction completes, workspace.Dispose() must cleanly release the session.
+        workspace.Dispose();
+        Assert.Null(workspace.Session);
+        Assert.True(activeSession.IsDisposed);
+        Assert.All(sharedWorlds, world =>
+        {
+            Assert.Equal(1, world.DisposeCount);
+            Assert.True(world.HandleReleased);
+        });
+    }
+
+    [Fact]
+    public void EditorDisposalCleanup_DisposeAfterFailureIgnoresSameExceptionInstanceToAvoidSelfReferenceCycle()
+    {
+        var primary = new IOException("same-exception-instance");
+        var owner = new ThrowingDisposable(primary);
+
+        EditorDisposalCleanup.DisposeAfterFailure(owner, primary, "EditorCleanupError");
+
+        Assert.Equal(1, owner.DisposeCount);
+        Assert.False(primary.Data.Contains("EditorCleanupError"));
     }
 
     private static PmxModel CreateRigidModel(string name) => new()
@@ -218,6 +289,16 @@ public sealed class EditorWorkspaceDisposalAggregationTests : IDisposable
             DisposeCount++;
             HandleReleased = true;
             if (DisposeException is not null) throw DisposeException;
+        }
+    }
+
+    private sealed class ThrowingDisposable(Exception error) : IDisposable
+    {
+        public int DisposeCount { get; private set; }
+        public void Dispose()
+        {
+            DisposeCount++;
+            throw error;
         }
     }
 

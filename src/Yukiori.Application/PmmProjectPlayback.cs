@@ -188,9 +188,19 @@ public sealed partial class PmmProjectPlayback : IDisposable
             catch(Exception error){if(created)DisposePmmPhysicsWorldsAfterFailure(error);throw;}
         }
         PhysicsEnabled=enabled;
-        if(!enabled){DisposePmmPhysicsWorlds();foreach(var entry in entries.Values)entry.Controller?.DetachSharedPhysics();}
-        foreach(var entry in entries.Values)if(!enabled){entry.Controller?.DisableSoftBodies();entry.Controller?.DisablePhysics();}
-        if(!enabled)legacyPhysicsBackends.Clear();
+        if(!enabled)
+        {
+            var failures=new PhysicsCleanup.Failures();
+            foreach(var entry in entries.Values)
+            {
+                try{entry.Controller?.DetachSharedPhysics();}catch(Exception error){failures.Record(error);}
+                try{entry.Controller?.DisableSoftBodies();}catch(Exception error){failures.Record(error);}
+                try{entry.Controller?.DisablePhysics();}catch(Exception error){failures.Record(error);}
+            }
+            legacyPhysicsBackends.Clear();
+            DisposePmmPhysicsWorlds(ref failures);
+            failures.ThrowIfFailed();
+        }
         Reset(ik,morphs);
     }
     private void Evaluate(double frame,double elapsed,bool reset,bool ik,bool morphs,bool saved)

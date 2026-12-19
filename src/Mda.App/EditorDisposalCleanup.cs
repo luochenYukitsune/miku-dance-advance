@@ -41,6 +41,7 @@ internal static class EditorDisposalCleanup
         try { owner.Dispose(); }
         catch (Exception cleanupError)
         {
+            if (ReferenceEquals(primary, cleanupError)) return;
             try
             {
                 string key = dataKey;

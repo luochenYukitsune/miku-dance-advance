@@ -136,6 +136,7 @@ public sealed class MultiResourceDisposalAggregationTests : IDisposable
         Assert.Equal(1, rejected!.DisposeCount);
         Assert.True(rejected.HandleReleased);
         Assert.Equal(2, mutableWorlds.Count);
+        Assert.Equal([2, 0, 1], disposeOrder);
         Assert.All(mutableWorlds, world =>
         {
             Assert.Equal(1, world.DisposeCount);
@@ -180,6 +181,11 @@ public sealed class MultiResourceDisposalAggregationTests : IDisposable
         Assert.Equal(1, backend.DisposeCount);
         Assert.True(backend.HandleReleased);
         Assert.Equal([0, 1, 2, 99], disposeOrder);
+
+        // Second disposal must be idempotent and must not re-dispose any binding or backend.
+        session.Dispose();
+        Assert.Equal(1, backend.DisposeCount);
+        Assert.All(backend.Bindings, binding => Assert.Equal(1, binding.DisposeCount));
     }
 
     [Fact]
@@ -323,6 +329,78 @@ public sealed class MultiResourceDisposalAggregationTests : IDisposable
         });
         Assert.Same(cleanup0, thrown.Data["Physics.CleanupException"]);
         Assert.Same(cleanup1, thrown.Data["Physics.CleanupException.1"]);
+    }
+
+    [Fact]
+    public void PmmProjectPlayback_SetPhysicsFalseDetachesAllControllersAndDisablesSoftBodiesEvenWhenWorldDisposeThrows()
+    {
+        var disposeOrder = new List<string>();
+        var rigidBackends = new List<FaultyMutableBackend>();
+        var softBackends = new List<ProbeSoftBackend>();
+        var world0Error = new IOException("pmm-setphysics-world-0-dispose");
+        var world1Error = new InvalidOperationException("pmm-setphysics-world-1-dispose");
+
+        using var playback = CreateMultiActorPmmPlayback(
+            actorCount: 2,
+            rigidFactory: () =>
+            {
+                int id = rigidBackends.Count;
+                var backend = new FaultyMutableBackend(id, [])
+                {
+                    Diagnostics = [$"faulty-world-{id}-diag"],
+                    OnDispose = () => disposeOrder.Add($"world-{id}")
+                };
+                rigidBackends.Add(backend);
+                return backend;
+            },
+            softFactory: () =>
+            {
+                int id = softBackends.Count;
+                var soft = new ProbeSoftBackend
+                {
+                    OnDispose = () => disposeOrder.Add($"soft-{id}")
+                };
+                softBackends.Add(soft);
+                return soft;
+            });
+
+        Assert.True(playback.PhysicsEnabled);
+        Assert.Equal(2, rigidBackends.Count);
+        Assert.Equal(2, softBackends.Count);
+
+        playback.Advance(1, 1d / 30);
+        Assert.True(playback.PhysicsLastStepCount > 0);
+        Assert.Contains("faulty-world-0-diag", playback.Diagnostics);
+        Assert.Contains("faulty-world-1-diag", playback.Diagnostics);
+
+        disposeOrder.Clear();
+        rigidBackends[0].DisposeException = world0Error;
+        rigidBackends[1].DisposeException = world1Error;
+
+        var thrown = Assert.Throws<IOException>(() => playback.SetPhysics(false));
+
+        Assert.Same(world0Error, thrown);
+        Assert.Same(world1Error, thrown.Data["Physics.CleanupException"]);
+        Assert.False(playback.PhysicsEnabled);
+        // Every controller must have detached its shared physics status instead of holding a dangling world status.
+        Assert.Equal(0, playback.PhysicsLastStepCount);
+        Assert.DoesNotContain("faulty-world-0-diag", playback.Diagnostics);
+        Assert.DoesNotContain("faulty-world-1-diag", playback.Diagnostics);
+        Assert.All(rigidBackends, world =>
+        {
+            Assert.Equal(1, world.DisposeCount);
+            Assert.True(world.HandleReleased);
+        });
+        Assert.All(softBackends, soft => Assert.Equal(1, soft.DisposeCount));
+        Assert.Equal(["soft-2", "soft-3", "world-0", "world-1"], disposeOrder);
+
+        // Subsequent non-physics evaluation and final disposal must stay healthy and not re-dispose worlds.
+        playback.Seek(1);
+        playback.Advance(2, 1d / 30);
+        Assert.Equal(0, playback.PhysicsLastStepCount);
+        playback.Dispose();
+        Assert.All(rigidBackends, world => Assert.Equal(1, world.DisposeCount));
+        Assert.All(softBackends, soft => Assert.Equal(1, soft.DisposeCount));
     }
 
     private (SceneCompositionEditor Layout, SceneActorMotion[] Motions, ScenePmmControlState Controls) CreateThreeActorPmmFixture()
@@ -603,7 +681,7 @@ public sealed class MultiResourceDisposalAggregationTests : IDisposable
         public int DisposeCount { get; private set; }
         public bool HandleReleased { get; private set; }
         public string Name => inner.Name;
-        public IReadOnlyList<string> Diagnostics => [];
+        public IReadOnlyList<string> Diagnostics { get; init; } = [];
         public void Initialize(CharacterPhysicsDefinition d, ReadOnlySpan<Matrix4x4> w) => inner.Initialize(d, w);
         public int AddBody(PhysicsBodyDefinition d, Matrix4x4 w) => inner.AddBody(d, w);
         public int AddJoint(PhysicsJointDefinition d, Matrix4x4 a, Matrix4x4 b) => inner.AddJoint(d, a, b);

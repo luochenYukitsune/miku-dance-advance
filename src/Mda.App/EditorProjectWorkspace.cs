@@ -1137,8 +1137,18 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         cts?.Dispose();
     }
 
+    private void RequireCloseAllowed()
+    {
+        foreach (var retained in standaloneSessions)
+            if (retained.IsEditing)
+                throw new InvalidOperationException("Cannot dispose the owner inside its edit transaction.");
+        if (package?.Session.IsEditing == true || Session?.IsEditing == true)
+            throw new InvalidOperationException("Cannot dispose the owner inside its edit transaction.");
+    }
+
     private void CloseContent()
     {
+        RequireCloseAllowed();
         Guid closingDocId;
         bool hadOpenDocument;
         lock (dirtySync)
@@ -1170,20 +1180,22 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         GuessMaterialRoles = true;
         lock (dirtySync) documentId = Guid.NewGuid();
         InvalidateWorkspaceSnapshot();
-        try
-        {
-            EditorDisposalCleanup.DisposeAll(toDispose, "One or more workspace sessions failed to close.");
-        }
-        finally
-        {
-            if (hadOpenDocument)
-                PluginService?.EventBus.Publish(new ProjectClosedEvent(DateTimeOffset.UtcNow, closingDocId));
-        }
+        EditorDisposalCleanup.RunAll(
+            [
+                () => EditorDisposalCleanup.DisposeAll(toDispose, "One or more workspace sessions failed to close."),
+                () =>
+                {
+                    if (hadOpenDocument)
+                        PluginService?.EventBus.Publish(new ProjectClosedEvent(DateTimeOffset.UtcNow, closingDocId));
+                },
+            ],
+            "One or more workspace sessions failed to close.");
     }
     public static string CacheDirectory => EditorUserDataPaths.Current.ProjectCacheDirectory;
     public void Dispose()
     {
         if (disposed) return;
+        RequireCloseAllowed();
         // A failed native cleanup remains owned here. Keep the workspace retryable and its
         // content alive until no detached renderer still depends on the export lifetime.
         RenderCleanup.DrainAsync().AsTask().ConfigureAwait(false).GetAwaiter().GetResult();
