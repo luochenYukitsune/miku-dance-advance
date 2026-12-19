@@ -4,7 +4,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.ConstrainedExecution;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 
 namespace Yukiori.Plugins;
@@ -22,6 +25,9 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
     private readonly PluginPackage _package;
     private readonly AssemblyDependencyResolver _resolver;
     private readonly IReadOnlyDictionary<string, Assembly> _sharedAssemblies;
+    // AssemblyLoadContext.Unload() suppresses finalization on the context itself; allocate the
+    // tracker lazily on first ALC-owned native load so pure managed plugins never enter finalization.
+    private UnmanagedLibraryTracker? _unmanagedLibraries;
 
     internal PluginLoadContext(string id, string directory, string entryAssembly,
         IReadOnlyDictionary<string, Assembly> sharedAssemblies, PluginPackage package)
@@ -75,7 +81,128 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
         if (path is null)
             throw new DllNotFoundException($"Native plugin dependency '{unmanagedDllName}' was not resolved inside its plugin directory.");
         using var file = _package.OpenVerified(_directory, path);
-        return LoadUnmanagedDllFromPath(file.Name);
+        var handle = LoadUnmanagedDllFromPath(file.Name);
+        if (handle != nint.Zero && !IsExplicitNativeLibraryLoad())
+        {
+            var tracker = Volatile.Read(ref _unmanagedLibraries);
+            if (tracker is null)
+            {
+                var created = new UnmanagedLibraryTracker(this);
+                tracker = Interlocked.CompareExchange(ref _unmanagedLibraries, created, null) ?? created;
+            }
+            tracker.Track(handle);
+        }
+        GC.KeepAlive(this);
+        return handle;
+    }
+
+    private static bool IsExplicitNativeLibraryLoad()
+    {
+        // AssemblyLoadContext.LoadUnmanagedDll services both CLR [DllImport] resolution (ALC-owned,
+        // handle not exposed to plugin code) and explicit NativeLibrary.Load/TryLoad calls (caller-owned,
+        // where plugin code is responsible for NativeLibrary.Free). Never track caller-owned handles
+        // so plugin NativeLibrary.Free cannot trigger POSIX double-dlclose UB or Windows refcount underflow.
+        var trace = new StackTrace(skipFrames: 1, fNeedFileInfo: false);
+        for (int index = 0; index < trace.FrameCount; index++)
+        {
+            if (trace.GetFrame(index)?.GetMethod()?.DeclaringType == typeof(NativeLibrary))
+                return true;
+        }
+        return false;
+    }
+
+    private sealed class UnmanagedLibraryTracker : CriticalFinalizerObject
+    {
+        private const int MaxFinalizerDeferrals = 16;
+        private readonly object _sync = new();
+        private readonly List<nint> _handles = [];
+        private readonly WeakReference _ownerContext;
+        private bool _finalizerRegistered;
+        private bool _finalized;
+        private int _deferrals;
+
+        public UnmanagedLibraryTracker(PluginLoadContext owner)
+        {
+            _ownerContext = new WeakReference(owner, trackResurrection: true);
+            // Suppress finalization until a handle is actually recorded so losing a CompareExchange race
+            // never leaves an empty CriticalFinalizerObject in the finalization queue.
+            GC.SuppressFinalize(this);
+        }
+
+        public void Track(nint handle)
+        {
+            if (handle == nint.Zero)
+                return;
+
+            bool releaseImmediately = false;
+            lock (_sync)
+            {
+                if (_finalized)
+                {
+                    releaseImmediately = true;
+                }
+                else
+                {
+                    _handles.Add(handle);
+                    if (!_finalizerRegistered)
+                    {
+                        _finalizerRegistered = true;
+                        GC.ReRegisterForFinalize(this);
+                    }
+                }
+            }
+
+            if (releaseImmediately)
+            {
+                try { NativeLibrary.Free(handle); }
+                catch { }
+            }
+
+            // Prevent Release JIT lifetime shortening from letting the finalizer race ahead of Track().
+            GC.KeepAlive(this);
+        }
+
+        ~UnmanagedLibraryTracker()
+        {
+            if (Environment.HasShutdownStarted)
+                return;
+
+            // As a CriticalFinalizerObject, this finalizer runs after normal plugin finalizers.
+            // Checking a trackResurrection weak reference to the owning PluginLoadContext ensures we
+            // also defer until plugin SafeHandles (also CriticalFinalizerObjects) finish releasing
+            // and the collectible ALC/LoaderAllocator is completely reclaimed.
+            if (_ownerContext.IsAlive)
+            {
+                lock (_sync)
+                {
+                    if (_handles.Count == 0 || _finalized)
+                        return;
+                    if (_deferrals < MaxFinalizerDeferrals)
+                    {
+                        _deferrals++;
+                        GC.ReRegisterForFinalize(this);
+                    }
+                    return;
+                }
+            }
+
+            nint[] handles;
+            lock (_sync)
+            {
+                _finalized = true;
+                if (_handles.Count == 0)
+                    return;
+                handles = [.. _handles];
+                _handles.Clear();
+            }
+
+            // Release ALC-owned native handles in reverse load order after GC proves the ALC is gone.
+            for (int index = handles.Length - 1; index >= 0; index--)
+            {
+                try { NativeLibrary.Free(handles[index]); }
+                catch { }
+            }
+        }
     }
 }
 
