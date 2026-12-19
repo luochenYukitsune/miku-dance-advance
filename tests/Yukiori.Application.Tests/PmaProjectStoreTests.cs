@@ -263,6 +263,38 @@ public sealed class PmaProjectStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManualSaveCanRetryWhenAnInFolderTextureBecomesUnavailable(bool replaceWithDirectory)
+    {
+        using var project = Fixture(out _, out _);
+        string path = Path.Combine(directory, "scene.pma");
+        PmaProjectStore.Save(path, project, cancellationToken: Token);
+        byte[] before = File.ReadAllBytes(path);
+        string texturePath = Path.Combine(directory, "texture.png");
+        File.Delete(texturePath);
+        // Opening a directory as a file is denied even when the test runs with elevated privileges.
+        if (replaceWithDirectory) Directory.CreateDirectory(texturePath);
+
+        var error = Assert.ThrowsAny<IOException>(() => PmaProjectStore.Save(path, project, cancellationToken: Token));
+        var missing = MissingModelDependencyException.Find(error);
+        Assert.NotNull(missing);
+        Assert.Equal(Path.GetFullPath(project.Objects[0].SourcePath), missing.ModelPath);
+        Assert.Equal("texture.png", missing.TextureReference);
+        Assert.IsType(replaceWithDirectory ? typeof(UnauthorizedAccessException) : typeof(FileNotFoundException), missing.InnerException);
+        Assert.Equal(before, File.ReadAllBytes(path));
+
+        PmaProjectStore.Save(path, project, new() { LeaveMissingModelDependenciesEmpty = true }, Token);
+        using var loaded = PmaProjectStore.Load(path, Path.Combine(directory, "cache"), LoadModel, new NoPhysics(), cancellationToken: Token);
+        var version = Assert.Single(loaded.Models);
+        foreach (string model in new[] { version.OriginalModelPath, version.EditedModelPath })
+        {
+            using var input = File.OpenRead(Path.Combine(loaded.CacheDirectory, model));
+            Assert.Equal([""], PmxReader.Read(input).Textures);
+        }
+    }
+
+    [Theory]
     [InlineData(ProjectPhysicsBackend.Bepu)]
     [InlineData(ProjectPhysicsBackend.BepuMmd)]
     public void PmmExportIdentifiesAnExplicitBepuSelection(ProjectPhysicsBackend solver)
@@ -473,6 +505,60 @@ public sealed class PmaProjectStoreTests : IDisposable
         using var secondInput = File.OpenRead(secondLoad.Session.Objects[0].SourcePath);
         Assert.Equal("save-only", PmxReader.Read(firstInput).Comment);
         Assert.Equal(original.Comment, PmxReader.Read(secondInput).Comment);
+    }
+
+    [Fact]
+    public void ReopenedUneditedPmaWithDeletedExtractedTextureFailsStrictlyAndSavesEmptySlotOnOptIn()
+    {
+        using var project = Fixture(out _, out _);
+        byte[] rawSourceBytes = File.ReadAllBytes(project.Objects[0].SourcePath);
+        string package = Path.Combine(directory, "reopened-missing-texture.pma");
+        PmaProjectStore.Save(package, project, cancellationToken: Token);
+        byte[] originalPackageBytes = File.ReadAllBytes(package);
+
+        using (var loaded = PmaProjectStore.Load(package, Path.Combine(directory, "cache-1"), LoadModel, new NoPhysics(), cancellationToken: Token))
+        {
+            string extractedModelPath = loaded.Session.Objects[0].SourcePath;
+            string extractedBundleDir = Path.GetDirectoryName(extractedModelPath)!;
+            var extractedModel = PmxReader.Read(extractedModelPath);
+            string extractedTexture = Path.Combine(extractedBundleDir, extractedModel.Textures[0]);
+            Assert.True(File.Exists(extractedTexture));
+            File.Delete(extractedTexture);
+
+            // Strict mode (default) must reject the missing dependency and leave the saved package untouched.
+            var strictError = Assert.Throws<IOException>(() => PmaProjectStore.Save(package, loaded.Session, cancellationToken: Token));
+            var missing = MissingModelDependencyException.Find(strictError);
+            Assert.NotNull(missing);
+            Assert.Equal(extractedModel.Textures[0], missing.TextureReference);
+            Assert.Equal(originalPackageBytes, File.ReadAllBytes(package));
+
+            // Explicit manual opt-in must succeed even though ReloadedOriginals checks the shared original bundle.
+            PmaProjectStore.Save(package, loaded.Session, new PmaSaveOptions { LeaveMissingModelDependenciesEmpty = true }, Token);
+        }
+
+        // Verify the raw source backup is still preserved inside the archive while the packaged model has an empty texture slot.
+        using (var zip = ZipFile.OpenRead(package))
+        {
+            using var manifestReader = new StreamReader(zip.GetEntry("manifest.json")!.Open());
+            var manifest = JsonNode.Parse(manifestReader.ReadToEnd())!;
+            var modelEntry = Assert.Single(manifest["models"]!.AsArray())!;
+            string originalSourcePath = modelEntry["originalSourcePath"]!.GetValue<string>();
+            string originalModelPath = modelEntry["originalModelPath"]!.GetValue<string>();
+            string editedModelPath = modelEntry["editedModelPath"]!.GetValue<string>();
+            Assert.StartsWith("sources/", originalSourcePath, StringComparison.Ordinal);
+            Assert.Equal(editedModelPath, originalModelPath);
+            var sourceFile = manifest["files"]!.AsArray().Single(f => f!["path"]!.GetValue<string>() == originalSourcePath)!;
+            using var sourceBlob = zip.GetEntry("blobs/" + sourceFile["sha256"]!.GetValue<string>())!.Open();
+            using var buffer = new MemoryStream();
+            sourceBlob.CopyTo(buffer);
+            Assert.Equal(rawSourceBytes, buffer.ToArray());
+        }
+
+        // Reopening the opt-in saved package succeeds with an empty texture slot, and subsequent strict saves succeed too.
+        using var reopened = PmaProjectStore.Load(package, Path.Combine(directory, "cache-2"), LoadModel, new NoPhysics(), cancellationToken: Token);
+        var reopenedModel = PmxReader.Read(reopened.Session.Objects[0].SourcePath);
+        Assert.Equal([""], reopenedModel.Textures);
+        PmaProjectStore.Save(package, reopened.Session, cancellationToken: Token);
     }
 
     private static readonly JsonSerializerOptions ModelJson = new() { IncludeFields = true };

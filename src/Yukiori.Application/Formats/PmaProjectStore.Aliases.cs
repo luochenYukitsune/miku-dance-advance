@@ -35,8 +35,11 @@ public static partial class PmaProjectStore
     // An original and the live model can share one extracted file. Material reload can
     // change that file or its textures. Use the freshly captured disk bundle only for
     // changed originals, never just because the current writer would encode them differently.
+    // When the caller explicitly opted in to leaving missing dependencies empty, an unreadable
+    // extracted dependency also counts as changed so the empty-slot bundle replaces the old one.
     internal static Dictionary<string, string> ReloadedOriginals(PmaRetainedState? retained,
-        IReadOnlyDictionary<Guid, string> originals, CancellationToken token)
+        IReadOnlyDictionary<Guid, string> originals, CancellationToken token,
+        bool leaveMissingModelDependenciesEmpty = false)
     {
         var changed = new Dictionary<string, string>(StringComparer.Ordinal);
         if (retained is null) return changed;
@@ -53,8 +56,18 @@ public static partial class PmaProjectStore
         {
             token.ThrowIfCancellationRequested();
             if (!retained.Files.ModelsByFile.TryGetValue(file.Path, out var owners) || !owners.Any(isCandidate)) continue;
-            using var input = File.OpenRead(Path.Combine(retained.Directory, file.Path));
-            if (input.Length == file.Length && Hash(input, token, file.Length) == file.Sha256) continue;
+            bool matches;
+            try
+            {
+                using var input = File.OpenRead(Path.Combine(retained.Directory, file.Path));
+                matches = input.Length == file.Length && Hash(input, token, file.Length) == file.Sha256;
+            }
+            catch (Exception exception) when (leaveMissingModelDependenciesEmpty
+                && exception is IOException or UnauthorizedAccessException)
+            {
+                matches = false;
+            }
+            if (matches) continue;
             foreach (string model in owners)
                 if (candidates.Remove(model, out var replacement)) changed.Add(model, replacement);
             if (candidates.Count == 0) break;

@@ -92,6 +92,7 @@ internal sealed class EditorAssetPrefetch : IDisposable
     internal static SceneTexture? LoadTexture(SceneTextureCache cache, string root, string relative, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(relative)) return null;
         string path = EditorTextureLoader.ResolveLocalPath(root, relative);
         return cache.Load(path, relative, cancellation => EditorTextureLoader.Load(root, relative, cancellation), token);
     }

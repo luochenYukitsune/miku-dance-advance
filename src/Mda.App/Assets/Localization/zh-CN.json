@@ -2300,5 +2300,11 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "重新生成物理舞台顶灯",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "清除先前的自动舞台顶灯（保留手动灯光），并根据当前焦点与舞台尺寸重新布设可编辑面光源。",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "已重新生成 {0} 盏物理舞台顶灯。",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "未能生成新的物理舞台顶灯（请检查灯光上限或舞台几何体）。"
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "未能生成新的物理舞台顶灯（请检查灯光上限或舞台几何体）。",
+  "Mda.Text.Project.MissingTextureTitle": "贴图缺失",
+  "Mda.Text.Project.MissingTextureMessage": "模型“{0}”使用的贴图“{1}”在模型文件夹中已找不到或无法读取，可能在载入后被移动、删除或暂时不可用。\n模型文件夹：{2}\n\n工程尚未保存，原有工程文件保持不变。你可以恢复该贴图后再保存；也可以仍然保存，此类缺失的贴图会在工程中留空，显示为缺失贴图。",
+  "Mda.Text.Project.MissingTextureSaveAnyway": "仍然保存（贴图保持缺失）",
+  "Mda.Text.Project.NotSavedMissingTexture": "工程未保存：模型贴图缺失。",
+  "Mda.Text.Project.SavedWithMissingTexturesEmpty": "工程已保存，缺失的贴图已留空。",
+  "Mda.Text.Pmm.UnsupportedMediaType": "PMM 媒体“{0}”不是受支持的媒体文件类型。请保留原工程并修复资源路径。"
 }

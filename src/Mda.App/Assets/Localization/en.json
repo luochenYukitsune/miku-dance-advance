@@ -2300,5 +2300,11 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "Regenerate Stage Area Lights",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "Replaces previously auto-generated physical stage area lights (preserving manual lights) based on the current stage geometry and focus.",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "Regenerated {0} physical stage area light(s).",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "No physical stage area lights were created (check light capacity or stage geometry)."
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "No physical stage area lights were created (check light capacity or stage geometry).",
+  "Mda.Text.Project.MissingTextureTitle": "Texture missing",
+  "Mda.Text.Project.MissingTextureMessage": "The texture “{1}” used by model “{0}” can no longer be found or read in the model folder. It may have been moved, deleted, or be temporarily unavailable since the model was loaded.\nModel folder: {2}\n\nThe project has not been saved, and the existing project file is unchanged. You can restore the texture and save again, or save anyway: missing textures like this are left empty in the project and shown as missing.",
+  "Mda.Text.Project.MissingTextureSaveAnyway": "Save anyway (texture stays missing)",
+  "Mda.Text.Project.NotSavedMissingTexture": "Project not saved: a model texture is missing.",
+  "Mda.Text.Project.SavedWithMissingTexturesEmpty": "Project saved. Missing textures were left empty.",
+  "Mda.Text.Pmm.UnsupportedMediaType": "PMM media “{0}” is not a supported media file type. Keep the original project and fix the resource path."
 }

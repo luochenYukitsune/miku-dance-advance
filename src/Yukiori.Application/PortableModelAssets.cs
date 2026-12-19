@@ -21,6 +21,7 @@ public sealed record SceneProjectSaveOptions
 {
     public bool CopyModelAssets { get; init; } = true;
     internal PortableModelAssets.Limits? PortableLimits { get; init; }
+    internal bool LeaveMissingModelDependenciesEmpty { get; init; }
 }
 
 /// <summary>Content-addressed portable model bundles. Inputs are only read, copies are rewritten.
@@ -39,7 +40,8 @@ internal static class PortableModelAssets
         AllowDuplicateProperties = false,
     };
 
-    internal sealed record Limits(long FileBytes, long TotalBytes, string? TemporaryDirectory = null)
+    internal sealed record Limits(long FileBytes, long TotalBytes, string? TemporaryDirectory = null,
+        Func<string, FileAttributes>? GetAttributes = null)
     {
         internal static Limits Default { get; } = new(MaxFileBytes, MaxTotalBytes);
         internal static Limits FromPma(PmaLoadOptions options) => new(options.MaxEntryBytes, options.MaxExpandedBytes);
@@ -61,6 +63,18 @@ internal static class PortableModelAssets
         }
         public void Dispose() { if (temporary is not null && Directory.Exists(temporary)) Directory.Delete(temporary, recursive: true); }
         internal string[] Hashes => Bundles.Keys.Order(StringComparer.Ordinal).ToArray();
+        /// <summary>Turns a missing or unreadable in-folder dependency into an empty slot plus a diagnostic
+        /// instead of failing. Only an explicit manual-save opt-in sets this.</summary>
+        internal bool LeaveMissingDependenciesEmpty { get; init; }
+        private readonly List<string> skipped = [];
+        /// <summary>Texture references left empty in the packaged copies (see PrepareBundle).</summary>
+        internal IReadOnlyList<string> Skipped => skipped;
+        internal void Skip(string model, string reference, string reason)
+        {
+            string line = $"Model '{Path.GetFileName(model)}': texture '{reference}' not packaged ({reason}); it stays missing.";
+            if (!skipped.Contains(line)) skipped.Add(line);
+            System.Diagnostics.Trace.TraceWarning(line);
+        }
         internal void Publish(string parent, CancellationToken token)
         {
             foreach (var (hash, bundle) in Bundles)
@@ -87,10 +101,14 @@ internal static class PortableModelAssets
     internal sealed record Bundle(byte[] Manifest, Dictionary<string, Resource> Files);
 
     internal static Capture Prepare(IReadOnlyList<EditableSceneObject> objects, CancellationToken token,
-        IReadOnlyDictionary<Guid, PmxModel>? modelOverrides = null, Limits? limits = null)
+        IReadOnlyDictionary<Guid, PmxModel>? modelOverrides = null, Limits? limits = null,
+        bool leaveMissingDependenciesEmpty = false)
     {
         limits ??= Limits.Default;
-        var capture = new Capture(limits.TemporaryDirectory ?? Path.GetTempPath());
+        var capture = new Capture(limits.TemporaryDirectory ?? Path.GetTempPath())
+        {
+            LeaveMissingDependenciesEmpty = leaveMissingDependenciesEmpty
+        };
         try
         {
             var loaded = new Dictionary<string, (string Hash, string Name)>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -128,17 +146,43 @@ internal static class PortableModelAssets
         var shared = new Dictionary<(string Hash, string Extension), string>();
         var dependencies = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         long total = 0;
+        // Loading degrades a texture reference it refuses to resolve (outside the model folder, absolute path) to the
+        // missing image. Saving matches that: such a reference becomes an empty slot in the packaged copy plus a
+        // diagnostic, instead of pulling arbitrary local files into a shareable package or failing every save.
+        // The outside file is never read. A referenced file inside the model folder that is missing or unreadable
+        // still fails the save (MissingModelDependencyException as the inner cause) unless the caller explicitly
+        // opted in to leaving it empty (PmaSaveOptions.LeaveMissingModelDependenciesEmpty, manual save only).
         string Copy(string reference)
         {
             if (reference.Length == 0) return reference;
-            string dependency = Path.GetFullPath(reference.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar), directory);
+            string dependency;
+            try { dependency = ContainedDependency(directory, reference); }
+            catch (InvalidDataException error) { capture.Skip(path, reference, error.Message); return ""; }
             if (dependencies.TryGetValue(dependency, out string? samePath)) return samePath;
             Resource resource;
-            try { resource = SnapshotFile(dependency, limits.FileBytes, token); }
-            catch (IOException exception) { throw new IOException($"Cannot copy dependency '{reference}' for model '{path}'.", exception); }
+            try
+            {
+                // An attribute probe that fails (e.g. access revoked after loading) is an unreadable dependency
+                // like any other. The filter below lets a confirmed reparse point through, so symlinks/junctions
+                // are never misclassified as missing textures or silently dropped under the manual opt-in.
+                RejectRedirects(dependency, limits.GetAttributes);
+                resource = SnapshotFile(dependency, limits.FileBytes, token, limits.GetAttributes);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
+            {
+                if (capture.LeaveMissingDependenciesEmpty)
+                {
+                    capture.Skip(path, reference, "the file is missing or cannot be read");
+                    return "";
+                }
+                throw new IOException($"Cannot copy dependency '{reference}' for model '{path}'.",
+                    new MissingModelDependencyException(path, reference, exception));
+            }
+            // Keep an ASCII extension so packaged names remain canonical; local files with non-ASCII extensions
+            // (e.g. "paint.画像" holding DDS data) stay packaged under ".bin".
             string extension = Path.GetExtension(dependency).ToLowerInvariant();
             if (extension.Length > 8 || extension.Any(c => c != '.' && !char.IsAsciiLetterOrDigit(c)))
-                throw new InvalidDataException($"Dependency '{reference}' has an unsupported extension for a portable alias.");
+                extension = ".bin";
             var key = (resource.Sha256, extension);
             if (shared.TryGetValue(key, out string? existing)) { dependencies.Add(dependency, existing); return existing; }
             string alias = files.Count.ToString("x", CultureInfo.InvariantCulture) + extension;
@@ -151,7 +195,19 @@ internal static class PortableModelAssets
         if (replacement is not null || Path.GetExtension(path).Equals(".pmx", StringComparison.OrdinalIgnoreCase))
         {
             var model = replacement ?? PmxReader.Read(source, new() { MaxInputBytes = limits.FileBytes });
-            string[] textures = model.Textures.Select(Copy).ToArray();
+            // Only textures a material binds are dependencies. An unreferenced table entry is never loaded
+            // by the renderer, so it must not be copied into a shareable package either: blank it to keep
+            // every material's texture index unchanged.
+            var referenced = new HashSet<int>();
+            foreach (var material in model.Materials)
+            {
+                // The renderer ignores the sphere slot when sphere mapping is off; another material binding
+                // the same texture still keeps it.
+                referenced.Add(material.TextureIndex);
+                if (material.SphereMode != PmxSphereMode.None) referenced.Add(material.SphereTextureIndex);
+                if (material.ToonMode == PmxToonMode.Separate) referenced.Add(material.ToonTextureIndex);
+            }
+            string[] textures = model.Textures.Select((name, index) => referenced.Contains(index) ? Copy(name) : "").ToArray();
             var copy = new PmxModel
             {
                 Header = model.Header, Name = model.Name, EnglishName = model.EnglishName,
@@ -172,18 +228,39 @@ internal static class PortableModelAssets
             var model = PmdReader.Read(source);
             if (model.UnknownTailData.Length != 0 || model.UnparsedTailBytes != 0)
                 throw new NotSupportedException("Portable PMD copying cannot discover dependencies in an unknown trailer.");
-            var materials = model.Materials.Select(m => m with { Texture = string.Join('*', m.Texture.Split('*').Select(Copy)) }).ToArray();
+            // PMD "texture*sphere" pairs are classified by extension, so dropping a skipped half keeps the other valid.
+            var materials = model.Materials.Select(m => m with { Texture = string.Join('*', m.Texture.Split('*').Select(Copy).Where(part => part.Length != 0)) }).ToArray();
             var usedToons = model.Materials.Where(m => m.ToonIndex != 255).Select(m => (int)m.ToonIndex).ToHashSet();
             var toons = model.ToonTextures.Select((name, index) =>
             {
                 if (name.Length == 0) return name;
                 bool common = Enumerable.Range(1, 10).Any(i => name.Equals($"toon{i:00}.bmp", StringComparison.OrdinalIgnoreCase));
+                // A slot no material uses is never loaded, so its file is neither probed nor packaged (as for
+                // unreferenced PMX textures). A built-in name stays: it only names the shared toon.
+                if (!usedToons.Contains(index)) return common ? name : "";
                 // Saba checks a model-local toon before the shared data directory. Preserve an
                 // authored local override, even if its name happens to equal a built-in toon.
-                string local = Path.GetFullPath(name.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar), directory);
-                RejectRedirects(local);
-                if (common && !usedToons.Contains(index)) return name;
-                return common && !File.Exists(local) ? name : Copy(name);
+                string local;
+                try { local = ContainedDependency(directory, name); }
+                catch (InvalidDataException error)
+                {
+                    if (common) return name;
+                    capture.Skip(path, name, error.Message);
+                    return "";
+                }
+                if (!common) return Copy(name);
+                // Loading falls back to the built-in toon when it cannot see a local override, so an override
+                // that cannot be probed counts as absent here too. A reparse point still fails the save.
+                try
+                {
+                    RejectRedirects(local, limits.GetAttributes);
+                    if (!File.Exists(local)) return name;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
+                {
+                    return name;
+                }
+                return Copy(name);
             }).ToArray();
             bool changedToons = !toons.SequenceEqual(model.ToonTextures);
             modelName = "model.pmd"; modelResource = Resource.FromBytes(PmdWriter.ToBytes(model with { Materials = materials, ToonTextures = toons,
@@ -308,22 +385,22 @@ internal static class PortableModelAssets
         total += length;
     }
 
-    private static FileStream OpenInput(string path, long maximum)
+    private static FileStream OpenInput(string path, long maximum, Func<string, FileAttributes>? getAttributes = null)
     {
-        RejectRedirects(path);
+        RejectRedirects(path, getAttributes);
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length > maximum)
         { stream.Dispose(); throw new InvalidDataException($"Portable input exceeds {maximum} bytes: {path}"); }
         return stream;
     }
 
-    private static Resource SnapshotFile(string path, long maximum, CancellationToken token)
+    private static Resource SnapshotFile(string path, long maximum, CancellationToken token, Func<string, FileAttributes>? getAttributes = null)
     {
         token.ThrowIfCancellationRequested();
-        using var input = OpenInput(path, maximum);
+        using var input = OpenInput(path, maximum, getAttributes);
         long length = input.Length;
         string hash = Transfer(input, null, length, token);
-        RejectRedirects(path);
+        RejectRedirects(path, getAttributes);
         return new(path, null, length, hash);
     }
 
@@ -362,16 +439,30 @@ internal static class PortableModelAssets
         RejectRedirects(path); token.ThrowIfCancellationRequested(); return output.ToArray();
     }
 
-    private static void RejectRedirects(string path)
+    internal static string ContainedDependency(string modelDirectory, string reference)
     {
+        if (!ModelTexturePath.IsRelative(reference))
+            throw new InvalidDataException($"Model dependency '{reference}' must be a relative path inside the model directory.");
+        return ModelTexturePath.Resolve(modelDirectory, reference)
+            ?? throw new InvalidDataException($"Model dependency '{reference}' points outside the model directory.");
+    }
+
+    private const string RedirectErrorPrefix = "Portable model paths must not redirect through reparse points: ";
+
+    private static bool IsRedirectError(Exception exception) =>
+        exception is IOException io && io.Message.StartsWith(RedirectErrorPrefix, StringComparison.Ordinal);
+
+    private static void RejectRedirects(string path, Func<string, FileAttributes>? getAttributes = null)
+    {
+        var readAttributes = getAttributes ?? File.GetAttributes;
         for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
         {
             FileAttributes attributes;
-            try { attributes = File.GetAttributes(current); }
+            try { attributes = readAttributes(current); }
             catch (FileNotFoundException) { continue; }
             catch (DirectoryNotFoundException) { continue; }
             if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"Portable model paths must not redirect through reparse points: {current}");
+                throw new IOException($"{RedirectErrorPrefix}{current}");
         }
     }
 

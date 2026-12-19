@@ -224,6 +224,7 @@ public sealed class YukioriThreeEBoundaryTests
         "Formats/PmaSaveSnapshot.cs",
         "Formats/PmcProjectStore.cs",
         "Formats/SceneProjectSession.Pma.cs",
+        "MissingModelDependencyException.cs",
         "PluginAssetInterchangeConverters.cs",
         "PmmAssetPathResolver.cs",
         "PmmEditedMotionExporter.cs",

@@ -131,7 +131,10 @@ public static class SceneProjectStore
         ArgumentNullException.ThrowIfNull(options); cancellationToken.ThrowIfCancellationRequested();
         string destination = ValidateProjectPath(path);
         string json = Serialize(destination, composition, lighting);
-        using var portable = options.CopyModelAssets ? PortableModelAssets.Prepare(composition.Objects, cancellationToken, limits: options.PortableLimits) : null;
+        using var portable = options.CopyModelAssets
+            ? PortableModelAssets.Prepare(composition.Objects, cancellationToken, limits: options.PortableLimits,
+                leaveMissingDependenciesEmpty: options.LeaveMissingModelDependenciesEmpty)
+            : null;
         if (portable is not null) json = Serialize(destination, composition, lighting, portable);
         byte[] bytes = Utf8.GetBytes(json);
         portable?.Publish(Path.GetDirectoryName(destination)!, cancellationToken);
