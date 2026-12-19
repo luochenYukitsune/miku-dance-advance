@@ -426,9 +426,27 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.Equal(2, coordinator.RevisionState.Revision);
         Assert.Equal(2, coordinator.EventStream.LatestSequence);
 
-        // Exactly 1 step rolled back: name returns to "CommittedBefore", NOT original "rb-exact".
+        // Exactly 1 step rolled back: name returns to "CommittedBefore", NOT original "rb-exact",
+        // and the cancelled edit did not pollute the redo stack.
         WorkspaceSnapshot snap = await ReadSnapshotAsync(host);
         Assert.Equal("CommittedBefore", Assert.Single(snap.Scene.Models).Name);
+        Assert.False(workspace.CanRedo);
+
+        // Because rollback genuinely succeeded and the lease was abandoned, retrying the same CommandId
+        // executes cleanly once and applies "CancelledTarget".
+        CommandResultEnvelope retry = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-cancel-after-commit",
+            CharacterCommandHandler.RenameCommand,
+            "caller-a",
+            CommandDomainScopes.All,
+            documentId: docId,
+            expectedRevision: 2,
+            payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledTarget" })), Ct);
+        Assert.True(retry.Succeeded, retry.Error?.ToString());
+        Assert.False(retry.ReplayedFromLedger);
+        Assert.Equal(3, coordinator.RevisionState.Revision);
+        Assert.Equal("CancelledTarget", Assert.Single((await ReadSnapshotAsync(host)).Scene.Models).Name);
     }
 
     [Fact]
@@ -497,20 +515,22 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             cts.Cancel();
         };
 
-        CommandResultEnvelope res = await coordinator.SubmitAsync(new CommandEnvelope(
+        var docChangedEnvelope = new CommandEnvelope(
             CommandProtocolVersion.V1,
             "cmd-doc-changed",
             CharacterCommandHandler.RenameCommand,
             "caller-a",
             CommandDomainScopes.All,
             documentId: docId,
-            payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "AfterCommit" })), cts.Token);
+            payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "AfterCommit" }));
 
-        Assert.False(res.Succeeded);
-        Assert.Equal(CommandErrorCode.Cancelled, res.Error!.Code);
-        Assert.Null(res.Error.Details);
-        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
-        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+        CommandResultEnvelope res = await coordinator.SubmitAsync(docChangedEnvelope, cts.Token);
+
+        // The command already committed on the original document and rollback was refused to protect
+        // the new document; coordinator must NOT falsely report rollback or abandon the idempotency lease.
+        Assert.True(res.Succeeded, res.Error?.ToString());
+        Assert.Equal(revBefore + 1, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore + 1, coordinator.EventStream.LatestSequence);
 
         Assert.NotEqual(Guid.Empty, switchedDocId);
         Assert.NotEqual(originalDocId, switchedDocId);
@@ -519,6 +539,12 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.Equal(0, mutatingDocHost.RollbackRedoCalls);
         Assert.Equal(originalDocId, mutatingDocHost.LastRollbackExpectedDocumentId);
         Assert.Equal(CommandHostRollbackStatus.SkippedDocumentChanged, mutatingDocHost.LastRollbackUndoStatus);
+
+        // Retrying the same CommandId replays the frozen receipt without touching the new document.
+        CommandResultEnvelope replay = await coordinator.SubmitAsync(docChangedEnvelope, Ct);
+        Assert.True(replay.Succeeded);
+        Assert.True(replay.ReplayedFromLedger);
+        Assert.True(res.HasSameReceiptPayload(replay));
 
         // The real edit committed on the new document must remain intact and still undoable.
         Assert.True(workspace.CanUndo);
@@ -567,20 +593,22 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             cts.Cancel();
         };
 
-        CommandResultEnvelope res = await coordinator.SubmitAsync(new CommandEnvelope(
+        var docChangedRedoEnvelope = new CommandEnvelope(
             CommandProtocolVersion.V1,
             "cmd-doc-changed-redo",
             SceneCommandHandler.UndoCommand,
             "caller-a",
             CommandDomainScopes.All,
             documentId: docId,
-            payloadJson: "{}"), cts.Token);
+            payloadJson: "{}");
 
-        Assert.False(res.Succeeded);
-        Assert.Equal(CommandErrorCode.Cancelled, res.Error!.Code);
-        Assert.Null(res.Error.Details);
-        Assert.Equal(revBefore, coordinator.RevisionState.Revision);
-        Assert.Equal(seqBefore, coordinator.EventStream.LatestSequence);
+        CommandResultEnvelope res = await coordinator.SubmitAsync(docChangedRedoEnvelope, cts.Token);
+
+        // Undo already committed on the original document and cross-document redo rollback was refused;
+        // coordinator commits the applied outcome and freezes the receipt against duplicate retry.
+        Assert.True(res.Succeeded, res.Error?.ToString());
+        Assert.Equal(revBefore + 1, coordinator.RevisionState.Revision);
+        Assert.Equal(seqBefore + 1, coordinator.EventStream.LatestSequence);
 
         Assert.NotEqual(Guid.Empty, switchedDocId);
         Assert.NotEqual(originalDocId, switchedDocId);
@@ -589,6 +617,11 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.Equal(1, mutatingDocHost.RollbackRedoCalls);
         Assert.Equal(originalDocId, mutatingDocHost.LastRollbackExpectedDocumentId);
         Assert.Equal(CommandHostRollbackStatus.SkippedDocumentChanged, mutatingDocHost.LastRollbackRedoStatus);
+
+        CommandResultEnvelope replay = await coordinator.SubmitAsync(docChangedRedoEnvelope, Ct);
+        Assert.True(replay.Succeeded);
+        Assert.True(replay.ReplayedFromLedger);
+        Assert.True(res.HasSameReceiptPayload(replay));
 
         // Neither the new document's applied edit nor its pending redo step may be touched by cross-document rollback.
         Assert.True(workspace.CanUndo);
@@ -813,21 +846,94 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         using var workspace = CreateWorkspace();
         var innerHost = new EditorWorkspaceCommandHostAdapter(workspace);
         var failingRollbackHost = new FailingRollbackHostAdapter(innerHost);
-        var dispatcher = new HostCommandDispatcher(failingRollbackHost);
+
+        // Include a custom command that commits 1 edit then throws before returning an outcome,
+        // exercising both post-commit rollback failure (no false rollback) and mid-command failure + rollback failure.
+        var midFaultHandler = new CustomCommandHandler([
+            new HostCommandRegistration(
+                "test.commit.then.throw",
+                CommandDomainScopes.SceneWrite,
+                async (ctx, exec, ct) =>
+                {
+                    await exec.ExecuteWorkspaceEditAsync(
+                        ctx.Envelope.CallerId,
+                        CommandDomainScopes.SceneSettingsCapabilities,
+                        "Partial edit before throw",
+                        tx =>
+                        {
+                            tx.UpdateProjectSettings(new ProjectSettingsUpdate(OutlineEnabled: false));
+                            return ValueTask.FromResult(true);
+                        },
+                        ct);
+                    throw new InvalidOperationException("post-edit fault");
+                })
+        ]);
+        var handlers = HostCommandDispatcher.CreateDefaultHandlers().Append(midFaultHandler).ToArray();
+        var dispatcher = new HostCommandDispatcher(failingRollbackHost, handlers);
         using var coordinator = new UnifiedCommandCoordinator(dispatcher, new ProjectRevisionState(failingRollbackHost.DocumentId.ToString("D"), 0));
 
+        string secondPmx = WriteTestPmx("rb-fail-add.pmx");
         Guid modelId = await AddModelAsync(coordinator, WriteTestPmx("rb-fail.pmx"));
         string docId = coordinator.RevisionState.DocumentId;
 
+        // 1) Post-commit cancellation where rollback fails: mutation ("WillFailRollback") IS live in workspace,
+        //    so coordinator commits the applied outcome honestly instead of false rollback.
+        string renamePayload = JsonSerializer.Serialize(new { objectId = modelId, name = "WillFailRollback" });
         CommandResultEnvelope res = await SubmitWithCancelOnWorkspaceChangeAsync(
             workspace, coordinator, docId, "cmd-rb-fail",
             CharacterCommandHandler.RenameCommand,
-            JsonSerializer.Serialize(new { objectId = modelId, name = "WillFailRollback" }));
+            renamePayload);
 
-        Assert.False(res.Succeeded);
-        Assert.Equal(CommandErrorCode.Cancelled, res.Error!.Code);
-        Assert.NotNull(res.Error.Details);
-        Assert.Contains("Failed to roll back command 'cmd-rb-fail'", res.Error.Details, StringComparison.Ordinal);
+        Assert.True(res.Succeeded, res.Error?.ToString());
+        Assert.Equal(2, coordinator.RevisionState.Revision);
+        Assert.Equal(2, coordinator.EventStream.LatestSequence);
+        Assert.Equal("WillFailRollback", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+
+        // Retrying the same CommandId after failed rollback replays the frozen receipt (zero duplicate execution).
+        string addPayload = JsonSerializer.Serialize(new { sourcePath = secondPmx });
+        CommandResultEnvelope addRes = await SubmitWithCancelOnWorkspaceChangeAsync(
+            workspace, coordinator, docId, "cmd-rb-fail-add",
+            CharacterCommandHandler.AddCommand,
+            addPayload);
+        Assert.True(addRes.Succeeded, addRes.Error?.ToString());
+        Assert.Equal(2, (await ReadSnapshotAsync(innerHost)).Scene.Models.Count);
+
+        CommandResultEnvelope addRetry = await coordinator.SubmitAsync(new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-rb-fail-add",
+            CharacterCommandHandler.AddCommand,
+            "caller-a",
+            CommandDomainScopes.All,
+            documentId: docId,
+            payloadJson: addPayload), Ct);
+        Assert.True(addRetry.Succeeded);
+        Assert.True(addRetry.ReplayedFromLedger);
+        Assert.True(addRes.HasSameReceiptPayload(addRetry));
+        Assert.Equal(2, (await ReadSnapshotAsync(innerHost)).Scene.Models.Count);
+
+        // 2) Mid-command throw where rollback also fails: must honestly report rollback failed in message & details
+        //    and freeze receipt so retry does not re-execute on top of un-rolled-back state.
+        var midFaultEnvelope = new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-rb-fail-mid",
+            "test.commit.then.throw",
+            "caller-a",
+            CommandDomainScopes.All,
+            documentId: docId,
+            payloadJson: "{}");
+        CommandResultEnvelope midFault = await coordinator.SubmitAsync(midFaultEnvelope, Ct);
+        Assert.False(midFault.Succeeded);
+        Assert.Equal(CommandErrorCode.ExecutionFailed, midFault.Error!.Code);
+        Assert.Contains("rollback failed", midFault.Error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("and was rolled back", midFault.Error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(midFault.Error.Details);
+        Assert.Contains("Failed to roll back command 'cmd-rb-fail-mid'", midFault.Error.Details, StringComparison.Ordinal);
+        Assert.False((await ReadSnapshotAsync(innerHost)).Settings.OutlineEnabled);
+
+        CommandResultEnvelope midFaultRetry = await coordinator.SubmitAsync(midFaultEnvelope, Ct);
+        Assert.False(midFaultRetry.Succeeded);
+        Assert.True(midFaultRetry.ReplayedFromLedger);
+        Assert.True(midFault.HasSameReceiptPayload(midFaultRetry));
     }
 
     [Fact]
@@ -1078,6 +1184,8 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
 
         // Direction 1A: Command EditAsync commits -> intervening UI edit commits on the SAME document -> cancel.
         // Rollback MUST detect the changed top-of-undo entry and skip _workspace.Undo(), preserving the UI edit.
+        // Because the command's edit stayed committed in history (not rolled back), coordinator commits the applied
+        // outcome honestly so retrying the same CommandId never double-mutates the workspace.
         using (var cts = new CancellationTokenSource())
         {
             spyHost.OnAfterWorkspaceEdit = () =>
@@ -1087,19 +1195,24 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
                 return Task.CompletedTask;
             };
 
-            CommandResultEnvelope cancelled = await coordinator.SubmitAsync(new CommandEnvelope(
+            var dir1AEnvelope = new CommandEnvelope(
                 CommandProtocolVersion.V1,
                 "cmd-interleave-ui-edit",
                 CharacterCommandHandler.RenameCommand,
                 "caller-a",
                 CommandDomainScopes.All,
                 documentId: docId,
-                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledCmdEdit" })), cts.Token);
+                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledCmdEdit" }));
 
-            Assert.False(cancelled.Succeeded);
-            Assert.Equal(CommandErrorCode.Cancelled, cancelled.Error!.Code);
-            Assert.Null(cancelled.Error.Details);
+            CommandResultEnvelope result = await coordinator.SubmitAsync(dir1AEnvelope, cts.Token);
+
+            Assert.True(result.Succeeded, result.Error?.ToString());
             Assert.Equal(CommandHostRollbackStatus.SkippedHistoryChanged, spyHost.LastRollbackUndoStatus);
+            Assert.Equal("SubsequentUiEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+
+            CommandResultEnvelope retry = await coordinator.SubmitAsync(dir1AEnvelope, Ct);
+            Assert.True(retry.Succeeded);
+            Assert.True(retry.ReplayedFromLedger);
             Assert.Equal("SubsequentUiEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
         }
 
@@ -1122,19 +1235,24 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
                 cts.Cancel();
             };
 
-            CommandResultEnvelope cancelled = await coordinator.SubmitAsync(new CommandEnvelope(
+            var dir1BEnvelope = new CommandEnvelope(
                 CommandProtocolVersion.V1,
                 "cmd-interleave-plugin-edit",
                 CharacterCommandHandler.RenameCommand,
                 "caller-a",
                 CommandDomainScopes.All,
                 documentId: docId,
-                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledCmdEdit2" })), cts.Token);
+                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledCmdEdit2" }));
 
-            Assert.False(cancelled.Succeeded);
-            Assert.Equal(CommandErrorCode.Cancelled, cancelled.Error!.Code);
-            Assert.Null(cancelled.Error.Details);
+            CommandResultEnvelope result = await coordinator.SubmitAsync(dir1BEnvelope, cts.Token);
+
+            Assert.True(result.Succeeded, result.Error?.ToString());
             Assert.Equal(CommandHostRollbackStatus.SkippedHistoryChanged, spyHost.LastRollbackUndoStatus);
+            Assert.Equal("SubsequentPluginEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+
+            CommandResultEnvelope retry = await coordinator.SubmitAsync(dir1BEnvelope, Ct);
+            Assert.True(retry.Succeeded);
+            Assert.True(retry.ReplayedFromLedger);
             Assert.Equal("SubsequentPluginEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
         }
 
@@ -1150,21 +1268,26 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
                 return Task.CompletedTask;
             };
 
-            CommandResultEnvelope cancelledUndo = await coordinator.SubmitAsync(new CommandEnvelope(
+            var dir2Envelope = new CommandEnvelope(
                 CommandProtocolVersion.V1,
                 "cmd-interleave-undo-redo-rb",
                 SceneCommandHandler.UndoCommand,
                 "caller-a",
                 CommandDomainScopes.All,
                 documentId: docId,
-                payloadJson: "{}"), cts.Token);
+                payloadJson: "{}");
 
-            Assert.False(cancelledUndo.Succeeded);
-            Assert.Equal(CommandErrorCode.Cancelled, cancelledUndo.Error!.Code);
-            Assert.Null(cancelledUndo.Error.Details);
+            CommandResultEnvelope result = await coordinator.SubmitAsync(dir2Envelope, cts.Token);
+
+            Assert.True(result.Succeeded, result.Error?.ToString());
             Assert.Equal(CommandHostRollbackStatus.SkippedHistoryChanged, spyHost.LastRollbackRedoStatus);
             Assert.Equal("CancelledCmdEdit2", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
             Assert.True(workspace.CanRedo);
+
+            CommandResultEnvelope retry = await coordinator.SubmitAsync(dir2Envelope, Ct);
+            Assert.True(retry.Succeeded);
+            Assert.True(retry.ReplayedFromLedger);
+            Assert.Equal("CancelledCmdEdit2", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
         }
 
         // Direction 3: scene.redo commits ("UnrelatedRedoBranch") -> intervening UI edit commits on the SAME document -> cancel.
@@ -1178,20 +1301,58 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
                 return Task.CompletedTask;
             };
 
-            CommandResultEnvelope cancelledRedo = await coordinator.SubmitAsync(new CommandEnvelope(
+            var dir3Envelope = new CommandEnvelope(
                 CommandProtocolVersion.V1,
                 "cmd-interleave-redo-undo-rb",
                 SceneCommandHandler.RedoCommand,
                 "caller-a",
                 CommandDomainScopes.All,
                 documentId: docId,
-                payloadJson: "{}"), cts.Token);
+                payloadJson: "{}");
 
-            Assert.False(cancelledRedo.Succeeded);
-            Assert.Equal(CommandErrorCode.Cancelled, cancelledRedo.Error!.Code);
-            Assert.Null(cancelledRedo.Error.Details);
+            CommandResultEnvelope result = await coordinator.SubmitAsync(dir3Envelope, cts.Token);
+
+            Assert.True(result.Succeeded, result.Error?.ToString());
             Assert.Equal(CommandHostRollbackStatus.SkippedHistoryChanged, spyHost.LastRollbackUndoStatus);
             Assert.Equal("PostRedoUiEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+
+            CommandResultEnvelope retry = await coordinator.SubmitAsync(dir3Envelope, Ct);
+            Assert.True(retry.Succeeded);
+            Assert.True(retry.ReplayedFromLedger);
+            Assert.Equal("PostRedoUiEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+        }
+
+        // Direction 4 (observable non-idempotent add): character.add commits -> intervening UI edit -> cancel.
+        // Retrying the same CommandId MUST NOT add a duplicate model to the workspace.
+        using (var cts = new CancellationTokenSource())
+        {
+            string extraPmx = WriteTestPmx("interleave-add-once.pmx");
+            spyHost.OnAfterWorkspaceEdit = () =>
+            {
+                workspace.Edit(edit => edit.Composition.SetObjectMetadata(modelId, "PreservedAfterAdd", ModelRole.Character));
+                cts.Cancel();
+                return Task.CompletedTask;
+            };
+
+            var addEnvelope = new CommandEnvelope(
+                CommandProtocolVersion.V1,
+                "cmd-interleave-add-once",
+                CharacterCommandHandler.AddCommand,
+                "caller-a",
+                CommandDomainScopes.All,
+                documentId: docId,
+                payloadJson: JsonSerializer.Serialize(new { sourcePath = extraPmx }));
+
+            CommandResultEnvelope addRes = await coordinator.SubmitAsync(addEnvelope, cts.Token);
+            Assert.True(addRes.Succeeded, addRes.Error?.ToString());
+            Assert.Equal(CommandHostRollbackStatus.SkippedHistoryChanged, spyHost.LastRollbackUndoStatus);
+            Assert.Equal(2, (await ReadSnapshotAsync(innerHost)).Scene.Models.Count);
+
+            CommandResultEnvelope addRetry = await coordinator.SubmitAsync(addEnvelope, Ct);
+            Assert.True(addRetry.Succeeded);
+            Assert.True(addRetry.ReplayedFromLedger);
+            Assert.Equal(2, (await ReadSnapshotAsync(innerHost)).Scene.Models.Count);
+            Assert.Contains((await ReadSnapshotAsync(innerHost)).Scene.Models, m => m.ObjectId == modelId && m.Name == "PreservedAfterAdd");
         }
     }
 
@@ -1857,21 +2018,26 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
                 return Task.CompletedTask;
             };
 
-            CommandResultEnvelope cancelled = await coordinator.SubmitAsync(new CommandEnvelope(
+            var guardInterleavedEnvelope = new CommandEnvelope(
                 CommandProtocolVersion.V1,
                 "guard-cancel-interleaved",
                 CharacterCommandHandler.RenameCommand,
                 "caller-a",
                 CommandDomainScopes.All,
                 documentId: docId,
-                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledWithInterleave" })), cts.Token);
+                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledWithInterleave" }));
 
-            Assert.False(cancelled.Succeeded);
-            Assert.Equal(CommandErrorCode.Cancelled, cancelled.Error!.Code);
-            Assert.Null(cancelled.Error.Details);
+            CommandResultEnvelope result = await coordinator.SubmitAsync(guardInterleavedEnvelope, cts.Token);
+
+            Assert.True(result.Succeeded, result.Error?.ToString());
             Assert.Equal(CommandHostRollbackStatus.SkippedHistoryChanged, spyHost.LastRollbackUndoStatus);
             Assert.Equal("InterveningUiEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
             Assert.False(workspace.CanRedo);
+
+            CommandResultEnvelope retry = await coordinator.SubmitAsync(guardInterleavedEnvelope, Ct);
+            Assert.True(retry.Succeeded);
+            Assert.True(retry.ReplayedFromLedger);
+            Assert.Equal("InterveningUiEdit", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
         }
 
         // Re-populate redo stack before testing cross-document switch guard.
@@ -1895,22 +2061,27 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
                 cts.Cancel();
             };
 
-            CommandResultEnvelope cancelled = await coordinator.SubmitAsync(new CommandEnvelope(
+            var guardDocSwitchEnvelope = new CommandEnvelope(
                 CommandProtocolVersion.V1,
                 "guard-cancel-doc-switch",
                 CharacterCommandHandler.RenameCommand,
                 "caller-a",
                 CommandDomainScopes.All,
                 documentId: docId,
-                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledOnOldDoc" })), cts.Token);
+                payloadJson: JsonSerializer.Serialize(new { objectId = modelId, name = "CancelledOnOldDoc" }));
 
-            Assert.False(cancelled.Succeeded);
-            Assert.Equal(CommandErrorCode.Cancelled, cancelled.Error!.Code);
-            Assert.Null(cancelled.Error.Details);
+            CommandResultEnvelope result = await coordinator.SubmitAsync(guardDocSwitchEnvelope, cts.Token);
+
+            Assert.True(result.Succeeded, result.Error?.ToString());
             Assert.NotEqual(Guid.Empty, switchedDocId);
             Assert.NotEqual(originalDocGuid, switchedDocId);
             Assert.Equal(switchedDocId, workspace.DocumentId);
             Assert.Equal(CommandHostRollbackStatus.SkippedDocumentChanged, spyHost.LastRollbackUndoStatus);
+            Assert.Equal("DocBEdited", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
+
+            CommandResultEnvelope retry = await coordinator.SubmitAsync(guardDocSwitchEnvelope, Ct);
+            Assert.True(retry.Succeeded);
+            Assert.True(retry.ReplayedFromLedger);
             Assert.Equal("DocBEdited", Assert.Single((await ReadSnapshotAsync(innerHost)).Scene.Models).Name);
 
             Assert.True(workspace.Undo());
@@ -2085,6 +2256,103 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.Equal(1, runner.InvocationCount);
         Assert.Equal(committed.ResultJson, replay.ResultJson);
         Assert.Equal(committed.Revision, replay.Revision);
+    }
+
+    [Fact]
+    public async Task ExportRun_PostPublicationCleanupFailure_ReportsOutputPublishedWithCleanupDiagnosticsAndPreventsDuplicateRetry()
+    {
+        byte[] expectedPngBytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D];
+        var runner = new CleanupFailureExportRunner(expectedPngBytes);
+        using var workspace = CreateWorkspace();
+        var host = new EditorWorkspaceCommandHostAdapter(workspace, exportRunner: runner);
+        using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
+
+        _ = await AddModelAsync(coordinator, WriteTestPmx("export-cleanup-warn.pmx"));
+        string docId = coordinator.RevisionState.DocumentId;
+        long revBefore = coordinator.RevisionState.Revision;
+
+        var observedEvents = new List<CommandEvent>();
+        using IDisposable sub = coordinator.EventStream.Subscribe(observedEvents.Add);
+
+        string publishedOutPath = Path.Combine(_tempDir, "published-cleanup-warn.png");
+        var postPubEnvelope = new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-export-cleanup-after-publish",
+            ExportCommandHandler.RunCommand,
+            "caller-a",
+            CommandDomainScopes.All,
+            documentId: docId,
+            payloadJson: JsonSerializer.Serialize(new
+            {
+                mediaKind = "PngImage",
+                destination = publishedOutPath,
+                startFrame = 0u
+            }));
+
+        runner.Mode = CleanupFailureMode.ThrowAfterPublish;
+        CommandResultEnvelope result = await coordinator.SubmitAsync(postPubEnvelope, Ct);
+
+        // 1) Actual observable disk artifact exists with exact PNG bytes.
+        Assert.True(File.Exists(publishedOutPath));
+        Assert.Equal(expectedPngBytes, File.ReadAllBytes(publishedOutPath));
+
+        // 2) Command receipt MUST honestly report Succeeded + outputPublished=true + cleanup diagnostics
+        //    instead of falsely claiming the export failed and was rolled back.
+        Assert.True(result.Succeeded, result.Error?.ToString());
+        Assert.Equal(new ProjectRevision(docId, revBefore), result.Revision);
+        using (JsonDocument doc = JsonDocument.Parse(result.ResultJson!))
+        {
+            Assert.True(doc.RootElement.GetProperty("outputPublished").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("cleanupFailed").GetBoolean());
+            Assert.Equal(publishedOutPath, doc.RootElement.GetProperty("destination").GetString());
+            Assert.Equal(1L, doc.RootElement.GetProperty("completedFrames").GetInt64());
+            Assert.Equal(1L, doc.RootElement.GetProperty("frameCount").GetInt64());
+            Assert.Contains("temporary staging directory locked", doc.RootElement.GetProperty("cleanupError").GetString(), StringComparison.Ordinal);
+            string[] diags = doc.RootElement.GetProperty("cleanupDiagnostics").EnumerateArray().Select(static e => e.GetString() ?? string.Empty).ToArray();
+            Assert.NotEmpty(diags);
+            Assert.Contains(diags, d => d.Contains("sink.dispose", StringComparison.Ordinal));
+        }
+
+        CommandEvent evt = Assert.Single(observedEvents);
+        Assert.Equal(ExportCommandHandler.RunCommand, evt.CommandName);
+
+        // 3) Retrying the same CommandId replays the frozen receipt with zero re-execution and zero file overwrite.
+        CommandResultEnvelope retry = await coordinator.SubmitAsync(postPubEnvelope, Ct);
+        Assert.True(retry.Succeeded);
+        Assert.True(retry.ReplayedFromLedger);
+        Assert.True(result.HasSameReceiptPayload(retry));
+        Assert.Equal(1, runner.InvocationCount);
+        Assert.Equal(1, runner.WriteCount);
+
+        // 4) By contrast, a pre-publication failure (OutputPublishedDataKey == false, no file on disk)
+        //    MUST fail and remain retryable.
+        string failedOutPath = Path.Combine(_tempDir, "pre-publish-fail.png");
+        var prePubEnvelope = new CommandEnvelope(
+            CommandProtocolVersion.V1,
+            "cmd-export-fail-before-publish",
+            ExportCommandHandler.RunCommand,
+            "caller-a",
+            CommandDomainScopes.All,
+            documentId: docId,
+            payloadJson: JsonSerializer.Serialize(new
+            {
+                mediaKind = "PngImage",
+                destination = failedOutPath,
+                startFrame = 0u
+            }));
+
+        runner.Mode = CleanupFailureMode.ThrowBeforePublish;
+        CommandResultEnvelope failed = await coordinator.SubmitAsync(prePubEnvelope, Ct);
+        Assert.False(failed.Succeeded);
+        Assert.Equal(CommandErrorCode.ExecutionFailed, failed.Error!.Code);
+        Assert.False(File.Exists(failedOutPath));
+
+        runner.Mode = CleanupFailureMode.Succeed;
+        CommandResultEnvelope recovered = await coordinator.SubmitAsync(prePubEnvelope, Ct);
+        Assert.True(recovered.Succeeded, recovered.Error?.ToString());
+        Assert.False(recovered.ReplayedFromLedger);
+        Assert.True(File.Exists(failedOutPath));
+        Assert.Equal(expectedPngBytes, File.ReadAllBytes(failedOutPath));
     }
 
     [Fact]
@@ -2561,6 +2829,53 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             cts.Cancel();
             cancellationToken.ThrowIfCancellationRequested();
             throw new OperationCanceledException(cancellationToken);
+        }
+    }
+
+    private enum CleanupFailureMode
+    {
+        Succeed,
+        ThrowBeforePublish,
+        ThrowAfterPublish
+    }
+
+    private sealed class CleanupFailureExportRunner(byte[] pngBytes) : IExportCommandRunner
+    {
+        public CleanupFailureMode Mode { get; set; } = CleanupFailureMode.Succeed;
+        public int InvocationCount { get; private set; }
+        public int WriteCount { get; private set; }
+
+        public Task<ExportResult> ExportAsync(
+            Guid expectedDocumentId,
+            OutputSettingsDraft draft,
+            string? ffmpegPath,
+            string? ffprobePath,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            InvocationCount++;
+
+            if (Mode == CleanupFailureMode.ThrowBeforePublish)
+            {
+                var preErr = new IOException("disk write failed before sink completion");
+                preErr.Data[ExportCoordinator.OutputPublishedDataKey] = false;
+                throw preErr;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(draft.Destination)!);
+            File.WriteAllBytes(draft.Destination, pngBytes);
+            WriteCount++;
+
+            if (Mode == CleanupFailureMode.ThrowAfterPublish)
+            {
+                var cleanupErr = new IOException("temporary staging directory locked");
+                cleanupErr.Data[ExportCoordinator.OutputPublishedDataKey] = true;
+                cleanupErr.Data["MDA.ViewOutput.Phase"] = "sink.dispose";
+                cleanupErr.Data["ViewOutputCleanupErrors"] = Array.AsReadOnly<Exception>([cleanupErr]);
+                throw cleanupErr;
+            }
+
+            return Task.FromResult(new ExportResult(draft.Request.Plan.FrameCount, 1, "disk-stub"));
         }
     }
 

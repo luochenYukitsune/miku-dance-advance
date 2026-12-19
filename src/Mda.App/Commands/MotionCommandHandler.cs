@@ -171,14 +171,27 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
         if (payload.Frames is null || payload.Frames.Count == 0)
             throw HostCommandJson.RejectInvalidPayload("Field 'frames' must be a non-empty array.");
 
-        await execution.ExecuteWorkspaceEditAsync(
+        uint[] uniqueFrames = payload.Frames.Distinct().ToArray();
+
+        int removedCount = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.MotionWriteCapabilities,
             $"Command: {BoneRemoveCommand}",
             tx =>
             {
-                tx.RemoveBoneKeyframes(objectId, boneName, payload.Frames);
-                return ValueTask.FromResult(true);
+                int? beforeCount = tx.Snapshot.Scene.Models
+                    .FirstOrDefault(m => m.ObjectId == objectId)?
+                    .Bones.FirstOrDefault(b => string.Equals(b.Name, boneName, StringComparison.Ordinal))?
+                    .KeyframeCount;
+                tx.RemoveBoneKeyframes(objectId, boneName, uniqueFrames);
+                int? afterCount = tx.Snapshot.Scene.Models
+                    .FirstOrDefault(m => m.ObjectId == objectId)?
+                    .Bones.FirstOrDefault(b => string.Equals(b.Name, boneName, StringComparison.Ordinal))?
+                    .KeyframeCount;
+                int actualRemoved = beforeCount.HasValue && afterCount.HasValue
+                    ? Math.Max(0, beforeCount.Value - afterCount.Value)
+                    : uniqueFrames.Length;
+                return ValueTask.FromResult(actualRemoved);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -186,7 +199,7 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
         {
             objectId,
             boneName,
-            removedCount = payload.Frames.Count
+            removedCount
         }));
     }
 
@@ -241,14 +254,27 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
         if (payload.Frames is null || payload.Frames.Count == 0)
             throw HostCommandJson.RejectInvalidPayload("Field 'frames' must be a non-empty array.");
 
-        await execution.ExecuteWorkspaceEditAsync(
+        uint[] uniqueFrames = payload.Frames.Distinct().ToArray();
+
+        int removedCount = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.MotionWriteCapabilities,
             $"Command: {MorphRemoveCommand}",
             tx =>
             {
-                tx.RemoveMorphKeyframes(objectId, morphName, payload.Frames);
-                return ValueTask.FromResult(true);
+                int? beforeCount = tx.Snapshot.Scene.Models
+                    .FirstOrDefault(m => m.ObjectId == objectId)?
+                    .Morphs.FirstOrDefault(m => string.Equals(m.Name, morphName, StringComparison.Ordinal))?
+                    .KeyframeCount;
+                tx.RemoveMorphKeyframes(objectId, morphName, uniqueFrames);
+                int? afterCount = tx.Snapshot.Scene.Models
+                    .FirstOrDefault(m => m.ObjectId == objectId)?
+                    .Morphs.FirstOrDefault(m => string.Equals(m.Name, morphName, StringComparison.Ordinal))?
+                    .KeyframeCount;
+                int actualRemoved = beforeCount.HasValue && afterCount.HasValue
+                    ? Math.Max(0, beforeCount.Value - afterCount.Value)
+                    : uniqueFrames.Length;
+                return ValueTask.FromResult(actualRemoved);
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -256,7 +282,7 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
         {
             objectId,
             morphName,
-            removedCount = payload.Frames.Count
+            removedCount
         }));
     }
 
