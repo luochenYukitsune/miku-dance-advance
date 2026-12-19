@@ -2300,5 +2300,22 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "重新生成物理舞台顶灯",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "清除先前的自动舞台顶灯（保留手动灯光），并根据当前焦点与舞台尺寸重新布设可编辑面光源。",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "已重新生成 {0} 盏物理舞台顶灯。",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "未能生成新的物理舞台顶灯（请检查灯光上限或舞台几何体）。"
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "未能生成新的物理舞台顶灯（请检查灯光上限或舞台几何体）。",
+  "Mda.Text.Workspace.SwitcherName": "工作空间模式",
+  "Mda.Text.Workspace.Menu": "工作空间",
+  "Mda.Text.Workspace.Animation": "动画",
+  "Mda.Text.Workspace.AnimationTip": "动画创作工作空间：显示时间轴、底部动画停靠栏与精简大纲",
+  "Mda.Text.Workspace.ModelEditing": "模型编辑",
+  "Mda.Text.Workspace.ModelEditingTip": "模型编辑工作空间：加宽右侧检视与编辑停靠区，默认收起时间轴",
+  "Mda.Text.Workspace.SceneAndRendering": "场景与渲染",
+  "Mda.Text.Workspace.SceneAndRenderingTip": "场景与渲染工作空间：聚焦画风、材质与灯光审片，默认收起底部动画停靠栏",
+  "Mda.Text.Workspace.ResetCurrentLayout": "重置当前工作空间布局",
+  "Mda.Text.Workspace.LayoutReadFailed": "无法读取本机布局配置，已恢复默认工作空间布局；原文件未改动。",
+  "Mda.Text.Workspace.ModelEditing.Header": "模型编辑停靠区",
+  "Mda.Text.Workspace.ModelEditing.Description": "集中查看当前角色的模型结构、材质与绑定设置；资产编辑面板将在此停靠。",
+  "Mda.Text.Workspace.ModelEditing.NoModel": "请先导入或选择模型以查看结构与材质摘要。",
+  "Mda.Text.Workspace.ModelEditing.SummaryFormat": "骨骼 {0} · 表情 {1} · 材质 {2}",
+  "Mda.Text.Workspace.ModelEditing.ToggleTimeline": "展开/收起时间轴校验姿态",
+  "Mda.Text.Workspace.ModelEditing.MaterialsHeader": "材质摘要",
+  "Mda.Text.Workspace.ModelEditing.QuickActions": "模型设置与绑定"
 }

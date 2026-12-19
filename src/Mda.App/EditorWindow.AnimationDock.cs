@@ -52,7 +52,11 @@ public partial class EditorWindow
     private void SetOutlineVisible(bool visible)
     {
         var rows = RightDockRows.RowDefinitions;
-        if (!visible && OutlineScroll.Bounds.Height > 0) _outlineHeight = OutlineScroll.Bounds.Height;
+        if (!visible && !IsApplyingWorkspaceLayout && OutlineScroll.IsVisible)
+        {
+            double height = rows[0].Height.IsAbsolute && rows[0].Height.Value > 0 ? rows[0].Height.Value : OutlineScroll.Bounds.Height;
+            if (height > 0) _outlineHeight = height;
+        }
         OutlineToggle.IsChecked = visible;
         OutlineFilter.IsVisible = visible;
         OutlineScroll.IsVisible = OutlineSplitter.IsVisible = visible;

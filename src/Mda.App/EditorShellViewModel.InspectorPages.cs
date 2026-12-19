@@ -93,6 +93,9 @@ public sealed partial class EditorShellViewModel
         StyleInspector.AttachWorkspace(Workspace);
         StyleInspector.Refresh(Workspace.Session, Browser.SelectedModel?.ObjectId, !IsBusy, HasProject);
         // The material row draft is only materialized for the visible page; other pages keep selection cheap.
-        MaterialInspector.Refresh(Workspace, Browser.SelectedModel?.ObjectId, !IsBusy, InspectorPage == EditorInspectorPage.Material);
+        bool buildMaterialDraft = SupportsModernLightingWorkspace
+            && (InspectorPage == EditorInspectorPage.Material || IsModelEditingWorkspace);
+        MaterialInspector.Refresh(Workspace, Browser.SelectedModel?.ObjectId, !IsBusy, buildMaterialDraft);
+        OnPropertyChanged(nameof(ShowsModelEditingMaterialSummary));
     }
 }
