@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-19T06:20:06.2948802Z",
+    "generatedAtUtc":  "2026-12-19T07:48:01.1636529Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1851,
-                     "indexedCsharpAndProjectFiles":  1851,
+                     "expectedCsharpAndProjectFiles":  1863,
+                     "indexedCsharpAndProjectFiles":  1863,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  876,
-                     "testCsharpAndProjectFiles":  956,
+                     "srcCsharpAndProjectFiles":  882,
+                     "testCsharpAndProjectFiles":  962,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -104,7 +104,7 @@
                                                    ],
                          "purpose":  "PMX/VMD/PMMv2读取、校验与中立场景适配",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  40,
+                         "sourceAndProjectFileCount":  46,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj"
                                                ],
@@ -286,7 +286,7 @@
                                                    ],
                          "purpose":  "PMX/VMD/PMM读取边界与适配测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  27,
+                         "sourceAndProjectFileCount":  33,
                          "projectReferences":  [
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj"
                                                ],
@@ -8556,6 +8556,84 @@
                       "kind":  "csharp",
                       "bytes":  23754,
                       "sha256":  "7fce26adf7806398c57d1a86a6033bf476f0dd0d326ff881f11e7b5931ebb479",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Pmx/Editing/PmxBoneEditPatch.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  25387,
+                      "sha256":  "f7f2cc2f2442c21ddb586c60a3c4563681c62bfa466e781488bf6496a8566900",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Pmx/Editing/PmxMorphEditPatch.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  23867,
+                      "sha256":  "26550b6704a50b43ba2bf39457a28b3c8845e4a6db1b17afa65f1acd314420d6",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Pmx/Editing/PmxPhysicsEditPatch.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  23866,
+                      "sha256":  "50ff54105c5c386e4855178e441370f5d1579db9f661ef05695e79959660053e",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Pmx/Editing/PmxStructureEditEngine.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  8594,
+                      "sha256":  "9f30c469c09f1d704e9aae906320899b10126d014635060e9755988507c7eee4",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Pmx/Editing/PmxStructureEditValidation.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  17528,
+                      "sha256":  "86f53bd8a60bc18eac7ef285a316bf89ab5092ca97b752a0d68a274799d97363",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Pmx/Editing/PmxWeightRepairPatch.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  21832,
+                      "sha256":  "bce3cc0b07dfc8182615f7a24f028c1c95887d63efafcdd6ba272db567f4c8fd",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -25922,6 +26000,84 @@
                       "kind":  "csharp",
                       "bytes":  5863,
                       "sha256":  "1367b4e796fd9322c44a51f602146e4e37472650844bad725fe7e8f1c8b38d80",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Formats.Tests/Pmx/Editing/PmxBoneEditPatchTests.cs",
+                      "project":  "Yukiori.Formats.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  24677,
+                      "sha256":  "1688af9342396acf6f17f33aa08b8f20f2f31c585714588f1cf751c589e0737f",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Formats.Tests/Pmx/Editing/PmxMorphEditPatchTests.cs",
+                      "project":  "Yukiori.Formats.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  19964,
+                      "sha256":  "99d9db88e070606b23c2123b50efdfd38d3db42367199355852c78f8f1aee96d",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Formats.Tests/Pmx/Editing/PmxPhysicsEditPatchTests.cs",
+                      "project":  "Yukiori.Formats.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  19654,
+                      "sha256":  "8f2fe6e03921141a1b160f09bb1f91a8249fd1071be85cc63ac0c18e22a90355",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Formats.Tests/Pmx/Editing/PmxStructureEditEngineTests.cs",
+                      "project":  "Yukiori.Formats.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  14673,
+                      "sha256":  "7235bd07e0023c4063d123bda929f2d26f8bdb4936886b1190f018ad5f476e82",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Formats.Tests/Pmx/Editing/PmxStructureEditTestFixtures.cs",
+                      "project":  "Yukiori.Formats.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  13394,
+                      "sha256":  "e63926e90b90baf30ac60b78c0a1e7f3c6e764997ec8763076590e9ee1cd9a64",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Formats.Tests/Pmx/Editing/PmxWeightRepairPatchTests.cs",
+                      "project":  "Yukiori.Formats.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  22388,
+                      "sha256":  "3997fa5d8da362bc1fe0473adfd32f6aab00ef0a66badd5a8f00508a653a974c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
