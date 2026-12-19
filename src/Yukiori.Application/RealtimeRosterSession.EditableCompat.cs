@@ -27,6 +27,7 @@ public sealed partial class RealtimeRosterSession
     }
 }
 
+/// <summary>Editor-compatibility extension methods for <see cref="RealtimeRosterSession"/>.</summary>
 public static class RealtimeRosterSessionEditableCompatExtensions
 {
     /// <summary>Editor-compatibility overload that maps an <see cref="EditableSceneObject"/> and its motion

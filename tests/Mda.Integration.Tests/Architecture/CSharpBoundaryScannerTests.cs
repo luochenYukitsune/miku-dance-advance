@@ -547,4 +547,242 @@ public sealed class CSharpBoundaryScannerTests
         Assert.Contains("TimelineViaPeerProp", host.SameTypeInstanceReferences);
         Assert.Contains("TimelineViaMultiField", host.SameTypeInstanceReferences);
     }
+
+    [Fact]
+    public void AcpR2_Blocking1_ParenthesizedAndMultiParamLambdaParametersDoNotLeakToOuterScope()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private void BypassAfterParenthesizedLambdas()
+                {
+                    System.Action<int> a = (TimelineMethodAfterBlockLambda) => { _ = TimelineMethodAfterBlockLambda; };
+                    TimelineMethodAfterBlockLambda();
+
+                    System.Func<int, int> b = (TimelinePropAfterExprLambda) => TimelinePropAfterExprLambda + 1;
+                    _ = TimelinePropAfterExprLambda;
+
+                    System.Func<int, int, int> c = (int first, int TimelinePropAfterMultiParam) => first + TimelinePropAfterMultiParam;
+                    _ = TimelinePropAfterMultiParam;
+
+                    System.Action<SampleSession> d = (SampleSession PeerParam) => { PeerParam.TimelineViaLambdaPeer(); };
+                    _ = PeerParam;
+
+                    _ = a;
+                    _ = b;
+                    _ = c;
+                    _ = d;
+                }
+
+                private void CleanInsideParenthesizedLambdasOnly()
+                {
+                    System.Action<int> blockOnly = (CleanBlockParam) => { _ = CleanBlockParam; };
+                    System.Func<int, int, int> exprOnly = (int CleanMultiA, int CleanMultiB) => CleanMultiA + CleanMultiB;
+                    _ = blockOnly;
+                    _ = exprOnly;
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        // References occurring AFTER parenthesized / multi-param lambdas must NOT be shadowed by leaked lambda params.
+        Assert.Contains("TimelineMethodAfterBlockLambda", partial.DirectMemberReferences);
+        Assert.Contains("TimelinePropAfterExprLambda", partial.DirectMemberReferences);
+        Assert.Contains("TimelinePropAfterMultiParam", partial.DirectMemberReferences);
+        Assert.Contains("PeerParam", partial.DirectMemberReferences);
+        Assert.Contains("TimelineViaLambdaPeer", partial.SameTypeInstanceReferences);
+
+        // Lambda parameters used ONLY inside their own lambda body must remain shadowed.
+        Assert.DoesNotContain("CleanBlockParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("CleanMultiA", partial.DirectMemberReferences);
+        Assert.DoesNotContain("CleanMultiB", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void AcpR2_Blocking2_SwitchExpressionParenthesizedAndTuplePatternsAreNotTreatedAsLambdas()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private int EvalSwitchPatterns(int mode, int left, int right)
+                {
+                    int a = mode switch
+                    {
+                        (TimelineConst) => 2,
+                        not (TimelineNotConst) => 3,
+                        _ => 4
+                    };
+
+                    int b = (left, right) switch
+                    {
+                        (TimelineConstA, TimelineConstB) => 1,
+                        _ => 2
+                    };
+
+                    System.Func<int, int, int> f = mode switch
+                    {
+                        0 => (lambdaLeft, lambdaRight) => lambdaLeft + lambdaRight,
+                        _ => (lambdaSingle) => lambdaSingle + 1
+                    };
+
+                    return a + b + f(left, right);
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        // Parenthesized & tuple constant patterns in switch arms must be detected as direct member references.
+        Assert.Contains("TimelineConst", partial.DirectMemberReferences);
+        Assert.Contains("TimelineNotConst", partial.DirectMemberReferences);
+        Assert.Contains("TimelineConstA", partial.DirectMemberReferences);
+        Assert.Contains("TimelineConstB", partial.DirectMemberReferences);
+
+        // Lambdas in switch arm bodies (`0 => (a, b) => a + b`) must still bind their parameters cleanly.
+        Assert.DoesNotContain("lambdaLeft", partial.DirectMemberReferences);
+        Assert.DoesNotContain("lambdaRight", partial.DirectMemberReferences);
+        Assert.DoesNotContain("lambdaSingle", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void AcpR2_Blocking3_AdvanceMemberEndTracksParenAndBracketDepthAcrossCtorInitializersAndNestedRecords()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private sealed record NestedLambdaRecord(System.Func<int, int> Fn)
+                    : BaseRecord(x => x + 1)
+                {
+                    public int NestedProp { get; }
+                }
+
+                public SampleSession(System.Func<int, int> fn) { }
+                public SampleSession(HelperBox box) { }
+
+                public SampleSession() : this(x => x + 1)
+                {
+                    TimelineInsideLambdaCtor();
+                }
+
+                public void TimelineAfterLambdaCtor() { }
+
+                public SampleSession(int seed) : this(new HelperBox { Value = seed })
+                {
+                    TimelineInsideInitCtor();
+                }
+
+                public int TimelinePropAfterInitCtor { get; set; }
+
+                public SampleSession(string tag) : this(x => { int y = x + 1; return y; })
+                    => TimelineInExprCtorBody();
+
+                public void TimelineAfterExprCtor() { }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "NestedLambdaRecord" && m.Kind == PartialMemberKind.NestedType);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "TimelineAfterLambdaCtor" && m.Kind == PartialMemberKind.Method);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "TimelinePropAfterInitCtor" && m.Kind == PartialMemberKind.Property);
+        Assert.Contains(partial.DeclaredMembers, m => m.Name == "TimelineAfterExprCtor" && m.Kind == PartialMemberKind.Method);
+
+        Assert.Contains("TimelineInsideLambdaCtor", partial.DirectMemberReferences);
+        Assert.Contains("TimelineInsideInitCtor", partial.DirectMemberReferences);
+        Assert.Contains("TimelineInExprCtorBody", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void AcpR2_NonBlocking1To3_ChainedWithMultiDeclaratorCaseWhenPatternsAndBracelessUsingScopeDepth()
+    {
+        const string partialSource = """
+            namespace Yukiori.Application;
+
+            public sealed partial record SampleSession
+            {
+                private void CheckChainedWithAndBracelessUsing(SampleSession? other)
+                {
+                    _ = this with { } with { RealtimeChainedThisWith = true };
+                    _ = other with { } with { RealtimeChainedPeerWith = true };
+                    _ = new SampleSession { } with { RealtimeObjInitWith = true };
+                    _ = new SampleSession()! with { RealtimeNewBangWith = true };
+
+                    using (var ShadowedUsing = AcquireScope())
+                        RunHelper(() => { _ = ShadowedUsing; }, ShadowedUsing);
+                }
+
+                private void AfterBracelessUsingCheck()
+                {
+                    using (var ScopedAndLaterReferenced = AcquireScope())
+                        RunHelper(() => { _ = ScopedAndLaterReferenced; }, ScopedAndLaterReferenced);
+                    _ = ScopedAndLaterReferenced;
+                }
+            }
+            """;
+
+        var partialScan = CSharpBoundaryScanner.Parse(partialSource);
+        var partial = Assert.Single(partialScan.PartialTypes);
+
+        Assert.Contains("RealtimeChainedThisWith", partial.DirectMemberReferences);
+        Assert.Contains("RealtimeChainedPeerWith", partial.SameTypeInstanceReferences);
+        Assert.Contains("RealtimeObjInitWith", partial.SameTypeInstanceReferences);
+        Assert.Contains("RealtimeNewBangWith", partial.SameTypeInstanceReferences);
+        Assert.DoesNotContain("ShadowedUsing", partial.DirectMemberReferences);
+        Assert.Contains("ScopedAndLaterReferenced", partial.DirectMemberReferences);
+
+        const string externalSource = """
+            namespace Yukiori.Application;
+
+            internal sealed class ExternalEdgeCaller
+            {
+                private SampleSession? multiA, multiB;
+
+                internal void Run(SampleSession? paramSession, int unrelatedParam, object? raw)
+                {
+                    _ = multiA;
+                    multiB!.TimelineViaSecondDeclarator();
+
+                    switch (raw)
+                    {
+                        case SampleSession caseSession:
+                            caseSession.TimelineViaCasePattern();
+                            break;
+                    }
+
+                    int r = raw switch
+                    {
+                        SampleSession whenSession when whenSession.TimelineViaWhenPattern() => 1,
+                        _ => 0
+                    };
+
+                    _ = paramSession with { } with { RealtimeExternalChainedWith = true };
+                    _ = new SampleSession { } with { RealtimeExternalObjInitWith = true };
+                    _ = new SampleSession()! with { RealtimeExternalNewBangWith = true };
+                    _ = unrelatedParam.UnrelatedIntMember();
+                    _ = r;
+                }
+            }
+            """;
+
+        var extScan = CSharpBoundaryScanner.Parse(externalSource);
+        Assert.True(extScan.ExternalTypeMemberAccesses.TryGetValue("SampleSession", out var accessed),
+            "Expected SampleSession entries in ExternalTypeMemberAccesses.");
+        Assert.Contains("TimelineViaSecondDeclarator", accessed);
+        Assert.Contains("TimelineViaCasePattern", accessed);
+        Assert.Contains("TimelineViaWhenPattern", accessed);
+        Assert.Contains("RealtimeExternalChainedWith", accessed);
+        Assert.Contains("RealtimeExternalObjInitWith", accessed);
+        Assert.Contains("RealtimeExternalNewBangWith", accessed);
+        Assert.DoesNotContain("UnrelatedIntMember", accessed);
+    }
 }

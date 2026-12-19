@@ -1729,6 +1729,7 @@ internal static class CSharpBoundaryScanner
 
     private enum BraceScopeKind { Block, SwitchExpression, ObjectOrWithInitializer }
     private enum InitializerTargetKind { None, DirectThisType, SameTypeInstance, Other }
+    private enum ScheduledDeclBinding { CurrentScope, PendingHeader, SkipOnly }
 
     private sealed class LexicalScopeFrame(
         BraceScopeKind kind,
@@ -1750,6 +1751,7 @@ internal static class CSharpBoundaryScanner
         public int AnchorBracketDepth { get; } = anchorBracketDepth;
         public int LocalParenDepth { get; set; }
         public int LocalBracketDepth { get; set; }
+        public bool InSwitchArmBody { get; set; }
         public HashSet<string> Shadowed { get; } = initialShadowed is null
             ? new(StringComparer.Ordinal)
             : new(initialShadowed, StringComparer.Ordinal);
@@ -1776,6 +1778,12 @@ internal static class CSharpBoundaryScanner
         return scopes[0];
     }
 
+    private static bool IsInSwitchExpressionArmPattern(LexicalScopeFrame curBrace)
+        => curBrace.Kind == BraceScopeKind.SwitchExpression
+            && !curBrace.InSwitchArmBody
+            && curBrace.LocalParenDepth == 0
+            && curBrace.LocalBracketDepth == 0;
+
     private static void ScanTokenRange(
         List<Token> tokens, int start, int end, string typeName,
         HashSet<string> initialShadowed, HashSet<string> initialSameTypeVars,
@@ -1792,7 +1800,7 @@ internal static class CSharpBoundaryScanner
 
         var pendingBraceShadow = new HashSet<string>(StringComparer.Ordinal);
         var pendingBraceSameType = new HashSet<string>(StringComparer.Ordinal);
-        var scheduledLocalDecls = new Dictionary<int, (string Name, bool IsSameType, bool IntoPendingHeader)>();
+        var scheduledLocalDecls = new Dictionary<int, (string Name, bool IsSameType, ScheduledDeclBinding Binding)>();
         var multiParamLambdaClosures = new Dictionary<int, (HashSet<string> Shadow, HashSet<string> SameType)>();
         var headerCloseParens = new HashSet<int>();
 
@@ -1863,7 +1871,9 @@ internal static class CSharpBoundaryScanner
                     scopes.RemoveAt(scopes.Count - 1);
                 // If a single-statement scope wrapped a block, close it too.
                 while (scopes.Count > 1 && scopes[^1].IsTransient && !scopes[^1].IsExprLambda
-                    && braceDepth <= scopes[^1].AnchorBraceDepth)
+                    && braceDepth <= scopes[^1].AnchorBraceDepth
+                    && parenDepth == scopes[^1].AnchorParenDepth
+                    && bracketDepth == scopes[^1].AnchorBracketDepth)
                 {
                     scopes.RemoveAt(scopes.Count - 1);
                 }
@@ -1872,14 +1882,18 @@ internal static class CSharpBoundaryScanner
 
             if (t == "(")
             {
-                // Detect multi-parameter lambda `(a, b) => ...` or `(Type a, Type b) => ...`
-                int rp = FindMatchingClose(tokens, k, "(", ")");
-                if (rp > k && rp + 1 < end && tokens[rp + 1].Text == "=>")
+                // Detect parenthesized / multi-parameter lambda `(a) => ...`, `(a, b) => ...`, or `(Type a, Type b) => ...`,
+                // while excluding switch expression arm patterns like `(TimelineConst) => ...` and `(A, B) => ...`.
+                if (!IsInSwitchExpressionArmPattern(CurrentBraceFrame(scopes)))
                 {
-                    var lShadow = new HashSet<string>(StringComparer.Ordinal);
-                    var lSame = new HashSet<string>(StringComparer.Ordinal);
-                    ScheduleLambdaParameterDecls(tokens, k + 1, rp, typeName, lShadow, lSame, scheduledLocalDecls);
-                    multiParamLambdaClosures[rp] = (lShadow, lSame);
+                    int rp = FindMatchingClose(tokens, k, "(", ")");
+                    if (rp > k && rp + 1 < end && tokens[rp + 1].Text == "=>")
+                    {
+                        var lShadow = new HashSet<string>(StringComparer.Ordinal);
+                        var lSame = new HashSet<string>(StringComparer.Ordinal);
+                        ScheduleLambdaParameterDecls(tokens, k + 1, rp, typeName, lShadow, lSame, scheduledLocalDecls);
+                        multiParamLambdaClosures[rp] = (lShadow, lSame);
+                    }
                 }
 
                 parenDepth++;
@@ -1950,19 +1964,36 @@ internal static class CSharpBoundaryScanner
                 continue;
             }
 
+            if (t == ",")
+            {
+                var cur = CurrentBraceFrame(scopes);
+                if (cur.Kind == BraceScopeKind.SwitchExpression && cur.LocalParenDepth == 0 && cur.LocalBracketDepth == 0)
+                    cur.InSwitchArmBody = false;
+                continue;
+            }
+
+            if (t == "=>")
+            {
+                var cur = CurrentBraceFrame(scopes);
+                if (cur.Kind == BraceScopeKind.SwitchExpression && cur.LocalParenDepth == 0 && cur.LocalBracketDepth == 0)
+                    cur.InSwitchArmBody = true;
+                continue;
+            }
+
             // If this token was scheduled as a newly declared local variable / lambda parameter, bind it into scope now.
             if (scheduledLocalDecls.Remove(k, out var decl))
             {
-                if (decl.IntoPendingHeader)
+                if (decl.Binding == ScheduledDeclBinding.PendingHeader)
                 {
                     pendingBraceShadow.Add(decl.Name);
                     if (decl.IsSameType) pendingBraceSameType.Add(decl.Name);
                 }
-                else
+                else if (decl.Binding == ScheduledDeclBinding.CurrentScope)
                 {
                     scopes[^1].Shadowed.Add(decl.Name);
                     if (decl.IsSameType) scopes[^1].SameTypeVars.Add(decl.Name);
                 }
+                // ScheduledDeclBinding.SkipOnly: skip the parameter declaration token without mutating outer scopes.
                 continue;
             }
 
@@ -1996,7 +2027,7 @@ internal static class CSharpBoundaryScanner
                                     isSame = true;
                                     break;
                                 }
-                            scheduledLocalDecls[stop - 1] = (tokens[stop - 1].Text, isSame, IntoPendingHeader: true);
+                            scheduledLocalDecls[stop - 1] = (tokens[stop - 1].Text, isSame, ScheduledDeclBinding.PendingHeader);
                         }
                     }
                     else if (t is "for" or "using")
@@ -2014,7 +2045,7 @@ internal static class CSharpBoundaryScanner
                 if (!scheduledLocalDecls.ContainsKey(k + 1))
                 {
                     bool isSame = IsNewOfTypeAfterEquals(tokens, k + 2, end, typeName);
-                    scheduledLocalDecls[k + 1] = (tokens[k + 1].Text, isSame, IntoPendingHeader: false);
+                    scheduledLocalDecls[k + 1] = (tokens[k + 1].Text, isSame, ScheduledDeclBinding.CurrentScope);
                 }
                 continue;
             }
@@ -2030,7 +2061,7 @@ internal static class CSharpBoundaryScanner
                     && !scheduledLocalDecls.ContainsKey(p))
                 {
                     bool isSame = TypeRangeMatchesSimpleName(tokens, typeStart, p, typeName);
-                    scheduledLocalDecls[p] = (tokens[p].Text, isSame, IntoPendingHeader: false);
+                    scheduledLocalDecls[p] = (tokens[p].Text, isSame, ScheduledDeclBinding.CurrentScope);
                 }
                 continue;
             }
@@ -2047,7 +2078,7 @@ internal static class CSharpBoundaryScanner
                     && !scheduledLocalDecls.ContainsKey(p))
                 {
                     bool isSame = TypeRangeMatchesSimpleName(tokens, typeStart, p, typeName);
-                    scheduledLocalDecls[p] = (tokens[p].Text, isSame, IntoPendingHeader: false);
+                    scheduledLocalDecls[p] = (tokens[p].Text, isSame, ScheduledDeclBinding.CurrentScope);
                 }
                 continue;
             }
@@ -2064,7 +2095,7 @@ internal static class CSharpBoundaryScanner
                 {
                     bool isSame = TypeRangeMatchesSimpleName(tokens, k, p, typeName);
                     if (!scheduledLocalDecls.ContainsKey(p))
-                        scheduledLocalDecls[p] = (tokens[p].Text, isSame, IntoPendingHeader: false);
+                        scheduledLocalDecls[p] = (tokens[p].Text, isSame, ScheduledDeclBinding.CurrentScope);
                 }
             }
 
@@ -2108,9 +2139,7 @@ internal static class CSharpBoundaryScanner
             // Simple single-parameter lambda `x => ...` (explicitly excluding `switch` expression arm patterns).
             if (nextText == "=>")
             {
-                bool inSwitchArmPattern = curBrace.Kind == BraceScopeKind.SwitchExpression
-                    && curBrace.LocalParenDepth == 0 && curBrace.LocalBracketDepth == 0
-                    && prevText is "{" or ",";
+                bool inSwitchArmPattern = IsInSwitchExpressionArmPattern(curBrace);
                 if (!inSwitchArmPattern && prevText is "(" or "," or "=" or "=>" or ":" or "return" or "?" or "??")
                 {
                     if (k + 2 < end && tokens[k + 2].Text == "{")
@@ -2149,9 +2178,22 @@ internal static class CSharpBoundaryScanner
             return InitializerTargetKind.SameTypeInstance;
         if (recv.Text == ")")
         {
-            string? constructed = TryResolveObjectInitializerType(tokens, braceIndex - 1);
+            string? constructed = TryResolveObjectInitializerType(tokens, recvIdx + 1);
             if (constructed is not null && constructed.Equals(typeName, StringComparison.Ordinal))
                 return InitializerTargetKind.SameTypeInstance;
+        }
+        else if (recv.Text == "}")
+        {
+            int openBrace = FindMatchingOpen(tokens, start, recvIdx, "{", "}");
+            if (openBrace > start)
+            {
+                if (IsKeyword(tokens[openBrace - 1], "with"))
+                    return ResolveWithTargetInPartial(tokens, start, openBrace, typeName, scopes);
+
+                string? constructed = TryResolveObjectInitializerType(tokens, openBrace);
+                if (constructed is not null && constructed.Equals(typeName, StringComparison.Ordinal))
+                    return InitializerTargetKind.SameTypeInstance;
+            }
         }
         return InitializerTargetKind.Other;
     }
@@ -2159,7 +2201,7 @@ internal static class CSharpBoundaryScanner
     private static void ScheduleLambdaParameterDecls(
         List<Token> tokens, int start, int end, string enclosingTypeName,
         HashSet<string> shadowed, HashSet<string> sameTypeVars,
-        Dictionary<int, (string Name, bool IsSameType, bool IntoPendingHeader)> scheduled)
+        Dictionary<int, (string Name, bool IsSameType, ScheduledDeclBinding Binding)> scheduled)
     {
         int segStart = start;
         int depth = 0;
@@ -2197,7 +2239,7 @@ internal static class CSharpBoundaryScanner
                         }
                     shadowed.Add(paramName);
                     if (isSame) sameTypeVars.Add(paramName);
-                    scheduled[nameEnd - 1] = (paramName, isSame, IntoPendingHeader: false);
+                    scheduled[nameEnd - 1] = (paramName, isSame, ScheduledDeclBinding.SkipOnly);
                 }
                 segStart = k + 1;
             }
@@ -2206,7 +2248,7 @@ internal static class CSharpBoundaryScanner
 
     private static void ScheduleHeaderLocalDecls(
         List<Token> tokens, int start, int end, string typeName,
-        Dictionary<int, (string Name, bool IsSameType, bool IntoPendingHeader)> scheduled)
+        Dictionary<int, (string Name, bool IsSameType, ScheduledDeclBinding Binding)> scheduled)
     {
         int limit = end;
         for (int m = start; m < end; m++)
@@ -2216,7 +2258,7 @@ internal static class CSharpBoundaryScanner
         if (IsKeyword(tokens[start], "var") && start + 1 < limit && tokens[start + 1].Kind == TokenKind.Identifier)
         {
             bool isSame = IsNewOfTypeAfterEquals(tokens, start + 2, limit, typeName);
-            scheduled[start + 1] = (tokens[start + 1].Text, isSame, IntoPendingHeader: true);
+            scheduled[start + 1] = (tokens[start + 1].Text, isSame, ScheduledDeclBinding.PendingHeader);
             return;
         }
 
@@ -2227,7 +2269,7 @@ internal static class CSharpBoundaryScanner
             && p + 1 < limit && tokens[p + 1].Text is "=" or ",")
         {
             bool isSame = TypeRangeMatchesSimpleName(tokens, start, p, typeName);
-            scheduled[p] = (tokens[p].Text, isSame, IntoPendingHeader: true);
+            scheduled[p] = (tokens[p].Text, isSame, ScheduledDeclBinding.PendingHeader);
         }
     }
 
@@ -2344,8 +2386,67 @@ internal static class CSharpBoundaryScanner
                     && (!CSharpKeywords.Contains(tokens[next].Text) || tokens[next].IsVerbatim))
                 {
                     string afterVar = next + 1 < tokens.Count ? tokens[next + 1].Text : string.Empty;
-                    if (afterVar is "," or ")" or ";" or "=" or "in" or "{" or "=>" or "&&" or "||")
-                        AddVarType(varToType, tokens[next].Text, ResolveAlias(tok.Text, aliasToType));
+                    bool isPatternVar = afterVar == "when"
+                        || (afterVar == ":" && IsPrecededByKeywordBeforeType(tokens, i, "case"))
+                        || (afterVar == "?" && IsPrecededByKeywordBeforeType(tokens, i, "is"));
+                    if (isPatternVar || afterVar is "," or ")" or ";" or "=" or "in" or "{" or "=>" or "&&" or "||")
+                    {
+                        string resolvedType = ResolveAlias(tok.Text, aliasToType);
+                        AddVarType(varToType, tokens[next].Text, resolvedType);
+
+                        // Collect subsequent declarators in multi-declarator fields/locals (`Type a, b;` / `Type a = ..., b = ...;`),
+                        // stopping immediately on parameter lists (`Type a, OtherType b`) or enclosing delimiters.
+                        if (afterVar is "=" or ",")
+                        {
+                            int scan = next + 1;
+                            int p = 0, b = 0, br = 0;
+                            while (scan < tokens.Count)
+                            {
+                                string st = tokens[scan].Text;
+                                if (st == "(") p++;
+                                else if (st == ")")
+                                {
+                                    if (p == 0) break;
+                                    p--;
+                                }
+                                else if (st == "[") b++;
+                                else if (st == "]")
+                                {
+                                    if (b == 0) break;
+                                    b--;
+                                }
+                                else if (st == "{") br++;
+                                else if (st == "}")
+                                {
+                                    if (br == 0) break;
+                                    br--;
+                                }
+                                else if (p == 0 && b == 0 && br == 0)
+                                {
+                                    if (st == "<" && TryFindGenericArgClose(tokens, scan, tokens.Count, out int innerGt))
+                                    {
+                                        scan = innerGt + 1;
+                                        continue;
+                                    }
+                                    if (st == ";") break;
+                                    if (st == ",")
+                                    {
+                                        if (scan + 2 < tokens.Count
+                                            && tokens[scan + 1].Kind == TokenKind.Identifier
+                                            && (!CSharpKeywords.Contains(tokens[scan + 1].Text) || tokens[scan + 1].IsVerbatim)
+                                            && tokens[scan + 2].Text is "," or "=" or ";")
+                                        {
+                                            AddVarType(varToType, tokens[scan + 1].Text, resolvedType);
+                                            scan += 2;
+                                            continue;
+                                        }
+                                        break;
+                                    }
+                                }
+                                scan++;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2389,21 +2490,7 @@ internal static class CSharpBoundaryScanner
             }
             else if (i >= 2 && IsKeyword(tokens[i - 1], "with"))
             {
-                int recvIdx = i - 2;
-                while (recvIdx >= 0 && tokens[recvIdx].Text == "!") recvIdx--;
-                if (recvIdx >= 0)
-                {
-                    if (tokens[recvIdx].Kind == TokenKind.Identifier && varToType.TryGetValue(tokens[recvIdx].Text, out var wTypes))
-                    {
-                        targetTypes = wTypes.ToList();
-                    }
-                    else if (tokens[recvIdx].Text == ")")
-                    {
-                        string? constructed = TryResolveObjectInitializerType(tokens, i - 1);
-                        if (constructed is not null)
-                            targetTypes = [ResolveAlias(constructed, aliasToType)];
-                    }
-                }
+                targetTypes = ResolveExternalWithTargetTypes(tokens, i, varToType, aliasToType);
             }
 
             if (targetTypes is null || targetTypes.Count == 0) continue;
@@ -2471,6 +2558,54 @@ internal static class CSharpBoundaryScanner
             kv => kv.Key,
             kv => (IReadOnlySet<string>)kv.Value,
             StringComparer.Ordinal);
+    }
+
+    private static bool IsPrecededByKeywordBeforeType(List<Token> tokens, int typeTokenIndex, string keyword)
+    {
+        int scan = typeTokenIndex - 1;
+        while (scan >= 0 && (tokens[scan].Text is "." or "::" || (tokens[scan].Kind == TokenKind.Identifier && !IsKeyword(tokens[scan], keyword))))
+        {
+            if (tokens[scan].Kind == TokenKind.Identifier && !tokens[scan].IsVerbatim && CSharpKeywords.Contains(tokens[scan].Text))
+                return false;
+            scan--;
+        }
+        return scan >= 0 && IsKeyword(tokens[scan], keyword);
+    }
+
+    private static List<string>? ResolveExternalWithTargetTypes(
+        List<Token> tokens,
+        int braceIndex,
+        Dictionary<string, HashSet<string>> varToType,
+        Dictionary<string, string> aliasToType)
+    {
+        int recvIdx = braceIndex - 2; // token immediately before `with`
+        while (recvIdx >= 0 && tokens[recvIdx].Text == "!") recvIdx--;
+        if (recvIdx < 0) return null;
+
+        var recv = tokens[recvIdx];
+        if (recv.Kind == TokenKind.Identifier && varToType.TryGetValue(recv.Text, out var wTypes))
+            return wTypes.ToList();
+
+        if (recv.Text == ")")
+        {
+            string? constructed = TryResolveObjectInitializerType(tokens, recvIdx + 1);
+            if (constructed is not null)
+                return [ResolveAlias(constructed, aliasToType)];
+        }
+        else if (recv.Text == "}")
+        {
+            int openBrace = FindMatchingOpen(tokens, 0, recvIdx, "{", "}");
+            if (openBrace > 0)
+            {
+                if (IsKeyword(tokens[openBrace - 1], "with"))
+                    return ResolveExternalWithTargetTypes(tokens, openBrace, varToType, aliasToType);
+
+                string? constructed = TryResolveObjectInitializerType(tokens, openBrace);
+                if (constructed is not null)
+                    return [ResolveAlias(constructed, aliasToType)];
+            }
+        }
+        return null;
     }
 
     private static int FindAfterUsingDirectives(List<Token> tokens)
@@ -2707,22 +2842,29 @@ internal static class CSharpBoundaryScanner
 
     private static int AdvanceMemberEnd(List<Token> tokens, int i, int limit)
     {
+        int paren = 0, bracket = 0;
         while (i < limit)
         {
-            if (tokens[i].Text == "=>")
+            string t = tokens[i].Text;
+            if (t == "(") { paren++; i++; continue; }
+            if (t == ")" && paren > 0) { paren--; i++; continue; }
+            if (t == "[") { bracket++; i++; continue; }
+            if (t == "]" && bracket > 0) { bracket--; i++; continue; }
+            if (paren == 0 && bracket == 0)
             {
-                int semi = AdvanceToTopLevelSemicolon(tokens, i + 1, limit);
-                return semi < limit ? semi + 1 : limit;
+                if (t == "=>")
+                {
+                    int semi = AdvanceToTopLevelSemicolon(tokens, i + 1, limit);
+                    return semi < limit ? semi + 1 : limit;
+                }
+                if (t == "{")
+                {
+                    int close = FindMatchingBrace(tokens, i);
+                    return close > i && close < limit ? close + 1 : limit;
+                }
+                if (t == ";")
+                    return i + 1;
             }
-            if (tokens[i].Text == "{")
-            {
-                int close = FindMatchingBrace(tokens, i);
-                return close > i ? close + 1 : limit;
-            }
-            if (tokens[i].Text == ";")
-                return i + 1;
-            if (tokens[i].Text == "(") { SkipBalancedTokens(tokens, ref i, "(", ")"); continue; }
-            if (tokens[i].Text == "[") { SkipBalancedTokens(tokens, ref i, "[", "]"); continue; }
             i++;
         }
         return limit;

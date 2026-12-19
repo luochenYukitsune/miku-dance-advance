@@ -830,6 +830,139 @@ public sealed class YukioriThreeEBoundaryTests
         Assert.Contains("Realtime/ExternalRealtimeBypass.cs -> Timeline.Session.TimelineStaticMethod", result.Violations);
         Assert.Contains("Realtime/ExternalRealtimeBypass.cs -> Timeline.Session.TimelineMethod", result.Violations);
         Assert.Contains("Timeline/ExternalTimelineWithBypass.cs -> Realtime.Session.RealtimeInitProp", result.Violations);
+        Assert.Equal(10, result.Violations.Count);
+    }
+
+    [Fact]
+    public void AcpR2_FiveModuleDagGuard_BlocksParenthesizedLambdaLeakSwitchTuplePatternsChainedWithAndMultiDeclPatterns()
+    {
+        var files = new (string File, LogicalModule Module, string Source)[]
+        {
+            ("Session.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    public Session(System.Func<int, int> fn) { }
+                    public Session() : this(x => x + 1) { }
+
+                    internal int BypassAttempts(int mode, int left, int right, Session? other)
+                    {
+                        System.Action<int> a = (TimelineMethod) => { _ = TimelineMethod; };
+                        TimelineMethod();
+
+                        System.Func<int, int, int> b = (int x, int TimelineProp) => x + TimelineProp;
+                        _ = TimelineProp;
+
+                        int p = mode switch { (TimelineConst) => 2, _ => 3 };
+                        int q = (left, right) switch { (TimelineConstA, TimelineConstB) => 1, _ => 2 };
+
+                        _ = this with { } with { RealtimeChainedWithProp = true };
+                        _ = new Session { } with { RealtimeObjInitWithProp = true };
+                        _ = new Session()! with { RealtimeNewBangWithProp = true };
+                        _ = a;
+                        _ = b;
+                        _ = other;
+                        return p + q;
+                    }
+                }
+                """),
+            ("CleanRuntimeNegativeControl.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    internal int CleanControl(int mode)
+                    {
+                        System.Action<int> blockLambda = (TimelineMethod) => { _ = TimelineMethod; };
+                        System.Func<int, int, int> armLambda = mode switch
+                        {
+                            0 => (TimelineConst, TimelineProp) => TimelineConst + TimelineProp,
+                            _ => (TimelineConstA, TimelineConstB) => TimelineConstA + TimelineConstB
+                        };
+                        using (var TimelineMethodLocal = System.IO.Stream.Null)
+                            Invoke(() => { _ = TimelineMethodLocal; }, TimelineMethodLocal);
+                        _ = blockLambda;
+                        return armLambda(mode, 1);
+                    }
+
+                    private static void Invoke(System.Action action, object? arg) { _ = action; _ = arg; }
+                }
+                """),
+            ("Session.Timeline.cs", LogicalModule.Timeline, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    public Session(string tag) : this(x => x + 1) { }
+                    private const int TimelineConst = 1;
+                    private const int TimelineConstA = 2;
+                    private const int TimelineConstB = 3;
+                    private int TimelineProp { get; set; }
+                    public void TimelineMethod() { }
+                    public void TimelineAfterCtorMethod() { }
+                    public bool TimelineWhenPred() => true;
+                }
+                """),
+            ("Session.Realtime.cs", LogicalModule.Realtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    public bool RealtimeChainedWithProp { get; init; }
+                    public bool RealtimeObjInitWithProp { get; init; }
+                    public bool RealtimeNewBangWithProp { get; init; }
+                }
+                """),
+            ("ExternalRealtimeEdgeBypass.cs", LogicalModule.Realtime, """
+                namespace Yukiori.Application;
+                internal sealed class ExternalRealtimeEdgeBypass
+                {
+                    private Session? first, second;
+                    internal int Run(object? raw)
+                    {
+                        _ = first;
+                        second!.TimelineMethod();
+                        switch (raw)
+                        {
+                            case Session caseSession:
+                                caseSession.TimelineAfterCtorMethod();
+                                break;
+                        }
+                        return raw switch
+                        {
+                            Session whenSession when whenSession.TimelineWhenPred() => 1,
+                            _ => 0
+                        };
+                    }
+                }
+                """),
+            ("ExternalTimelineChainedWithBypass.cs", LogicalModule.Timeline, """
+                namespace Yukiori.Application;
+                internal sealed class ExternalTimelineChainedWithBypass
+                {
+                    private Session? Current { get; }
+                    internal Session MutateA() => Current with { } with { RealtimeChainedWithProp = true };
+                    internal Session MutateB() => new Session { } with { RealtimeObjInitWithProp = true };
+                    internal Session MutateC() => new Session()! with { RealtimeNewBangWithProp = true };
+                }
+                """)
+        };
+
+        var result = EvaluateSyntheticDag(files);
+
+        Assert.DoesNotContain(result.Violations, v => v.Contains("CleanRuntimeNegativeControl.cs", StringComparison.Ordinal));
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineMethod", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineProp", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineConst", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineConstA", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineConstB", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Realtime.Session.RealtimeChainedWithProp", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Realtime.Session.RealtimeObjInitWithProp", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Realtime.Session.RealtimeNewBangWithProp", result.Violations);
+        Assert.Contains("Realtime/ExternalRealtimeEdgeBypass.cs -> Timeline.Session.TimelineMethod", result.Violations);
+        Assert.Contains("Realtime/ExternalRealtimeEdgeBypass.cs -> Timeline.Session.TimelineAfterCtorMethod", result.Violations);
+        Assert.Contains("Realtime/ExternalRealtimeEdgeBypass.cs -> Timeline.Session.TimelineWhenPred", result.Violations);
+        Assert.Contains("Timeline/ExternalTimelineChainedWithBypass.cs -> Realtime.Session.RealtimeChainedWithProp", result.Violations);
+        Assert.Contains("Timeline/ExternalTimelineChainedWithBypass.cs -> Realtime.Session.RealtimeObjInitWithProp", result.Violations);
+        Assert.Contains("Timeline/ExternalTimelineChainedWithBypass.cs -> Realtime.Session.RealtimeNewBangWithProp", result.Violations);
+        Assert.Equal(14, result.Violations.Count);
     }
 
     [Fact]
