@@ -1068,6 +1068,128 @@ public sealed class YukioriThreeEBoundaryTests
     }
 
     [Fact]
+    public void AcpR4_FiveModuleDagGuard_BlocksGenericComparisonBypassPathsAndExternalCaseSwitchAndPatterns()
+    {
+        var files = new (string File, LogicalModule Module, string Source)[]
+        {
+            ("Session.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    internal bool GenericComparisonBypassAttempts(int mode, int a, int b, int[] arr, int idx, int where, int when)
+                    {
+                        // Path A: trailing comma before `> (Const) => true` relational switch arm.
+                        bool pathA = mode switch
+                        {
+                            0 => a < b,
+                            > (TimelineConstPathA) => true,
+                            _ => false
+                        };
+
+                        // Path B: single-element parenthesized expressions and array indexers in comparisons.
+                        Invoke((TimelinePathBParenRhs) => TimelinePathBParenRhs < (mode), TimelinePathBParenRhs > (0));
+                        Invoke((TimelinePathBParenLhs) => TimelinePathBParenLhs < mode, (TimelinePathBParenLhs) > (0));
+                        Invoke((TimelinePathBIndexer) => TimelinePathBIndexer < arr[idx], TimelinePathBIndexer > (0));
+
+                        // Path C: top-level `>>` shift and contextual keyword variables (`where`/`when`).
+                        Invoke((TimelinePathCRightShift) => TimelinePathCRightShift < mode, TimelinePathCRightShift >> 1);
+                        Invoke((TimelinePathCWhereVar) => TimelinePathCWhereVar < mode, TimelinePathCWhereVar > where);
+                        Invoke((TimelinePathCWhenVar) => TimelinePathCWhenVar < mode, TimelinePathCWhenVar > when);
+
+                        return pathA;
+                    }
+
+                    private static void Invoke(System.Func<int, bool> fn, bool arg) { _ = fn; _ = arg; }
+                    private static void Invoke(System.Func<int, bool> fn, int arg) { _ = fn; _ = arg; }
+                }
+                """),
+            ("CleanRuntimeNegativeControl.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    internal void CleanGenericTypeControls()
+                    {
+                        System.Func<int, string> gUnbound =
+                            TimelineConstPathA => FormatType(typeof(System.Collections.Generic.Dictionary<,>), TimelineConstPathA);
+                        System.Func<int, string> gTupleRank =
+                            TimelinePathBParenRhs => Combine<(int, string), int[,]>(TimelinePathBParenRhs);
+                        System.Func<int, string> gNested =
+                            TimelinePathCRightShift => Combine<int, System.Collections.Generic.Dictionary<string, int>>(TimelinePathCRightShift);
+                        System.Func<object, bool> gPatternAnd =
+                            TimelinePathCWhereVar => TimelinePathCWhereVar is System.Collections.Generic.Dictionary<int, string> and not null && Check(TimelinePathCWhereVar);
+
+                        _ = gUnbound;
+                        _ = gTupleRank;
+                        _ = gNested;
+                        _ = gPatternAnd;
+                    }
+
+                    private static string FormatType(System.Type t, int v) => t.Name + v;
+                    private static string Combine<T1, T2>(int v) => v.ToString();
+                    private static bool Check(object o) => o is not null;
+                }
+                """),
+            ("Session.Timeline.cs", LogicalModule.Timeline, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    private const int TimelineConstPathA = 10;
+                    private int TimelinePathBParenRhs { get; set; }
+                    private int TimelinePathBParenLhs { get; set; }
+                    private int TimelinePathBIndexer { get; set; }
+                    private int TimelinePathCRightShift { get; set; }
+                    private int TimelinePathCWhereVar { get; set; }
+                    private int TimelinePathCWhenVar { get; set; }
+                    public void TimelineViaCaseAndPattern() { }
+                    public int TimelineViaSwitchArmAndPattern() => 1;
+                    public void TimelineViaParenIsAndPattern() { }
+                }
+                """),
+            ("ExternalRealtimeAndPatternBypass.cs", LogicalModule.Realtime, """
+                namespace Yukiori.Application;
+                internal sealed class ExternalRealtimeAndPatternBypass
+                {
+                    internal int Run(object? raw)
+                    {
+                        switch (raw)
+                        {
+                            case Session caseAndSession and not null:
+                                caseAndSession.TimelineViaCaseAndPattern();
+                                break;
+                        }
+
+                        int armValue = raw switch
+                        {
+                            Session armAndSession and not null => armAndSession.TimelineViaSwitchArmAndPattern(),
+                            _ => 0
+                        };
+
+                        if (raw is (Session parenAndSession and not null))
+                            parenAndSession.TimelineViaParenIsAndPattern();
+
+                        return armValue;
+                    }
+                }
+                """)
+        };
+
+        var result = EvaluateSyntheticDag(files);
+
+        Assert.DoesNotContain(result.Violations, v => v.Contains("CleanRuntimeNegativeControl.cs", StringComparison.Ordinal));
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineConstPathA", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelinePathBParenRhs", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelinePathBParenLhs", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelinePathBIndexer", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelinePathCRightShift", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelinePathCWhereVar", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelinePathCWhenVar", result.Violations);
+        Assert.Contains("Realtime/ExternalRealtimeAndPatternBypass.cs -> Timeline.Session.TimelineViaCaseAndPattern", result.Violations);
+        Assert.Contains("Realtime/ExternalRealtimeAndPatternBypass.cs -> Timeline.Session.TimelineViaSwitchArmAndPattern", result.Violations);
+        Assert.Contains("Realtime/ExternalRealtimeAndPatternBypass.cs -> Timeline.Session.TimelineViaParenIsAndPattern", result.Violations);
+        Assert.Equal(10, result.Violations.Count);
+    }
+
+    [Fact]
     public void B2_FiveModuleDagGuard_BlocksCrossModuleSameNameOverloadsAndNestedPartialTypes()
     {
         var files = new (string File, LogicalModule Module, string Source)[]

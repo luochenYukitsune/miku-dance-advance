@@ -950,4 +950,141 @@ public sealed class CSharpBoundaryScannerTests
         Assert.Contains("TimelineViaTuplePattern", accessed);
         Assert.DoesNotContain("UnrelatedTupleConstMember", accessed);
     }
+
+    [Fact]
+    public void AcpR4_GenericArgStructuralValidation_RejectsComparisonBypassesAcrossSwitchParensIndexerShiftAndContextualKeywords()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private bool EvalBypassPaths(int mode, int a, int b, int[] arr, int idx, int where, int when, int and, int or)
+                {
+                    // Path A: switch expression arm ending with `< b,` followed by relational pattern `> (Const) => true`.
+                    bool pathA = mode switch
+                    {
+                        0 => a < b,
+                        > (TimelineConstPathA) => true,
+                        _ => false
+                    };
+
+                    // Path B: parenthesized single-value expressions, call expressions, and array indexers inside comparisons across a comma.
+                    Invoke((TimelineCompareParenRhs) => TimelineCompareParenRhs < (mode), TimelineCompareParenRhs > (0));
+                    Invoke((TimelineCompareParenLhs) => TimelineCompareParenLhs < mode, (TimelineCompareParenLhs) > (0));
+                    Invoke((TimelineCompareCallRhs) => TimelineCompareCallRhs < Helper(a, b), TimelineCompareCallRhs > (0));
+                    Invoke((TimelineCompareIndexer) => TimelineCompareIndexer < arr[idx], TimelineCompareIndexer > (0));
+
+                    // Path C: top-level right-shift `>>` and contextual keyword variable names (`where`/`when`/`and`/`or`).
+                    Invoke((TimelineCompareRightShift) => TimelineCompareRightShift < mode, TimelineCompareRightShift >> 1);
+                    Invoke((TimelineCompareWhereVar) => TimelineCompareWhereVar < mode, TimelineCompareWhereVar > where);
+                    Invoke((TimelineCompareWhenVar) => TimelineCompareWhenVar < mode, TimelineCompareWhenVar > when);
+                    Invoke((TimelineCompareAndVar) => TimelineCompareAndVar < mode, TimelineCompareAndVar > and);
+                    Invoke((TimelineCompareOrVar) => TimelineCompareOrVar < mode, TimelineCompareOrVar > or);
+
+                    return pathA;
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        Assert.Contains("TimelineConstPathA", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareParenRhs", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareParenLhs", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareCallRhs", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareIndexer", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareRightShift", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareWhereVar", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareWhenVar", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareAndVar", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareOrVar", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void AcpR4_GenericArgStructuralValidation_PreservesValidUnboundTupleArrayRankNestedAndPatternGenerics()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private void CheckValidGenericSyntax(object raw)
+                {
+                    System.Func<int, string> unbound =
+                        cleanUnboundParam => FormatType(typeof(System.Collections.Generic.Dictionary<,>), cleanUnboundParam);
+                    System.Func<int, string> tupleAndJagged =
+                        cleanTupleGenParam => Combine<(int, string), int[][]>(cleanTupleGenParam);
+                    System.Func<int, string> rankAndNamedTuple =
+                        cleanRankGenParam => Combine<int[,], (string Key, int Value)>(cleanRankGenParam);
+                    System.Func<int, string> nested =
+                        cleanNestedGenParam => Combine<int, System.Collections.Generic.Dictionary<string, int>>(cleanNestedGenParam);
+                    System.Func<object, bool> patternAnd =
+                        cleanPatternGenParam => cleanPatternGenParam is System.Collections.Generic.Dictionary<int, string> and not null && Check(cleanPatternGenParam);
+
+                    _ = raw;
+                    _ = unbound;
+                    _ = tupleAndJagged;
+                    _ = rankAndNamedTuple;
+                    _ = nested;
+                    _ = patternAnd;
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        Assert.DoesNotContain("cleanUnboundParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanTupleGenParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanRankGenParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanNestedGenParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanPatternGenParam", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void AcpR4_NB1_ExternalTypeMemberAccesses_CapturesCaseSwitchArmAndParenthesizedAndPatterns()
+    {
+        const string externalSource = """
+            namespace Yukiori.Application;
+
+            internal sealed class ExternalAndPatternCaller
+            {
+                internal int Run(object? raw, OtherHelper unrelated)
+                {
+                    switch (raw)
+                    {
+                        case SampleSession caseAndSession and not null:
+                            caseAndSession.TimelineViaCaseAndPattern();
+                            break;
+                        case global::Yukiori.Application.SampleSession globalCaseAndSession and not null:
+                            globalCaseAndSession.TimelineViaGlobalCaseAndPattern();
+                            break;
+                    }
+
+                    int armResult = raw switch
+                    {
+                        SampleSession armAndSession and not null => armAndSession.TimelineViaSwitchArmAndPattern(),
+                        _ => 0
+                    };
+
+                    if (raw is (SampleSession parenAndSession and not null))
+                        parenAndSession.TimelineViaParenIsAndPattern();
+
+                    _ = unrelated.UnrelatedAndPatternMember();
+                    return armResult;
+                }
+            }
+            """;
+
+        var extScan = CSharpBoundaryScanner.Parse(externalSource);
+        Assert.True(extScan.ExternalTypeMemberAccesses.TryGetValue("SampleSession", out var accessed),
+            "Expected SampleSession entries in ExternalTypeMemberAccesses.");
+        Assert.Contains("TimelineViaCaseAndPattern", accessed);
+        Assert.Contains("TimelineViaGlobalCaseAndPattern", accessed);
+        Assert.Contains("TimelineViaSwitchArmAndPattern", accessed);
+        Assert.Contains("TimelineViaParenIsAndPattern", accessed);
+        Assert.DoesNotContain("UnrelatedAndPatternMember", accessed);
+    }
 }

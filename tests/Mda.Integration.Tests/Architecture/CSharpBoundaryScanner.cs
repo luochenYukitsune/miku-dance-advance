@@ -1585,59 +1585,132 @@ internal static class CSharpBoundaryScanner
         if (!prev.IsVerbatim && CSharpKeywords.Contains(prev.Text) && !TypeSyntaxKeywords.Contains(prev.Text))
             return false;
 
-        int angleDepth = 1;
-        int parenDepth = 0;
-        int bracketDepth = 0;
+        // Track nested generic `<...>`, tuple `(...)`, and array-rank `[...]` frames.
+        var stack = new List<(char Kind, bool HasItem, bool SeenNonEmpty, bool HasComma)>(4)
+        {
+            ('<', false, false, false)
+        };
+
         for (int k = openAngle + 1; k < limit; k++)
         {
             var tok = tokens[k];
             string t = tok.Text;
+            var top = stack[^1];
+
+            // Inside array rank specifier `[...]`, only commas and closing `]` are valid (rejects indexers like `arr[idx]`).
+            if (top.Kind == '[')
+            {
+                if (t == ",") continue;
+                if (t == "]")
+                {
+                    stack.RemoveAt(stack.Count - 1);
+                    continue;
+                }
+                return false;
+            }
+
             if (t == "<")
             {
-                angleDepth++;
+                if (!top.HasItem)
+                    return false;
+                var prevTok = tokens[k - 1];
+                if (prevTok.Kind != TokenKind.Identifier && prevTok.Text != "*")
+                    return false;
+                stack.Add(('<', false, false, false));
                 continue;
             }
+
             if (t == ">")
             {
-                angleDepth--;
-                if (angleDepth == 0)
+                if (top.Kind != '<')
+                    return false;
+                // Reject empty `<>` and trailing comma after a non-empty argument (`a < b, >`),
+                // while preserving legal unbound generics such as `Dictionary<,>`.
+                if ((!top.HasItem && !top.HasComma) || (top.SeenNonEmpty && !top.HasItem))
+                    return false;
+                stack.RemoveAt(stack.Count - 1);
+                if (stack.Count == 0)
                 {
-                    if (parenDepth != 0 || bracketDepth != 0)
-                        return false;
                     closeAngle = k;
                     return true;
                 }
                 continue;
             }
-            if (t == "(") { parenDepth++; continue; }
+
+            if (t == "(")
+            {
+                // Tuple types only start an argument/element; `Foo(a, b)` after a type token is a call expression.
+                if (top.HasItem || (top.Kind == '<' && top.HasComma && !top.SeenNonEmpty))
+                    return false;
+                stack[^1] = (top.Kind, true, true, top.HasComma);
+                stack.Add(('(', false, false, false));
+                continue;
+            }
+
             if (t == ")")
             {
-                if (parenDepth == 0) return false;
-                parenDepth--;
+                // Parenthesized type syntax inside generic arguments must be a tuple type with >= 2 elements.
+                if (top.Kind != '(' || !top.HasComma || !top.HasItem)
+                    return false;
+                stack.RemoveAt(stack.Count - 1);
                 continue;
             }
-            if (t == "[") { bracketDepth++; continue; }
-            if (t == "]")
+
+            if (t == "[")
             {
-                if (bracketDepth == 0) return false;
-                bracketDepth--;
+                if (!top.HasItem)
+                    return false;
+                stack.Add(('[', false, false, false));
                 continue;
             }
+
+            if (t == "]")
+                return false;
+
+            if (t == ",")
+            {
+                if (top.Kind == '<')
+                {
+                    if (top.HasItem)
+                        stack[^1] = ('<', false, true, true);
+                    else if (!top.SeenNonEmpty)
+                        stack[^1] = ('<', false, false, true);
+                    else
+                        return false;
+                    continue;
+                }
+
+                // Tuple element separator inside `(...)`.
+                if (!top.HasItem)
+                    return false;
+                stack[^1] = ('(', false, true, true);
+                continue;
+            }
+
             if (tok.Kind == TokenKind.Identifier)
             {
                 if (!tok.IsVerbatim && CSharpKeywords.Contains(t) && !TypeSyntaxKeywords.Contains(t))
                     return false;
+                if (top.Kind == '<' && top.HasComma && !top.SeenNonEmpty)
+                    return false;
+                stack[^1] = (top.Kind, true, true, top.HasComma);
                 continue;
             }
-            if (tok.Kind == TokenKind.Symbol && t is "." or "::" or "?" or "*" or ",")
+
+            if (tok.Kind == TokenKind.Symbol && t is "." or "::" or "?" or "*")
+            {
+                if (!top.HasItem)
+                    return false;
                 continue;
+            }
 
             return false;
         }
         return false;
     }
 
-    private static bool TryFindGenericArgCloseInScan(List<Token> tokens, int openAngle, int limit, out int closeAngle)
+    private static bool TryFindGenericArgCloseInScan(
+        List<Token> tokens, int openAngle, int limit, bool inGenericContext, out int closeAngle)
     {
         if (!TryFindGenericArgClose(tokens, openAngle, limit, out closeAngle))
             return false;
@@ -1649,18 +1722,22 @@ internal static class CSharpBoundaryScanner
         var after = tokens[next];
         if (after.Kind == TokenKind.Symbol)
         {
+            if (after.Text == ">")
+                return inGenericContext;
+
             return after.Text is "(" or ")" or "[" or "]" or "{" or "}"
-                or "." or "," or ";" or ":" or "?" or "??" or ">"
+                or "." or "," or ";" or ":" or "?" or "??"
                 or "==" or "!=" or "&&" or "||" or "&" or "|" or "^" or "*" or "=>";
         }
 
         if (after.Kind == TokenKind.Identifier)
         {
-            if (!after.IsVerbatim && after.Text is "and" or "or" or "when" or "is" or "as" or "where")
+            if (!after.IsVerbatim && after.Text is "is" or "as")
                 return true;
 
-            // `Generic<T1, T2> varName` is only valid when the type itself begins at a declaration or pattern boundary,
-            // never after an expression operator such as `=>` (prevents `a < b, c > d` comparisons from looking generic).
+            // `Generic<T1, T2> varName` and contextual pattern/clause keywords (`and`/`or`/`when`/`where`)
+            // are only valid when the type itself begins at a declaration or pattern boundary,
+            // never after an expression operator such as `=>` (prevents `a < b, c > d` / `a < b, c > where` comparisons from looking generic).
             int typeHead = openAngle - 1;
             while (typeHead >= 2 && tokens[typeHead - 1].Text is "." or "::"
                 && tokens[typeHead - 2].Kind == TokenKind.Identifier)
@@ -2002,7 +2079,7 @@ internal static class CSharpBoundaryScanner
                 continue;
             }
 
-            if (t == "<" && TryFindGenericArgCloseInScan(tokens, k, end, out int genericClose))
+            if (t == "<" && TryFindGenericArgCloseInScan(tokens, k, end, genericCloseStack.Count > 0, out int genericClose))
             {
                 if (genericCloseStack.Count == 0 || genericClose < genericCloseStack.Peek())
                     genericCloseStack.Push(genericClose);
@@ -2452,10 +2529,11 @@ internal static class CSharpBoundaryScanner
                 if (next < tokens.Count && tokens[next].Kind == TokenKind.Identifier
                     && (!CSharpKeywords.Contains(tokens[next].Text) || tokens[next].IsVerbatim))
                 {
+                    bool afterVarIsKeyword = next + 1 < tokens.Count && !tokens[next + 1].IsVerbatim;
                     string afterVar = next + 1 < tokens.Count ? tokens[next + 1].Text : string.Empty;
-                    bool isPatternVar = afterVar == "when"
+                    bool isPatternVar = (afterVarIsKeyword && afterVar is "when" or "and")
                         || (afterVar == ":" && IsPrecededByKeywordBeforeType(tokens, i, "case"))
-                        || ((afterVar is "?" or "and") && IsPrecededByKeywordBeforeType(tokens, i, "is"));
+                        || (afterVar == "?" && IsPrecededByKeywordBeforeType(tokens, i, "is"));
                     if (isPatternVar || afterVar is "," or ")" or ";" or "=" or "in" or "{" or "=>" or "&&" or "||")
                     {
                         string resolvedType = ResolveAlias(tok.Text, aliasToType);
