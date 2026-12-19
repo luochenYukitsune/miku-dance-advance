@@ -1,0 +1,127 @@
+{
+  "canonicalVectors": [
+    {
+      "name": "empty_object",
+      "inputJson": "{}",
+      "expectedCanonicalJson": "{}",
+      "expectedSha256Hex": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "name": "key_sorting_ascii",
+      "inputJson": "{\"z\":1,\"a\":2,\"m\":3}",
+      "expectedCanonicalJson": "{\"a\":2,\"m\":3,\"z\":1}",
+      "expectedSha256Hex": "ebba85cfdc0a724b6cc327ecc545faeb38b9fe02eca603b430eb872f5cf75370"
+    },
+    {
+      "name": "utf16_surrogate_vs_bmp_private_use",
+      "inputJson": "{\"\":1,\"😀\":2,\"a\":3}",
+      "expectedCanonicalJson": "{\"a\":3,\"😀\":2,\"\":1}",
+      "expectedSha256Hex": "84495633024b0992798250783e7ccb01ab2875649ab22f353f14c0d6a8389fc2"
+    },
+    {
+      "name": "number_zero_variants",
+      "inputJson": "{\"negZero\":-0,\"negZeroFrac\":-0.000,\"expZero\":0e99,\"negExpZero\":-0.0e-12}",
+      "expectedCanonicalJson": "{\"expZero\":0,\"negExpZero\":0,\"negZero\":0,\"negZeroFrac\":0}",
+      "expectedSha256Hex": "61ba10fddef1288910dcbe619b265b14137a13e2142d21c77034f53c2286df42"
+    },
+    {
+      "name": "number_fixed_point_boundaries",
+      "inputJson": "{\"minFixed\":1e-6,\"belowFixed\":1e-7,\"maxFixed\":1e20,\"aboveFixed\":1e21,\"expPlus\":1.25e+23,\"small\":0.0000005,\"trim\":42.5000,\"highPrec\":123456789012345678901234567890.000100}",
+      "expectedCanonicalJson": "{\"aboveFixed\":1e21,\"belowFixed\":1e-7,\"expPlus\":1.25e23,\"highPrec\":1.234567890123456789012345678900001e29,\"maxFixed\":100000000000000000000,\"minFixed\":0.000001,\"small\":5e-7,\"trim\":42.5}",
+      "expectedSha256Hex": "c8fa3d4d30d8833df9d64e9f58a6947c514c8c6bbd85d05bfd1c3a62899d2cf6"
+    },
+    {
+      "name": "string_escapes_and_unicode",
+      "inputJson": "{\"ctrl\":\"\\u0000\\u0008\\u0009\\u000a\\u000c\\u000d\\u001f\",\"slash\":\"\\\\/\\\"\",\"cjk\":\"初音ミク\",\"emoji\":\"\\ud83d\\ude80\"}",
+      "expectedCanonicalJson": "{\"cjk\":\"初音ミク\",\"ctrl\":\"\\u0000\\b\\t\\n\\f\\r\\u001f\",\"emoji\":\"🚀\",\"slash\":\"\\\\/\\\"\"}",
+      "expectedSha256Hex": "163381db1dedd58530786c9adf29f61e1cf22c44dce162de24da22899211d9b1"
+    },
+    {
+      "name": "nested_mixed",
+      "inputJson": "{\"b\":[true,false,null,-12.3400,{\"y\":1,\"x\":2}],\"a\":{\"\":0}}",
+      "expectedCanonicalJson": "{\"a\":{\"\":0},\"b\":[true,false,null,-12.34,{\"x\":2,\"y\":1}]}",
+      "expectedSha256Hex": "9a9ff30c94c53ae0b4343a9be3fb156639e08a836fa23cba6f8e06a82944437c"
+    }
+  ],
+  "requestHashVectors": [
+    {
+      "name": "transform_with_revision",
+      "protocolVersion": "1.0",
+      "commandName": "character.transform",
+      "documentId": "doc-42",
+      "expectedRevision": 7,
+      "payloadJson": "{\"position\":[1.0,2.5,-0.0],\"objectId\":\"00000000-0000-0000-0000-000000000001\"}",
+      "expectedRequestHash": "35adae696e1ed8ab7dd38f99f520bfefc304700529e1e1442ee415164d7a1e10"
+    },
+    {
+      "name": "snapshot_null_doc_and_rev",
+      "protocolVersion": "1.0",
+      "commandName": "scene.snapshot",
+      "documentId": null,
+      "expectedRevision": null,
+      "payloadJson": "{}",
+      "expectedRequestHash": "f1e2dd1d54c482848384dff1b694dd0b319ea9c3fa28f0d317f9b9ca2cf13faf"
+    },
+    {
+      "name": "unicode_key_order_request",
+      "protocolVersion": "1.0",
+      "commandName": "scene.settings.update",
+      "documentId": "doc-utf16",
+      "expectedRevision": 0,
+      "payloadJson": "{\"\":1.00,\"😀\":1e-7}",
+      "expectedRequestHash": "d0664e2788900ed10e032b18a663c5d351b2f7631f46535ec438ee1cfe472909"
+    }
+  ],
+  "invalidVectors": [
+    {
+      "name": "duplicate_key_plain",
+      "inputJson": "{\"a\":1,\"a\":2}",
+      "expectedErrorCode": "DuplicateJsonKey"
+    },
+    {
+      "name": "duplicate_key_escaped",
+      "inputJson": "{\"a\":1,\"\\u0061\":2}",
+      "expectedErrorCode": "DuplicateJsonKey"
+    },
+    {
+      "name": "trailing_comma",
+      "inputJson": "{\"a\":1,}",
+      "expectedErrorCode": "InvalidPayload"
+    },
+    {
+      "name": "nan_literal",
+      "inputJson": "{\"a\":NaN}",
+      "expectedErrorCode": "InvalidPayload"
+    },
+    {
+      "name": "infinity_literal",
+      "inputJson": "{\"a\":Infinity}",
+      "expectedErrorCode": "InvalidPayload"
+    },
+    {
+      "name": "unpaired_high_surrogate_escape",
+      "inputJson": "{\"s\":\"\\ud800\"}",
+      "expectedErrorCode": "InvalidPayload"
+    },
+    {
+      "name": "unpaired_low_surrogate_escape",
+      "inputJson": "{\"s\":\"\\udc00\"}",
+      "expectedErrorCode": "InvalidPayload"
+    },
+    {
+      "name": "leading_zero_number",
+      "inputJson": "{\"n\":01}",
+      "expectedErrorCode": "InvalidPayload"
+    },
+    {
+      "name": "trailing_tokens",
+      "inputJson": "{}{}",
+      "expectedErrorCode": "InvalidPayload"
+    },
+    {
+      "name": "empty_json",
+      "inputJson": "",
+      "expectedErrorCode": "InvalidPayload"
+    }
+  ]
+}
