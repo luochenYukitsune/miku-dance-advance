@@ -5,12 +5,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Numerics;
 using Xunit;
-using Yukiori.Application.Interchange;
 using Yukiori.Formats;
+using Yukiori.Formats.Interchange;
 
-namespace Yukiori.Application.Tests;
+namespace Yukiori.Formats.Tests;
 
 public sealed class NeutralMeshConversionCoreTests
 {
@@ -422,25 +423,26 @@ public sealed class NeutralMeshConversionCoreTests
     }
 
     [Fact]
-    public void LegacyNeutralImportedMesh_NonPositionMorphIsReportedLostNotCoercedToPosition()
+    public void NonPositionMorphWithUnmappedSourcePayload_IsReportedLostNotCoercedToPosition()
     {
-        var legacyMesh = new NeutralImportedMesh(
-            "LegacyAvatar",
+        var input = new NeutralMeshConversionInput(
+            "UnmappedMorphAvatar",
             [
-                new NeutralImportedVertex(Vector3.Zero, Vector3.UnitZ, Vector2.Zero),
-                new NeutralImportedVertex(Vector3.UnitX, Vector3.UnitZ, Vector2.UnitX),
-                new NeutralImportedVertex(Vector3.UnitY, Vector3.UnitZ, Vector2.UnitY)
+                new NeutralMeshVertex(Vector3.Zero, Vector3.UnitZ, Vector2.Zero),
+                new NeutralMeshVertex(Vector3.UnitX, Vector3.UnitZ, Vector2.UnitX),
+                new NeutralMeshVertex(Vector3.UnitY, Vector3.UnitZ, Vector2.UnitY)
             ],
             [0, 1, 2],
-            [new NeutralImportedMaterial("Body", Vector4.One, Vector3.Zero, 5f, new Vector3(0.5f))],
+            [CreateMaterial("Body", Vector4.One)],
             [],
-            [new NeutralImportedBone("Root", -1, Vector3.Zero)],
+            Bones: [new NeutralMeshBone("Root", -1, Vector3.Zero)],
+            Morphs:
             [
-                new NeutralImportedMorph("BlinkPos", 2, (byte)PmxMorphType.Position, new Dictionary<int, Vector3> { [0] = new Vector3(0, -0.1f, 0) }),
-                new NeutralImportedMorph("HeadBoneMorph", 3, (byte)PmxMorphType.Bone, new Dictionary<int, Vector3> { [1] = new Vector3(0, 0.2f, 0) })
+                NeutralMeshMorph.CreatePosition("BlinkPos", 2, [new PmxMorph.PositionOffset(0, new Vector3(0, -0.1f, 0))]),
+                new NeutralMeshMorph("HeadBoneMorph", 3, (byte)PmxMorphType.Bone, HasUnmappedSourcePayload: true)
             ]);
 
-        var result = NeutralMeshConversionCore.ConvertToPmx(legacyMesh);
+        var result = NeutralMeshConversionCore.ConvertToPmx(input);
         PmxModel pmx = RoundtripPmx(result.Package.Model);
 
         var keptMorph = Assert.Single(pmx.Morphs);
@@ -588,9 +590,9 @@ public sealed class NeutralMeshConversionCoreTests
             ],
             Textures:
             [
-                new NeutralImportedTexture("albedo", 1, 1, NeutralImportedPixelFormat.Rgba8Unorm, rgbaTex),
-                new NeutralImportedTexture("sphere", 1, 1, NeutralImportedPixelFormat.Rgba8Unorm, sphereTex),
-                new NeutralImportedTexture("hdr_ramp", 1, 1, NeutralImportedPixelFormat.Rgba16Float, hdrHalfTex)
+                new NeutralMeshTexture("albedo", 1, 1, NeutralPixelFormat.Rgba8Unorm, rgbaTex),
+                new NeutralMeshTexture("sphere", 1, 1, NeutralPixelFormat.Rgba8Unorm, sphereTex),
+                new NeutralMeshTexture("hdr_ramp", 1, 1, NeutralPixelFormat.Rgba16Float, hdrHalfTex)
             ],
             Bones: bones,
             DisplayFrames: displayFrames,
@@ -730,38 +732,36 @@ public sealed class NeutralMeshConversionCoreTests
     }
 
     [Fact]
-    public void DisplayFrameMorphTargetsAndLegacyMeshWithSubmeshes_RemapAndRoundtripCleanly()
+    public void DisplayFrameMorphTargetsAndMultiMaterialSubmeshes_RemapAndRoundtripCleanly()
     {
-        var legacyMesh = new NeutralImportedMesh(
-            "LegacyMultiMat",
+        var inputWithDisplayFrame = new NeutralMeshConversionInput(
+            Name: "MultiMatDisplayFrame",
+            Vertices:
             [
-                new NeutralImportedVertex(new Vector3(0, 0, 0), Vector3.UnitZ, Vector2.Zero, [0], [1f]),
-                new NeutralImportedVertex(new Vector3(1, 0, 0), Vector3.UnitZ, Vector2.UnitX, [0], [1f]),
-                new NeutralImportedVertex(new Vector3(0, 1, 0), Vector3.UnitZ, Vector2.UnitY, [0], [1f]),
-                new NeutralImportedVertex(new Vector3(1, 1, 0), Vector3.UnitZ, Vector2.One, [0], [1f])
+                new NeutralMeshVertex(new Vector3(0, 0, 0), Vector3.UnitZ, Vector2.Zero, [0], [1f]),
+                new NeutralMeshVertex(new Vector3(1, 0, 0), Vector3.UnitZ, Vector2.UnitX, [0], [1f]),
+                new NeutralMeshVertex(new Vector3(0, 1, 0), Vector3.UnitZ, Vector2.UnitY, [0], [1f]),
+                new NeutralMeshVertex(new Vector3(1, 1, 0), Vector3.UnitZ, Vector2.One, [0], [1f])
             ],
-            [0, 1, 2, 2, 1, 3],
+            Indices: [0, 1, 2, 2, 1, 3],
+            Materials:
             [
-                new NeutralImportedMaterial("Upper", Vector4.One, Vector3.Zero, 5f, new Vector3(0.5f)),
-                new NeutralImportedMaterial("Lower", new Vector4(0.8f, 0.8f, 0.9f, 1f), Vector3.Zero, 5f, new Vector3(0.5f))
+                new NeutralMeshMaterial("Upper", Vector4.One, Vector3.Zero, 5f, new Vector3(0.5f)),
+                new NeutralMeshMaterial("Lower", new Vector4(0.8f, 0.8f, 0.9f, 1f), Vector3.Zero, 5f, new Vector3(0.5f))
             ],
-            [],
-            [new NeutralImportedBone("Root", -1, Vector3.Zero, true, true)],
-            [
-                new NeutralImportedMorph("UnsupportedBoneMorph", 3, (byte)PmxMorphType.Bone),
-                new NeutralImportedMorph("ValidPosMorph", 2, (byte)PmxMorphType.Position, new Dictionary<int, Vector3> { [0] = new Vector3(0, 0.05f, 0) })
-            ]);
-
-        var baseInput = NeutralMeshConversionCore.FromLegacyMesh(
-            legacyMesh,
-            submeshes:
+            Textures: [],
+            Submeshes:
             [
                 new SubmeshMaterialRange(0, 0, 3),
                 new SubmeshMaterialRange(1, 3, 3)
-            ]);
-        var inputWithDisplayFrame = baseInput with
-        {
-            DisplayFrames =
+            ],
+            Bones: [new NeutralMeshBone("Root", -1, Vector3.Zero, true, true)],
+            Morphs:
+            [
+                new NeutralMeshMorph("UnsupportedBoneMorph", 3, (byte)PmxMorphType.Bone, HasUnmappedSourcePayload: true),
+                NeutralMeshMorph.CreatePosition("ValidPosMorph", 2, [new PmxMorph.PositionOffset(0, new Vector3(0, 0.05f, 0))])
+            ],
+            DisplayFrames:
             [
                 new PmxDisplayFrame
                 {
@@ -774,8 +774,7 @@ public sealed class NeutralMeshConversionCoreTests
                         new PmxDisplayTarget(PmxDisplayTargetType.Morph, 1)  // surviving morph -> remapped to 0
                     ]
                 }
-            ]
-        };
+            ]);
 
         var result = NeutralMeshConversionCore.ConvertToPmx(inputWithDisplayFrame);
         PmxModel pmx = RoundtripPmx(result.Package.Model);
@@ -1203,6 +1202,214 @@ public sealed class NeutralMeshConversionCoreTests
         Assert.Equal(2, roundtripped.Bones.Count);
         Assert.Equal(1, roundtripped.Bones[0].ParentIndex);
         Assert.Equal(-1, roundtripped.Bones[1].ParentIndex);
+    }
+
+    [Fact]
+    public void EndToEndStagePackageToDirectory_WritesReloadablePmxAndValidDecodablePngsAcrossAllPixelFormats()
+    {
+        byte[] rgba8 =
+        [
+            255, 10, 20, 255,   0, 200, 100, 128,
+            50, 60, 70, 255,    240, 250, 255, 64
+        ];
+        byte[] r8 = [0, 128, 255, 42];
+        byte[] rgba16F = new byte[8];
+        BinaryPrimitives.WriteHalfLittleEndian(rgba16F.AsSpan(0, 2), (Half)1.0f);
+        BinaryPrimitives.WriteHalfLittleEndian(rgba16F.AsSpan(2, 2), (Half)0.5f);
+        BinaryPrimitives.WriteHalfLittleEndian(rgba16F.AsSpan(4, 2), (Half)0.0f);
+        BinaryPrimitives.WriteHalfLittleEndian(rgba16F.AsSpan(6, 2), (Half)1.0f);
+        byte[] rgba32F = new byte[16];
+        BinaryPrimitives.WriteSingleLittleEndian(rgba32F.AsSpan(0, 4), 0.25f);
+        BinaryPrimitives.WriteSingleLittleEndian(rgba32F.AsSpan(4, 4), 0.75f);
+        BinaryPrimitives.WriteSingleLittleEndian(rgba32F.AsSpan(8, 4), 1.5f);   // clamps to 255
+        BinaryPrimitives.WriteSingleLittleEndian(rgba32F.AsSpan(12, 4), -0.5f); // clamps to 0
+
+        var input = new NeutralMeshConversionInput(
+            Name: "StagedHeadlessActor",
+            Vertices:
+            [
+                new NeutralMeshVertex(new Vector3(0, 0, 0), Vector3.UnitZ, new Vector2(0, 0), [0], [1f]),
+                new NeutralMeshVertex(new Vector3(1, 0, 0), Vector3.UnitZ, new Vector2(1, 0), [0, 1], [0.4f, 0.6f]),
+                new NeutralMeshVertex(new Vector3(0, 1, 0), Vector3.UnitZ, new Vector2(0, 1), [1], [1f]),
+                new NeutralMeshVertex(new Vector3(1, 1, 0), Vector3.UnitZ, new Vector2(1, 1), [0, 1], [0.2f, 0.8f])
+            ],
+            Indices: [0, 1, 2, 2, 1, 3],
+            Materials:
+            [
+                new NeutralMeshMaterial("Face", new Vector4(1f, 0.9f, 0.85f, 1f), new Vector3(0.2f), 8f, new Vector3(0.5f), DiffuseTextureIndex: 0),
+                new NeutralMeshMaterial("Hair", new Vector4(0.3f, 0.4f, 0.9f, 1f), new Vector3(0.5f), 16f, new Vector3(0.3f), DiffuseTextureIndex: 1, SphereTextureIndex: 2, SphereMode: PmxSphereMode.Add, ToonTextureIndex: 3)
+            ],
+            Textures:
+            [
+                new NeutralMeshTexture("albedo", 2, 2, NeutralPixelFormat.Rgba8Unorm, rgba8),
+                new NeutralMeshTexture("mask", 2, 2, NeutralPixelFormat.R8Unorm, r8),
+                new NeutralMeshTexture("hdr16", 1, 1, NeutralPixelFormat.Rgba16Float, rgba16F),
+                new NeutralMeshTexture("hdr32", 1, 1, NeutralPixelFormat.Rgba32Float, rgba32F)
+            ],
+            Submeshes:
+            [
+                new SubmeshMaterialRange(0, 0, 3),
+                new SubmeshMaterialRange(1, 3, 3)
+            ],
+            Bones:
+            [
+                new NeutralMeshBone("Root", -1, Vector3.Zero, true, true),
+                new NeutralMeshBone("Head", 0, new Vector3(0, 1.5f, 0), true, false)
+            ],
+            Morphs:
+            [
+                NeutralMeshMorph.CreatePosition("Smile", 3, [new PmxMorph.PositionOffset(1, new Vector3(0, 0.05f, 0))])
+            ]);
+
+        var result = NeutralMeshConversionCore.ConvertToPmx(input);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "yukiori-formats-stage-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string pmxPath = NeutralMeshConversionCore.StagePackageToDirectory(result.Package, tempDir);
+            Assert.True(File.Exists(pmxPath));
+
+            // Reload real staged PMX from disk and assert full observable geometry/material/bone/morph/texture integrity
+            PmxModel reloaded;
+            using (var fs = File.OpenRead(pmxPath))
+                reloaded = PmxReader.Read(fs);
+
+            Assert.Equal("StagedHeadlessActor", reloaded.Name);
+            Assert.Equal(4, reloaded.Vertices.Count);
+            Assert.Equal(2, reloaded.Faces.Count);
+            Assert.Equal(2, reloaded.Bones.Count);
+            Assert.Equal("Head", reloaded.Bones[1].Name);
+            Assert.Equal(new Vector3(0, 1.5f, 0), reloaded.Bones[1].Position);
+            Assert.Equal(0, reloaded.Bones[1].ParentIndex);
+            Assert.Equal(2, reloaded.Materials.Count);
+            Assert.Equal(3, reloaded.Materials[0].FaceVertexCount);
+            Assert.Equal(0, reloaded.Materials[0].TextureIndex);
+            Assert.Equal(3, reloaded.Materials[1].FaceVertexCount);
+            Assert.Equal(1, reloaded.Materials[1].TextureIndex);
+            Assert.Equal(2, reloaded.Materials[1].SphereTextureIndex);
+            Assert.Equal(3, reloaded.Materials[1].ToonTextureIndex);
+            Assert.Equal(4, reloaded.Textures.Count);
+            Assert.Single(reloaded.Morphs);
+            Assert.Equal("Smile", reloaded.Morphs[0].Name);
+
+            // Validate every staged PNG file on disk: signature, chunk CRCs, IHDR, zlib IDAT pixel roundtrip, IEND
+            (int W, int H, byte[] Pixels) png0 = DecodeAndVerifyPng(File.ReadAllBytes(Path.Combine(tempDir, reloaded.Textures[0])));
+            Assert.Equal((2, 2), (png0.W, png0.H));
+            Assert.Equal(rgba8, png0.Pixels);
+
+            (int W, int H, byte[] Pixels) png1 = DecodeAndVerifyPng(File.ReadAllBytes(Path.Combine(tempDir, reloaded.Textures[1])));
+            Assert.Equal((2, 2), (png1.W, png1.H));
+            Assert.Equal(
+                new byte[] { 0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255, 42, 42, 42, 255 },
+                png1.Pixels);
+
+            (int W, int H, byte[] Pixels) png2 = DecodeAndVerifyPng(File.ReadAllBytes(Path.Combine(tempDir, reloaded.Textures[2])));
+            Assert.Equal((1, 1), (png2.W, png2.H));
+            Assert.Equal(new byte[] { 255, 128, 0, 255 }, png2.Pixels);
+
+            (int W, int H, byte[] Pixels) png3 = DecodeAndVerifyPng(File.ReadAllBytes(Path.Combine(tempDir, reloaded.Textures[3])));
+            Assert.Equal((1, 1), (png3.W, png3.H));
+            Assert.Equal(new byte[] { 64, 191, 255, 0 }, png3.Pixels);
+
+            // Float textures emit Approximated diagnostic with count = 2
+            var texApprox = Assert.Single(result.Diagnostics.Entries, static e => e.Code == ConversionDiagnosticCodes.TexturePrecisionApproximated);
+            Assert.Equal(ConversionFidelity.Approximated, texApprox.Fidelity);
+            Assert.Equal(2, texApprox.AffectedCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+
+        // Direct NeutralRgba8PngEncoder validation guards
+        Assert.Throws<ArgumentOutOfRangeException>(() => NeutralRgba8PngEncoder.Encode(0, 1, []));
+        Assert.Throws<ArgumentOutOfRangeException>(() => NeutralRgba8PngEncoder.Encode(1, 0, []));
+        Assert.Throws<ArgumentException>(() => NeutralRgba8PngEncoder.Encode(2, 2, new byte[4]));
+    }
+
+    private static (int Width, int Height, byte[] RgbaPixels) DecodeAndVerifyPng(byte[] png)
+    {
+        ReadOnlySpan<byte> expectedSig = [137, 80, 78, 71, 13, 10, 26, 10];
+        Assert.True(png.Length >= 33, "PNG too short.");
+        Assert.True(png.AsSpan(0, 8).SequenceEqual(expectedSig), "Invalid PNG signature.");
+
+        int offset = 8;
+        int width = 0, height = 0;
+        bool sawIhdr = false, sawIdat = false, sawIend = false;
+        using var idatCompressed = new MemoryStream();
+
+        while (offset < png.Length)
+        {
+            int length = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(offset, 4));
+            ReadOnlySpan<byte> type = png.AsSpan(offset + 4, 4);
+            ReadOnlySpan<byte> data = png.AsSpan(offset + 8, length);
+            uint storedCrc = BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(offset + 8 + length, 4));
+            uint computedCrc = ComputeCrc32(type, data);
+            Assert.Equal(computedCrc, storedCrc);
+
+            if (type.SequenceEqual("IHDR"u8))
+            {
+                sawIhdr = true;
+                Assert.Equal(13, length);
+                width = BinaryPrimitives.ReadInt32BigEndian(data[..4]);
+                height = BinaryPrimitives.ReadInt32BigEndian(data.Slice(4, 4));
+                Assert.Equal(8, data[8]); // 8-bit depth
+                Assert.Equal(6, data[9]); // RGBA color type
+            }
+            else if (type.SequenceEqual("IDAT"u8))
+            {
+                sawIdat = true;
+                idatCompressed.Write(data);
+            }
+            else if (type.SequenceEqual("IEND"u8))
+            {
+                sawIend = true;
+                Assert.Equal(0, length);
+                offset += 12;
+                break;
+            }
+
+            offset += 12 + length;
+        }
+
+        Assert.True(sawIhdr && sawIdat && sawIend, "PNG must contain IHDR, IDAT, and IEND chunks.");
+        Assert.Equal(png.Length, offset);
+
+        idatCompressed.Position = 0;
+        using var zlib = new ZLibStream(idatCompressed, CompressionMode.Decompress);
+        using var rawScanlines = new MemoryStream();
+        zlib.CopyTo(rawScanlines);
+        byte[] scanlines = rawScanlines.ToArray();
+
+        int rowBytes = width * 4;
+        Assert.Equal(height * (1 + rowBytes), scanlines.Length);
+        byte[] pixels = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+        {
+            Assert.Equal(0, scanlines[y * (1 + rowBytes)]); // None filter
+            Buffer.BlockCopy(scanlines, y * (1 + rowBytes) + 1, pixels, y * rowBytes, rowBytes);
+        }
+
+        return (width, height, pixels);
+    }
+
+    private static uint ComputeCrc32(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+    {
+        uint crc = uint.MaxValue;
+        foreach (byte b in type)
+        {
+            crc ^= b;
+            for (int i = 0; i < 8; i++)
+                crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0u : 0xedb88320u);
+        }
+        foreach (byte b in data)
+        {
+            crc ^= b;
+            for (int i = 0; i < 8; i++)
+                crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0u : 0xedb88320u);
+        }
+        return ~crc;
     }
 
     private static NeutralMeshVertex[] CreateQuadStripVertices(int count)

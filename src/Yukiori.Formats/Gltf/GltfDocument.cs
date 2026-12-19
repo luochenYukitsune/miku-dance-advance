@@ -176,6 +176,36 @@ public sealed record GltfWriteOptions
     }
 }
 
+/// <summary>Outcome of bounded header-only GLB Chunk 0 / glTF JSON payload extraction.</summary>
+public enum GltfJsonChunkReadStatus
+{
+    Ok = 0,
+    Empty = 1,
+    InvalidSignature = 2,
+    UnsupportedVersion = 3,
+    TruncatedData = 4,
+    BudgetExceeded = 5,
+    MalformedJson = 6,
+}
+
+/// <summary>Bounded GLB Chunk 0 or standalone glTF JSON payload extracted without reading trailing BIN buffers.</summary>
+public sealed record GltfJsonChunkReadResult
+{
+    public required GltfJsonChunkReadStatus Status { get; init; }
+    public GltfContainerFormat? ContainerFormat { get; init; }
+    public ReadOnlyMemory<byte> JsonBytes { get; init; }
+    public string? ErrorMessage { get; init; }
+
+    public bool IsSuccess => Status == GltfJsonChunkReadStatus.Ok;
+}
+
+/// <summary>Lightweight glTF 2.0 root <c>asset</c> header fields preserving explicit null when omitted.</summary>
+public sealed record GltfHeaderAsset(
+    string? Version = null,
+    string? MinVersion = null,
+    string? Generator = null,
+    string? Copyright = null);
+
 /// <summary>Preserved unknown GLB chunk for lossless passthrough.</summary>
 public sealed record GltfGlbChunk
 {

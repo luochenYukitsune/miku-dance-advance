@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Text.Json.Nodes;
+using Yukiori.Formats.Gltf;
 
 namespace Yukiori.Formats.Vrm;
 
@@ -92,12 +93,15 @@ public sealed record VrmMetaInfo
     public string? AvatarPermission { get; init; }
     public bool? AllowExcessivelyViolentUsage { get; init; }
     public bool? AllowExcessivelySexualUsage { get; init; }
+    public string? RawViolentUsageName { get; init; }
+    public string? RawSexualUsageName { get; init; }
     public string? CommercialUsage { get; init; }
     public bool? AllowPoliticalOrReligiousUsage { get; init; }
     public bool? AllowAntisocialOrHateUsage { get; init; }
     public string? CreditNotation { get; init; }
     public bool? AllowRedistribution { get; init; }
     public string? Modification { get; init; }
+    public int UnknownMetaFieldCount { get; init; }
     public JsonObject? RawMeta { get; init; }
 
     public bool HasRightsMetadata =>
@@ -108,6 +112,8 @@ public sealed record VrmMetaInfo
         !string.IsNullOrWhiteSpace(OtherLicenseUrl) ||
         !string.IsNullOrWhiteSpace(OtherPermissionUrl) ||
         !string.IsNullOrWhiteSpace(AvatarPermission) ||
+        !string.IsNullOrWhiteSpace(RawViolentUsageName) ||
+        !string.IsNullOrWhiteSpace(RawSexualUsageName) ||
         !string.IsNullOrWhiteSpace(CommercialUsage) ||
         !string.IsNullOrWhiteSpace(CreditNotation) ||
         !string.IsNullOrWhiteSpace(Modification) ||
@@ -116,6 +122,23 @@ public sealed record VrmMetaInfo
         AllowPoliticalOrReligiousUsage.HasValue ||
         AllowAntisocialOrHateUsage.HasValue ||
         AllowRedistribution.HasValue;
+}
+
+/// <summary>Result of lightweight, header-only GLB/glTF/VRM metadata extraction (never reads GLB BIN buffers).</summary>
+public sealed record VrmHeaderMetadataResult
+{
+    public required GltfJsonChunkReadStatus Status { get; init; }
+    public GltfContainerFormat? ContainerFormat { get; init; }
+    public string? ErrorMessage { get; init; }
+    public bool IsSuccess => Status == GltfJsonChunkReadStatus.Ok;
+
+    public GltfHeaderAsset? GltfAsset { get; init; }
+    public VrmSpecVersion SpecVersion { get; init; } = VrmSpecVersion.Unknown;
+    public string? RawSpecVersion { get; init; }
+    public bool HasExtensionsObject { get; init; }
+    public bool HasVrmMetaObject { get; init; }
+    public bool HasConflictingVrmExtensions { get; init; }
+    public VrmMetaInfo? Meta { get; init; }
 }
 
 /// <summary>Single VRM humanoid bone mapping.</summary>

@@ -9,7 +9,30 @@ using System.Globalization;
 using System.Numerics;
 using Yukiori.Formats;
 
-namespace Yukiori.Application.Interchange;
+namespace Yukiori.Formats.Interchange;
+
+/// <summary>Pixel layout for neutral uncompressed texture inputs consumed by format interchange converters.</summary>
+public enum NeutralPixelFormat
+{
+    Rgba8Unorm = 0,
+    Rgba8UnormSrgb = 1,
+    Rgba16Float = 2,
+    Rgba32Float = 3,
+    R8Unorm = 4
+}
+
+/// <summary>Neutral uncompressed texture payload converted to PNG during PMX interchange export.</summary>
+public sealed record NeutralMeshTexture(
+    string Name,
+    int Width,
+    int Height,
+    NeutralPixelFormat Format,
+    ReadOnlyMemory<byte> Pixels);
+
+/// <summary>Converted PMX model together with its generated PNG texture payloads.</summary>
+public sealed record ConvertedPmxPackage(
+    PmxModel Model,
+    IReadOnlyList<(string FileName, byte[] PngBytes)> Textures);
 
 /// <summary>Controls target PMX header version selection during neutral mesh conversion.</summary>
 public enum PmxTargetVersionPolicy
@@ -194,7 +217,7 @@ public sealed record NeutralMeshConversionInput(
     IReadOnlyList<NeutralMeshVertex> Vertices,
     IReadOnlyList<int> Indices,
     IReadOnlyList<NeutralMeshMaterial> Materials,
-    IReadOnlyList<NeutralImportedTexture> Textures,
+    IReadOnlyList<NeutralMeshTexture> Textures,
     IReadOnlyList<SubmeshMaterialRange>? Submeshes = null,
     IReadOnlyList<NeutralMeshBone>? Bones = null,
     IReadOnlyList<NeutralMeshMorph>? Morphs = null,
@@ -229,7 +252,7 @@ public sealed record NeutralMeshPmxConversionOptions
 
 /// <summary>Combined output of neutral mesh to PMX conversion including pre-write fidelity diagnostics.</summary>
 public sealed record NeutralMeshConversionResult(
-    ConvertedPmxModelPackage Package,
+    ConvertedPmxPackage Package,
     ConversionDiagnosticReport Diagnostics);
 
 /// <summary>
@@ -245,103 +268,6 @@ public static class NeutralMeshConversionCore
     private const string DefaultSourceFormat = "neutral-mesh";
     private const string DefaultComment = "Imported via neutral asset converter";
 
-    /// <summary>Adapts a legacy <see cref="NeutralImportedMesh"/> into <see cref="NeutralMeshConversionInput"/>.</summary>
-    public static NeutralMeshConversionInput FromLegacyMesh(
-        NeutralImportedMesh mesh,
-        IReadOnlyList<SubmeshMaterialRange>? submeshes = null,
-        ConversionSourceMetadata? sourceMetadata = null)
-    {
-        ArgumentNullException.ThrowIfNull(mesh);
-
-        var vertices = new NeutralMeshVertex[mesh.Vertices?.Count ?? 0];
-        if (mesh.Vertices is not null)
-        {
-            for (int i = 0; i < mesh.Vertices.Count; i++)
-            {
-                var v = mesh.Vertices[i] ?? throw new ArgumentException($"Vertex at index {i} is null.", nameof(mesh));
-                vertices[i] = new NeutralMeshVertex(
-                    v.Position,
-                    v.Normal,
-                    v.Uv,
-                    v.BoneIndices,
-                    v.BoneWeights,
-                    v.EdgeScale);
-            }
-        }
-
-        var materials = new NeutralMeshMaterial[mesh.Materials?.Count ?? 0];
-        if (mesh.Materials is not null)
-        {
-            for (int i = 0; i < mesh.Materials.Count; i++)
-            {
-                var m = mesh.Materials[i] ?? throw new ArgumentException($"Material at index {i} is null.", nameof(mesh));
-                materials[i] = new NeutralMeshMaterial(
-                    m.Name,
-                    m.Diffuse,
-                    m.Specular,
-                    m.SpecularPower,
-                    m.Ambient,
-                    m.DiffuseTextureIndex,
-                    m.BothFaces,
-                    m.EdgeEnabled,
-                    m.EdgeColor,
-                    m.EdgeSize);
-            }
-        }
-
-        NeutralMeshBone[]? bones = null;
-        if (mesh.Bones is not null)
-        {
-            bones = new NeutralMeshBone[mesh.Bones.Count];
-            for (int i = 0; i < mesh.Bones.Count; i++)
-            {
-                var b = mesh.Bones[i] ?? throw new ArgumentException($"Bone at index {i} is null.", nameof(mesh));
-                bones[i] = new NeutralMeshBone(b.Name, b.ParentIndex, b.Position, b.CanRotate, b.CanTranslate);
-            }
-        }
-
-        NeutralMeshMorph[]? morphs = null;
-        if (mesh.Morphs is not null)
-        {
-            morphs = new NeutralMeshMorph[mesh.Morphs.Count];
-            for (int i = 0; i < mesh.Morphs.Count; i++)
-            {
-                var m = mesh.Morphs[i] ?? throw new ArgumentException($"Morph at index {i} is null.", nameof(mesh));
-                if (m.MorphType == (byte)PmxMorphType.Position)
-                {
-                    var posOffsets = new List<PmxMorph.PositionOffset>(m.VertexOffsets?.Count ?? 0);
-                    if (m.VertexOffsets is not null)
-                    {
-                        foreach (var (vIdx, offset) in m.VertexOffsets.OrderBy(static p => p.Key))
-                            posOffsets.Add(new PmxMorph.PositionOffset(vIdx, offset));
-                    }
-                    morphs[i] = new NeutralMeshMorph(m.Name, m.ControlPanel, m.MorphType, PositionOffsets: posOffsets);
-                }
-                else
-                {
-                    // Legacy NeutralImportedMorph only carries vertex position offsets, so non-Position
-                    // morph declarations cannot be silently coerced into PmxMorphType.Position.
-                    morphs[i] = new NeutralMeshMorph(
-                        m.Name,
-                        m.ControlPanel,
-                        m.MorphType,
-                        HasUnmappedSourcePayload: true);
-                }
-            }
-        }
-
-        return new NeutralMeshConversionInput(
-            mesh.Name,
-            vertices,
-            mesh.Indices,
-            materials,
-            mesh.Textures,
-            Submeshes: submeshes,
-            Bones: bones,
-            Morphs: morphs,
-            SourceMetadata: sourceMetadata);
-    }
-
     /// <summary>Runs full validation and produces a pre-write diagnostic report without PNG texture encoding.</summary>
     public static ConversionDiagnosticReport InspectForPmx(
         NeutralMeshConversionInput input,
@@ -354,13 +280,21 @@ public static class NeutralMeshConversionCore
         NeutralMeshPmxConversionOptions? options = null)
         => ExecuteConversion(input, options ?? NeutralMeshPmxConversionOptions.Default, encodeTextures: true);
 
-    /// <summary>Converts a legacy <see cref="NeutralImportedMesh"/> with optional submesh ranges and source metadata.</summary>
-    public static NeutralMeshConversionResult ConvertToPmx(
-        NeutralImportedMesh legacyMesh,
-        IReadOnlyList<SubmeshMaterialRange>? submeshes = null,
-        ConversionSourceMetadata? sourceMetadata = null,
-        NeutralMeshPmxConversionOptions? options = null)
-        => ConvertToPmx(FromLegacyMesh(legacyMesh, submeshes, sourceMetadata), options);
+    /// <summary>Writes a converted PMX model and its encoded PNG textures to <paramref name="directory"/>.</summary>
+    public static string StagePackageToDirectory(ConvertedPmxPackage package, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        Directory.CreateDirectory(directory);
+        foreach (var (fileName, pngBytes) in package.Textures)
+            File.WriteAllBytes(Path.Combine(directory, fileName), pngBytes);
+
+        string pmxPath = Path.Combine(directory, "model.pmx");
+        using var stream = new FileStream(pmxPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        PmxWriter.Write(stream, package.Model, new PmxWriteOptions());
+        return pmxPath;
+    }
 
     private static NeutralMeshConversionResult ExecuteConversion(
         NeutralMeshConversionInput input,
@@ -472,7 +406,7 @@ public static class NeutralMeshConversionCore
 
         string sourceFormat = retainedMetadata?.SourceFormat ?? DefaultSourceFormat;
         var report = collector.Build(input.Name, sourceFormat, targetFormat, retainedMetadata);
-        var package = new ConvertedPmxModelPackage(model, textureFiles);
+        var package = new ConvertedPmxPackage(model, textureFiles);
         return new NeutralMeshConversionResult(package, report);
     }
 
@@ -770,7 +704,7 @@ public static class NeutralMeshConversionCore
     }
 
     private static (List<(string FileName, byte[] PngBytes)> Files, List<string> Names) ConvertTextures(
-        IReadOnlyList<NeutralImportedTexture>? textures,
+        IReadOnlyList<NeutralMeshTexture>? textures,
         bool encodeTextures,
         ConversionDiagnosticCollector collector)
     {
@@ -791,7 +725,7 @@ public static class NeutralMeshConversionCore
             names.Add(fileName);
             if (encodeTextures)
             {
-                byte[] png = PluginAssetInterchangeConverters.EncodeRgba8Png(tex.Width, tex.Height, rgba8);
+                byte[] png = NeutralRgba8PngEncoder.Encode(tex.Width, tex.Height, rgba8);
                 files.Add((fileName, png));
             }
         }
@@ -2248,7 +2182,7 @@ public static class NeutralMeshConversionCore
         return cloned;
     }
 
-    private static byte[] ConvertTextureToRgba8(NeutralImportedTexture tex, out bool isFloatFormat)
+    private static byte[] ConvertTextureToRgba8(NeutralMeshTexture tex, out bool isFloatFormat)
     {
         if (tex.Width is < 1 or > 4096 || tex.Height is < 1 or > 4096)
             throw new ArgumentOutOfRangeException(nameof(tex), $"Texture '{tex.Name}' dimensions must be in [1, 4096].");
@@ -2259,14 +2193,14 @@ public static class NeutralMeshConversionCore
 
         switch (tex.Format)
         {
-            case NeutralImportedPixelFormat.Rgba8Unorm:
-            case NeutralImportedPixelFormat.Rgba8UnormSrgb:
+            case NeutralPixelFormat.Rgba8Unorm:
+            case NeutralPixelFormat.Rgba8UnormSrgb:
                 if (src.Length != rgba.Length)
                     throw new ArgumentException($"Texture '{tex.Name}' RGBA8 byte length {src.Length} does not match {rgba.Length}.", nameof(tex));
                 src.CopyTo(rgba);
                 break;
 
-            case NeutralImportedPixelFormat.R8Unorm:
+            case NeutralPixelFormat.R8Unorm:
                 if (src.Length != pixelCount)
                     throw new ArgumentException($"Texture '{tex.Name}' R8 byte length {src.Length} does not match {pixelCount}.", nameof(tex));
                 for (int i = 0; i < pixelCount; i++)
@@ -2280,7 +2214,7 @@ public static class NeutralMeshConversionCore
                 }
                 break;
 
-            case NeutralImportedPixelFormat.Rgba16Float:
+            case NeutralPixelFormat.Rgba16Float:
                 if (src.Length != checked(pixelCount * 8))
                     throw new ArgumentException($"Texture '{tex.Name}' RGBA16F byte length {src.Length} does not match {pixelCount * 8}.", nameof(tex));
                 isFloatFormat = true;
@@ -2291,7 +2225,7 @@ public static class NeutralMeshConversionCore
                 }
                 break;
 
-            case NeutralImportedPixelFormat.Rgba32Float:
+            case NeutralPixelFormat.Rgba32Float:
                 if (src.Length != checked(pixelCount * 16))
                     throw new ArgumentException($"Texture '{tex.Name}' RGBA32F byte length {src.Length} does not match {pixelCount * 16}.", nameof(tex));
                 isFloatFormat = true;

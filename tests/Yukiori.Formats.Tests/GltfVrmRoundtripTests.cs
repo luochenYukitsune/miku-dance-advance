@@ -2069,6 +2069,231 @@ public sealed class GltfVrmRoundtripTests
         return ms.ToArray();
     }
 
+    [Fact]
+    public void TryReadHeaderMetadata_GlbVrm1AndVrm0_NeverReadsTrailingBinChunkAndMatchesFullReader()
+    {
+        // Build VRM 1.0 GLB with a 16 KB BIN chunk and unknown meta field
+        string vrm1Json = """
+        {
+          "asset": { "version": "2.0", "generator": "SyntheticVrm1Gen", "copyright": "(c) 2026 Synthetic" },
+          "nodes": [{ "name": "Hips" }],
+          "extensionsUsed": ["VRMC_vrm"],
+          "extensions": {
+            "VRMC_vrm": {
+              "specVersion": "1.0",
+              "meta": {
+                "name": "HeaderAvatarV1",
+                "version": "1.2",
+                "authors": ["CreatorA", "CreatorB"],
+                "copyrightInformation": "All rights reserved",
+                "contactInformation": "https://example.invalid/contact",
+                "references": ["https://example.invalid/ref"],
+                "thirdPartyLicenses": "MIT",
+                "licenseUrl": "https://vrm.dev/licenses/1.0/",
+                "avatarPermission": "onlyAuthor",
+                "allowExcessivelyViolentUsage": false,
+                "allowExcessivelySexualUsage": false,
+                "commercialUsage": "personalNonProfit",
+                "allowPoliticalOrReligiousUsage": false,
+                "allowAntisocialOrHateUsage": false,
+                "creditNotation": "required",
+                "allowRedistribution": false,
+                "modification": "prohibited",
+                "otherLicenseUrl": "https://example.invalid/other",
+                "x_vendor_custom_meta": "ignored-but-counted"
+              },
+              "humanoid": { "humanBones": { "hips": { "node": 0 } } }
+            }
+          }
+        }
+        """;
+        byte[] largeBin = new byte[16 * 1024];
+        byte[] vrm1Glb = AssembleRawGlb(vrm1Json, largeBin);
+        uint vrm1JsonChunkLen = BinaryPrimitives.ReadUInt32LittleEndian(vrm1Glb.AsSpan(12, 4));
+        long vrm1StopOffset = 20L + vrm1JsonChunkLen;
+
+        // Guarded stream throws if reader ever attempts to read 1 byte past Chunk 0 (into BIN chunk)
+        using (var guardedStream = new ReadBoundaryGuardedStream(vrm1Glb, vrm1StopOffset))
+        {
+            VrmHeaderMetadataResult header = VrmMetadataReader.TryReadHeaderMetadata(guardedStream);
+            Assert.True(header.IsSuccess);
+            Assert.Equal(GltfContainerFormat.Glb, header.ContainerFormat);
+            Assert.Equal(vrm1StopOffset, guardedStream.Position);
+            Assert.Equal(VrmSpecVersion.Vrm1, header.SpecVersion);
+            Assert.Equal("1.0", header.RawSpecVersion);
+            Assert.True(header.HasExtensionsObject);
+            Assert.True(header.HasVrmMetaObject);
+            Assert.False(header.HasConflictingVrmExtensions);
+            Assert.Equal("2.0", header.GltfAsset?.Version);
+            Assert.Equal("SyntheticVrm1Gen", header.GltfAsset?.Generator);
+            Assert.Equal("(c) 2026 Synthetic", header.GltfAsset?.Copyright);
+
+            // Compare against full VrmMetadataReader.Read for single-source-of-truth parity
+            using var fullStream = new MemoryStream(vrm1Glb, writable: false);
+            VrmDocumentMetadata full = VrmMetadataReader.Read(fullStream);
+            Assert.Equal(full.SpecVersion, header.SpecVersion);
+            Assert.Equal(full.Meta.Title, header.Meta!.Title);
+            Assert.Equal(full.Meta.Version, header.Meta.Version);
+            Assert.Equal(full.Meta.Authors, header.Meta.Authors);
+            Assert.Equal(full.Meta.CopyrightInformation, header.Meta.CopyrightInformation);
+            Assert.Equal(full.Meta.ThirdPartyLicenses, header.Meta.ThirdPartyLicenses);
+            Assert.Equal(full.Meta.LicenseUrl, header.Meta.LicenseUrl);
+            Assert.Equal(full.Meta.AvatarPermission, header.Meta.AvatarPermission);
+            Assert.Equal(full.Meta.CommercialUsage, header.Meta.CommercialUsage);
+            Assert.Equal(full.Meta.CreditNotation, header.Meta.CreditNotation);
+            Assert.Equal(full.Meta.AllowRedistribution, header.Meta.AllowRedistribution);
+            Assert.Equal(full.Meta.Modification, header.Meta.Modification);
+            Assert.Equal(1, full.Meta.UnknownMetaFieldCount);
+            Assert.Equal(full.Meta.UnknownMetaFieldCount, header.Meta.UnknownMetaFieldCount);
+            Assert.True(header.Meta.HasRightsMetadata);
+        }
+
+        // Build VRM 0.x GLB including typo fields, custom raw usage string, and 2 unknown fields
+        string vrm0Json = """
+        {
+          "asset": { "version": "2.0", "generator": "UniVRM-0.x" },
+          "extensions": {
+            "VRM": {
+              "specVersion": "0.0",
+              "meta": {
+                "title": "HeaderAvatarV0",
+                "version": "0.9",
+                "author": "AuthorV0",
+                "contactInformation": "contact@example.invalid",
+                "reference": "https://example.invalid/v0",
+                "allowedUserName": "OnlyAuthor",
+                "violentUssageName": "CustomReviewRequired",
+                "sexualUsageName": "Disallow",
+                "commercialUssageName": "Allow",
+                "licenseName": "Other",
+                "otherLicenseUrl": "https://example.invalid/v0-license",
+                "otherPermissionUrl": "https://example.invalid/v0-perm",
+                "customExtra1": 1,
+                "customExtra2": true
+              }
+            }
+          }
+        }
+        """;
+        byte[] vrm0Glb = AssembleRawGlb(vrm0Json, largeBin);
+        uint vrm0JsonChunkLen = BinaryPrimitives.ReadUInt32LittleEndian(vrm0Glb.AsSpan(12, 4));
+        long vrm0StopOffset = 20L + vrm0JsonChunkLen;
+
+        using (var guardedStream = new ReadBoundaryGuardedStream(vrm0Glb, vrm0StopOffset))
+        {
+            VrmHeaderMetadataResult header0 = VrmMetadataReader.TryReadHeaderMetadata(guardedStream);
+            Assert.True(header0.IsSuccess);
+            Assert.Equal(vrm0StopOffset, guardedStream.Position);
+            Assert.Equal(VrmSpecVersion.Vrm0, header0.SpecVersion);
+            Assert.Equal("0.0", header0.RawSpecVersion);
+            Assert.Equal("HeaderAvatarV0", header0.Meta!.Title);
+            Assert.Equal(["AuthorV0"], header0.Meta.Authors);
+            Assert.Equal("OnlyAuthor", header0.Meta.AvatarPermission);
+            Assert.Null(header0.Meta.AllowExcessivelyViolentUsage);
+            Assert.Equal("CustomReviewRequired", header0.Meta.RawViolentUsageName);
+            Assert.False(header0.Meta.AllowExcessivelySexualUsage);
+            Assert.Equal("Disallow", header0.Meta.RawSexualUsageName);
+            Assert.Equal("Allow", header0.Meta.CommercialUsage);
+            Assert.Equal("Other", header0.Meta.LicenseName);
+            Assert.Equal(2, header0.Meta.UnknownMetaFieldCount);
+            Assert.True(header0.Meta.HasRightsMetadata);
+
+            using var fullStream0 = new MemoryStream(vrm0Glb, writable: false);
+            VrmDocumentMetadata full0 = VrmMetadataReader.Read(fullStream0);
+            Assert.Equal(full0.Meta.RawViolentUsageName, header0.Meta.RawViolentUsageName);
+            Assert.Equal(full0.Meta.RawSexualUsageName, header0.Meta.RawSexualUsageName);
+            Assert.Equal(2, full0.Meta.UnknownMetaFieldCount);
+        }
+    }
+
+    [Fact]
+    public void TryReadHeaderMetadata_PlainGltfWithBomLenientPartialVrmAndErrorStatuses()
+    {
+        // Plain glTF JSON with UTF-8 BOM and leading whitespace
+        byte[] bomGltf = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("  \n{\"asset\":{\"version\":\"2.0\",\"copyright\":\"CC-BY-4.0\",\"generator\":\"Gen\"}}")];
+        VrmHeaderMetadataResult plain = VrmMetadataReader.TryReadHeaderMetadata(bomGltf);
+        Assert.True(plain.IsSuccess);
+        Assert.Equal(GltfContainerFormat.Json, plain.ContainerFormat);
+        Assert.Equal(VrmSpecVersion.Unknown, plain.SpecVersion);
+        Assert.False(plain.HasExtensionsObject);
+        Assert.Null(plain.Meta);
+        Assert.Equal("CC-BY-4.0", plain.GltfAsset?.Copyright);
+
+        // Partial/non-conformant VRM 1.0 (missing required licenseUrl/authors + conflicting VRM 0.x) does NOT throw
+        byte[] partialConflict = Encoding.UTF8.GetBytes("""
+        {
+          "asset": { "version": "2.0" },
+          "extensions": {
+            "VRMC_vrm": { "specVersion": "1.0", "meta": { "name": "PartialV1", "allowRedistribution": "not-a-bool" } },
+            "VRM": { "specVersion": "0.0", "meta": { "title": "LegacyShadow" } }
+          }
+        }
+        """);
+        VrmHeaderMetadataResult conflictResult = VrmMetadataReader.TryReadHeaderMetadata(partialConflict);
+        Assert.True(conflictResult.IsSuccess);
+        Assert.Equal(VrmSpecVersion.Vrm1, conflictResult.SpecVersion);
+        Assert.True(conflictResult.HasConflictingVrmExtensions);
+        Assert.Equal("PartialV1", conflictResult.Meta!.Title);
+        Assert.Null(conflictResult.Meta.AllowRedistribution);
+        Assert.Empty(conflictResult.Meta.Authors);
+
+        // Structured non-throwing error statuses for rights/catalog consumers
+        Assert.Equal(GltfJsonChunkReadStatus.Empty, VrmMetadataReader.TryReadHeaderMetadata(ReadOnlyMemory<byte>.Empty).Status);
+        Assert.Equal(GltfJsonChunkReadStatus.InvalidSignature, VrmMetadataReader.TryReadHeaderMetadata(Encoding.UTF8.GetBytes("NOT_GLTF_OR_JSON")).Status);
+
+        byte[] badVersionGlb = new byte[20];
+        BinaryPrimitives.WriteUInt32LittleEndian(badVersionGlb.AsSpan(0, 4), GltfConstants.GlbMagic);
+        BinaryPrimitives.WriteUInt32LittleEndian(badVersionGlb.AsSpan(4, 4), 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(badVersionGlb.AsSpan(8, 4), 20u);
+        Assert.Equal(GltfJsonChunkReadStatus.UnsupportedVersion, VrmMetadataReader.TryReadHeaderMetadata(badVersionGlb).Status);
+
+        byte[] truncatedGlb = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(truncatedGlb.AsSpan(0, 4), GltfConstants.GlbMagic);
+        Assert.Equal(GltfJsonChunkReadStatus.TruncatedData, VrmMetadataReader.TryReadHeaderMetadata(truncatedGlb).Status);
+
+        byte[] overBudgetGlb = AssembleRawGlb("{\"asset\":{\"version\":\"2.0\"}}", bin: null);
+        Assert.Equal(GltfJsonChunkReadStatus.BudgetExceeded, VrmMetadataReader.TryReadHeaderMetadata(overBudgetGlb, maxJsonBytes: 8).Status);
+
+        byte[] malformedJson = Encoding.UTF8.GetBytes("{\"asset\": { broken");
+        Assert.Equal(GltfJsonChunkReadStatus.MalformedJson, VrmMetadataReader.TryReadHeaderMetadata(malformedJson).Status);
+    }
+
+    private sealed class ReadBoundaryGuardedStream(byte[] buffer, long maxReadableOffset) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => buffer.Length;
+        public override long Position
+        {
+            get => _position;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] dest, int offset, int count)
+            => Read(dest.AsSpan(offset, count));
+
+        public override int Read(Span<byte> dest)
+        {
+            if (dest.Length == 0 || _position >= buffer.Length)
+                return 0;
+            if (_position + dest.Length > maxReadableOffset)
+                throw new InvalidOperationException($"Attempted to read past allowed header boundary {maxReadableOffset} (pos={_position}, count={dest.Length}).");
+
+            int toCopy = Math.Min(dest.Length, buffer.Length - _position);
+            buffer.AsSpan(_position, toCopy).CopyTo(dest);
+            _position += toCopy;
+            return toCopy;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     private static void WriteFloats(Span<byte> destination, ReadOnlySpan<float> values)
     {
         for (int i = 0; i < values.Length; i++)

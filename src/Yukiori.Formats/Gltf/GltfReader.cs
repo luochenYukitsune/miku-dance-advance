@@ -112,6 +112,236 @@ public static class GltfReader
         return ParseJson(bytes, options, allowBom: true);
     }
 
+    /// <summary>
+    /// Extracts only the bounded JSON payload from a GLB (Chunk 0, without reading trailing BIN buffers)
+    /// or standalone glTF JSON stream. Malformed container framing is reported via <see cref="GltfJsonChunkReadResult.Status"/>.
+    /// </summary>
+    public static GltfJsonChunkReadResult TryReadJsonChunk(Stream stream, int maxJsonBytes = 4 * 1024 * 1024)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (!stream.CanRead)
+            throw new ArgumentException("Stream must be readable.", nameof(stream));
+        if (maxJsonBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxJsonBytes), "maxJsonBytes must be positive.");
+
+        byte[] firstFour = new byte[4];
+        int initialRead = ReadUpTo(stream, firstFour);
+        if (initialRead == 0)
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.Empty,
+                ErrorMessage = "glTF/GLB stream is empty.",
+            };
+        }
+
+        if (initialRead == 4 && BinaryPrimitives.ReadUInt32LittleEndian(firstFour) == GltfConstants.GlbMagic)
+            return TryReadGlbJsonChunk(stream, maxJsonBytes);
+
+        return TryReadPlainGltfJsonChunk(stream, firstFour.AsSpan(0, initialRead), maxJsonBytes);
+    }
+
+    /// <summary>
+    /// Extracts only the bounded JSON payload from an in-memory GLB or standalone glTF JSON buffer
+    /// without parsing trailing BIN buffers.
+    /// </summary>
+    public static GltfJsonChunkReadResult TryReadJsonChunk(ReadOnlyMemory<byte> data, int maxJsonBytes = 4 * 1024 * 1024)
+    {
+        if (maxJsonBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxJsonBytes), "maxJsonBytes must be positive.");
+
+        using var memory = new MemoryStream(data.ToArray(), writable: false);
+        return TryReadJsonChunk(memory, maxJsonBytes);
+    }
+
+    private static GltfJsonChunkReadResult TryReadGlbJsonChunk(Stream stream, int maxJsonBytes)
+    {
+        Span<byte> glbRest = stackalloc byte[8];
+        if (!TryReadExactly(stream, glbRest))
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.TruncatedData,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = "GLB header ended before completing 12 bytes.",
+            };
+        }
+
+        uint version = BinaryPrimitives.ReadUInt32LittleEndian(glbRest[..4]);
+        uint totalLength = BinaryPrimitives.ReadUInt32LittleEndian(glbRest.Slice(4, 4));
+        if (version != GltfConstants.GlbVersion)
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.UnsupportedVersion,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = $"Unsupported GLB version {version}; expected {GltfConstants.GlbVersion}.",
+            };
+        }
+
+        const int MinHeaderAndChunkHeader = GltfConstants.GlbHeaderLength + GltfConstants.GlbChunkHeaderLength;
+        if (totalLength < MinHeaderAndChunkHeader)
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.TruncatedData,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = $"GLB declared total length {totalLength} is smaller than minimum header plus chunk header ({MinHeaderAndChunkHeader} bytes).",
+            };
+        }
+
+        Span<byte> chunkHeader = stackalloc byte[GltfConstants.GlbChunkHeaderLength];
+        if (!TryReadExactly(stream, chunkHeader))
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.TruncatedData,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = "GLB stream ended before completing Chunk 0 header.",
+            };
+        }
+
+        uint chunkLength = BinaryPrimitives.ReadUInt32LittleEndian(chunkHeader[..4]);
+        uint chunkType = BinaryPrimitives.ReadUInt32LittleEndian(chunkHeader.Slice(4, 4));
+        if (chunkType != GltfConstants.GlbJsonChunkType)
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.InvalidSignature,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = $"GLB Chunk 0 is not a JSON chunk (found 0x{chunkType:X8}).",
+            };
+        }
+
+        if (chunkLength == 0)
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.MalformedJson,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = "GLB Chunk 0 JSON payload is empty.",
+            };
+        }
+
+        if (chunkLength > (uint)maxJsonBytes)
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.BudgetExceeded,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = $"GLB JSON chunk ({chunkLength} bytes) exceeds configured maxJsonBytes ({maxJsonBytes}).",
+            };
+        }
+
+        if ((long)MinHeaderAndChunkHeader + chunkLength > totalLength)
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.TruncatedData,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = "GLB JSON chunk length exceeds declared container total length.",
+            };
+        }
+
+        byte[] jsonBytes = new byte[chunkLength];
+        if (!TryReadExactly(stream, jsonBytes))
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.TruncatedData,
+                ContainerFormat = GltfContainerFormat.Glb,
+                ErrorMessage = "GLB stream ended before completing Chunk 0 JSON bytes.",
+            };
+        }
+
+        return new GltfJsonChunkReadResult
+        {
+            Status = GltfJsonChunkReadStatus.Ok,
+            ContainerFormat = GltfContainerFormat.Glb,
+            JsonBytes = jsonBytes,
+        };
+    }
+
+    private static GltfJsonChunkReadResult TryReadPlainGltfJsonChunk(Stream stream, ReadOnlySpan<byte> prefix, int maxJsonBytes)
+    {
+        int remainingBudget = maxJsonBytes - prefix.Length;
+        if (remainingBudget < 0)
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.BudgetExceeded,
+                ContainerFormat = GltfContainerFormat.Json,
+                ErrorMessage = $"glTF JSON input exceeds configured maxJsonBytes ({maxJsonBytes}).",
+            };
+        }
+
+        using MemoryStream memory = new(Math.Min(maxJsonBytes, 4096));
+        memory.Write(prefix);
+
+        byte[] scratch = new byte[Math.Min(16 * 1024, Math.Max(remainingBudget + 1, 64))];
+        int totalTail = 0;
+        while (true)
+        {
+            int toRead = Math.Min(scratch.Length, remainingBudget - totalTail + 1);
+            int read = stream.Read(scratch, 0, toRead);
+            if (read == 0)
+                break;
+
+            totalTail += read;
+            if (totalTail > remainingBudget)
+            {
+                return new GltfJsonChunkReadResult
+                {
+                    Status = GltfJsonChunkReadStatus.BudgetExceeded,
+                    ContainerFormat = GltfContainerFormat.Json,
+                    ErrorMessage = $"glTF JSON input exceeds configured maxJsonBytes ({maxJsonBytes}).",
+                };
+            }
+
+            memory.Write(scratch, 0, read);
+        }
+
+        byte[] combined = memory.ToArray();
+        int offset = 0;
+        if (combined.Length >= 3 && combined[0] == 0xEF && combined[1] == 0xBB && combined[2] == 0xBF)
+            offset = 3;
+
+        while (offset < combined.Length && combined[offset] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+            offset++;
+
+        if (offset >= combined.Length || combined[offset] != (byte)'{')
+        {
+            return new GltfJsonChunkReadResult
+            {
+                Status = GltfJsonChunkReadStatus.InvalidSignature,
+                ErrorMessage = "Expected GLB ('glTF') binary container or glTF JSON object.",
+            };
+        }
+
+        return new GltfJsonChunkReadResult
+        {
+            Status = GltfJsonChunkReadStatus.Ok,
+            ContainerFormat = GltfContainerFormat.Json,
+            JsonBytes = offset == 0 ? combined : combined.AsMemory(offset),
+        };
+    }
+
+    private static int ReadUpTo(Stream stream, Span<byte> buffer)
+    {
+        int total = 0;
+        while (total < buffer.Length)
+        {
+            int read = stream.Read(buffer[total..]);
+            if (read == 0)
+                break;
+            total += read;
+        }
+        return total;
+    }
+
+    private static bool TryReadExactly(Stream stream, Span<byte> buffer)
+        => ReadUpTo(stream, buffer) == buffer.Length;
+
     private static byte[] ReadBoundedBytes(Stream stream, long maxInputBytes)
     {
         if (stream.CanSeek)

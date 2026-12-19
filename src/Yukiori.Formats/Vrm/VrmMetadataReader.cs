@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Yukiori.Formats.Gltf;
 
@@ -23,6 +24,49 @@ public static class VrmMetadataReader
         VrmExtensionNames.Vrm1MaterialsMtoon,
         VrmExtensionNames.Vrm1SpringBone,
         VrmExtensionNames.Vrm1NodeConstraint,
+    };
+
+    private static readonly HashSet<string> KnownVrm0MetaFields = new(StringComparer.Ordinal)
+    {
+        "title",
+        "version",
+        "author",
+        "contactInformation",
+        "reference",
+        "texture",
+        "allowedUserName",
+        "violentUssageName",
+        "violentUsageName",
+        "sexualUssageName",
+        "sexualUsageName",
+        "commercialUssageName",
+        "commercialUsageName",
+        "otherPermissionUrl",
+        "licenseName",
+        "otherLicenseUrl",
+    };
+
+    private static readonly HashSet<string> KnownVrm1MetaFields = new(StringComparer.Ordinal)
+    {
+        "name",
+        "version",
+        "authors",
+        "copyrightInformation",
+        "contactInformation",
+        "references",
+        "thirdPartyLicenses",
+        "thumbnailImage",
+        "licenseUrl",
+        "avatarPermission",
+        "allowExcessivelyViolentUsage",
+        "allowExcessivelySexualUsage",
+        "commercialUsage",
+        "allowPoliticalOrReligiousUsage",
+        "allowAntisocialOrHateUsage",
+        "creditNotation",
+        "allowRedistribution",
+        "modification",
+        "otherLicenseUrl",
     };
 
     /// <summary>Attempts to parse VRM 0.x or VRM 1.0 metadata from a loaded glTF document.</summary>
@@ -76,6 +120,168 @@ public static class VrmMetadataReader
     {
         GltfDocument doc = GltfReader.Read(stream, options);
         return Read(doc);
+    }
+
+    /// <summary>
+    /// Extracts lightweight glTF <c>asset</c> and VRM 0.x / 1.0 <c>meta</c> attributes from a GLB or glTF JSON stream
+    /// without reading trailing GLB binary buffers or parsing full mesh geometry.
+    /// </summary>
+    public static VrmHeaderMetadataResult TryReadHeaderMetadata(
+        Stream stream,
+        int maxJsonBytes = 4 * 1024 * 1024,
+        int maxJsonDepth = 64)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (!stream.CanRead)
+            throw new ArgumentException("Stream must be readable.", nameof(stream));
+        if (maxJsonBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxJsonBytes), "maxJsonBytes must be positive.");
+        if (maxJsonDepth <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxJsonDepth), "maxJsonDepth must be positive.");
+
+        GltfJsonChunkReadResult chunk = GltfReader.TryReadJsonChunk(stream, maxJsonBytes);
+        if (!chunk.IsSuccess)
+        {
+            return new VrmHeaderMetadataResult
+            {
+                Status = chunk.Status,
+                ContainerFormat = chunk.ContainerFormat,
+                ErrorMessage = chunk.ErrorMessage,
+            };
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(
+                chunk.JsonBytes,
+                new JsonDocumentOptions
+                {
+                    MaxDepth = maxJsonDepth,
+                    AllowTrailingCommas = false,
+                    CommentHandling = JsonCommentHandling.Disallow,
+                });
+        }
+        catch (JsonException)
+        {
+            return new VrmHeaderMetadataResult
+            {
+                Status = GltfJsonChunkReadStatus.MalformedJson,
+                ContainerFormat = chunk.ContainerFormat,
+                ErrorMessage = "VRM/glTF JSON payload is malformed or exceeds nesting depth limits.",
+            };
+        }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return new VrmHeaderMetadataResult
+                {
+                    Status = GltfJsonChunkReadStatus.MalformedJson,
+                    ContainerFormat = chunk.ContainerFormat,
+                    ErrorMessage = "Expected a JSON object at the root of the VRM/glTF document.",
+                };
+            }
+
+            GltfHeaderAsset? gltfAsset = null;
+            if (TryGetJsonObjectProperty(document.RootElement, "asset", out JsonElement assetElement))
+            {
+                gltfAsset = new GltfHeaderAsset(
+                    Version: TryGetJsonStringProperty(assetElement, "version"),
+                    MinVersion: TryGetJsonStringProperty(assetElement, "minVersion"),
+                    Generator: TryGetJsonStringProperty(assetElement, "generator"),
+                    Copyright: TryGetJsonStringProperty(assetElement, "copyright"));
+            }
+
+            bool hasExtensions = TryGetJsonObjectProperty(document.RootElement, "extensions", out JsonElement extensions);
+            if (!hasExtensions)
+            {
+                return new VrmHeaderMetadataResult
+                {
+                    Status = GltfJsonChunkReadStatus.Ok,
+                    ContainerFormat = chunk.ContainerFormat,
+                    GltfAsset = gltfAsset,
+                    SpecVersion = VrmSpecVersion.Unknown,
+                    HasExtensionsObject = false,
+                };
+            }
+
+            bool hasVrm1 = TryGetJsonObjectProperty(extensions, VrmExtensionNames.Vrm1, out JsonElement vrm1Element);
+            bool hasVrm0 = TryGetJsonObjectProperty(extensions, VrmExtensionNames.Vrm0, out JsonElement vrm0Element);
+            bool hasConflict = hasVrm1 && hasVrm0;
+
+            if (hasVrm1)
+            {
+                string? rawSpec = TryGetJsonStringProperty(vrm1Element, "specVersion");
+                bool hasMeta = TryGetJsonObjectProperty(vrm1Element, "meta", out JsonElement metaElement);
+                VrmMetaInfo meta = hasMeta
+                    ? ParseVrm1MetaLenient(metaElement, maxJsonDepth)
+                    : new VrmMetaInfo();
+
+                return new VrmHeaderMetadataResult
+                {
+                    Status = GltfJsonChunkReadStatus.Ok,
+                    ContainerFormat = chunk.ContainerFormat,
+                    GltfAsset = gltfAsset,
+                    SpecVersion = VrmSpecVersion.Vrm1,
+                    RawSpecVersion = rawSpec,
+                    HasExtensionsObject = true,
+                    HasVrmMetaObject = hasMeta,
+                    HasConflictingVrmExtensions = hasConflict,
+                    Meta = meta,
+                };
+            }
+
+            if (hasVrm0)
+            {
+                string? rawSpec = TryGetJsonStringProperty(vrm0Element, "specVersion");
+                bool hasMeta = TryGetJsonObjectProperty(vrm0Element, "meta", out JsonElement metaElement);
+                VrmMetaInfo meta = hasMeta
+                    ? ParseVrm0MetaLenient(metaElement, maxJsonDepth)
+                    : new VrmMetaInfo();
+
+                return new VrmHeaderMetadataResult
+                {
+                    Status = GltfJsonChunkReadStatus.Ok,
+                    ContainerFormat = chunk.ContainerFormat,
+                    GltfAsset = gltfAsset,
+                    SpecVersion = VrmSpecVersion.Vrm0,
+                    RawSpecVersion = rawSpec,
+                    HasExtensionsObject = true,
+                    HasVrmMetaObject = hasMeta,
+                    HasConflictingVrmExtensions = hasConflict,
+                    Meta = meta,
+                };
+            }
+
+            return new VrmHeaderMetadataResult
+            {
+                Status = GltfJsonChunkReadStatus.Ok,
+                ContainerFormat = chunk.ContainerFormat,
+                GltfAsset = gltfAsset,
+                SpecVersion = VrmSpecVersion.Unknown,
+                HasExtensionsObject = true,
+            };
+        }
+    }
+
+    /// <summary>
+    /// Extracts lightweight glTF <c>asset</c> and VRM 0.x / 1.0 <c>meta</c> attributes from an in-memory
+    /// GLB or glTF JSON buffer without parsing trailing GLB binary buffers.
+    /// </summary>
+    public static VrmHeaderMetadataResult TryReadHeaderMetadata(
+        ReadOnlyMemory<byte> data,
+        int maxJsonBytes = 4 * 1024 * 1024,
+        int maxJsonDepth = 64)
+    {
+        if (maxJsonBytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxJsonBytes), "maxJsonBytes must be positive.");
+        if (maxJsonDepth <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxJsonDepth), "maxJsonDepth must be positive.");
+
+        using var memory = new MemoryStream(data.ToArray(), writable: false);
+        return TryReadHeaderMetadata(memory, maxJsonBytes, maxJsonDepth);
     }
 
     /// <summary>Evaluates semantic fidelity and potential data loss before writing or converting a VRM asset.</summary>
@@ -238,9 +444,232 @@ public static class VrmMetadataReader
             AvatarPermission = GetOptionalString(metaObj, "allowedUserName", "VRM.meta"),
             AllowExcessivelyViolentUsage = ParseVrm0AllowFlag(violent),
             AllowExcessivelySexualUsage = ParseVrm0AllowFlag(sexual),
+            RawViolentUsageName = violent,
+            RawSexualUsageName = sexual,
             CommercialUsage = commercial,
+            UnknownMetaFieldCount = CountUnknownMetaFields(metaObj, KnownVrm0MetaFields),
             RawMeta = metaObj.DeepClone().AsObject(),
         };
+    }
+
+    private static VrmMetaInfo ParseVrm0MetaLenient(JsonElement metaElement, int maxJsonDepth)
+    {
+        string? title = null;
+        string? version = null;
+        string? author = null;
+        string? contactInformation = null;
+        string? reference = null;
+        int? textureIndex = null;
+        string? allowedUserName = null;
+        string? violentPrimary = null;
+        string? violentFallback = null;
+        string? sexualPrimary = null;
+        string? sexualFallback = null;
+        string? commercialPrimary = null;
+        string? commercialFallback = null;
+        string? otherPermissionUrl = null;
+        string? licenseName = null;
+        string? otherLicenseUrl = null;
+        int unknownCount = 0;
+
+        foreach (JsonProperty prop in metaElement.EnumerateObject())
+        {
+            switch (prop.Name)
+            {
+                case "title": title = AsLenientString(prop.Value); break;
+                case "version": version = AsLenientString(prop.Value); break;
+                case "author": author = AsLenientString(prop.Value); break;
+                case "contactInformation": contactInformation = AsLenientString(prop.Value); break;
+                case "reference": reference = AsLenientString(prop.Value); break;
+                case "texture":
+                    int? rawTex = AsLenientInt(prop.Value);
+                    textureIndex = rawTex is >= 0 ? rawTex : null;
+                    break;
+                case "allowedUserName": allowedUserName = AsLenientString(prop.Value); break;
+                case "violentUssageName": violentPrimary = AsLenientString(prop.Value); break;
+                case "violentUsageName": violentFallback = AsLenientString(prop.Value); break;
+                case "sexualUssageName": sexualPrimary = AsLenientString(prop.Value); break;
+                case "sexualUsageName": sexualFallback = AsLenientString(prop.Value); break;
+                case "commercialUssageName": commercialPrimary = AsLenientString(prop.Value); break;
+                case "commercialUsageName": commercialFallback = AsLenientString(prop.Value); break;
+                case "otherPermissionUrl": otherPermissionUrl = AsLenientString(prop.Value); break;
+                case "licenseName": licenseName = AsLenientString(prop.Value); break;
+                case "otherLicenseUrl": otherLicenseUrl = AsLenientString(prop.Value); break;
+                default: unknownCount++; break;
+            }
+        }
+
+        string? violent = !string.IsNullOrWhiteSpace(violentPrimary) ? violentPrimary : violentFallback;
+        string? sexual = !string.IsNullOrWhiteSpace(sexualPrimary) ? sexualPrimary : sexualFallback;
+        string? commercial = !string.IsNullOrWhiteSpace(commercialPrimary) ? commercialPrimary : commercialFallback;
+
+        return new VrmMetaInfo
+        {
+            Title = title,
+            Version = version,
+            Authors = string.IsNullOrWhiteSpace(author) ? [] : [author],
+            ContactInformation = contactInformation,
+            References = string.IsNullOrWhiteSpace(reference) ? [] : [reference],
+            ThumbnailTextureIndex = textureIndex,
+            LicenseName = licenseName,
+            OtherLicenseUrl = string.IsNullOrWhiteSpace(otherLicenseUrl) ? null : otherLicenseUrl,
+            OtherPermissionUrl = string.IsNullOrWhiteSpace(otherPermissionUrl) ? null : otherPermissionUrl,
+            AvatarPermission = allowedUserName,
+            AllowExcessivelyViolentUsage = ParseVrm0AllowFlag(violent),
+            AllowExcessivelySexualUsage = ParseVrm0AllowFlag(sexual),
+            RawViolentUsageName = violent,
+            RawSexualUsageName = sexual,
+            CommercialUsage = commercial,
+            UnknownMetaFieldCount = unknownCount,
+            RawMeta = ParseRawMetaObject(metaElement, maxJsonDepth),
+        };
+    }
+
+    private static VrmMetaInfo ParseVrm1MetaLenient(JsonElement metaElement, int maxJsonDepth)
+    {
+        string? name = null;
+        string? version = null;
+        IReadOnlyList<string> authors = [];
+        string? copyrightInformation = null;
+        string? contactInformation = null;
+        IReadOnlyList<string> references = [];
+        string? thirdPartyLicenses = null;
+        int? thumbnailImage = null;
+        string? licenseUrl = null;
+        string? avatarPermission = null;
+        bool? allowExcessivelyViolentUsage = null;
+        bool? allowExcessivelySexualUsage = null;
+        string? commercialUsage = null;
+        bool? allowPoliticalOrReligiousUsage = null;
+        bool? allowAntisocialOrHateUsage = null;
+        string? creditNotation = null;
+        bool? allowRedistribution = null;
+        string? modification = null;
+        string? otherLicenseUrl = null;
+        int unknownCount = 0;
+
+        foreach (JsonProperty prop in metaElement.EnumerateObject())
+        {
+            switch (prop.Name)
+            {
+                case "name": name = AsLenientString(prop.Value); break;
+                case "version": version = AsLenientString(prop.Value); break;
+                case "authors": authors = AsLenientStringArray(prop.Value); break;
+                case "copyrightInformation": copyrightInformation = AsLenientString(prop.Value); break;
+                case "contactInformation": contactInformation = AsLenientString(prop.Value); break;
+                case "references": references = AsLenientStringArray(prop.Value); break;
+                case "thirdPartyLicenses": thirdPartyLicenses = AsLenientString(prop.Value); break;
+                case "thumbnailImage":
+                    int? rawImg = AsLenientInt(prop.Value);
+                    thumbnailImage = rawImg is >= 0 ? rawImg : null;
+                    break;
+                case "licenseUrl": licenseUrl = AsLenientString(prop.Value); break;
+                case "avatarPermission": avatarPermission = AsLenientString(prop.Value); break;
+                case "allowExcessivelyViolentUsage": allowExcessivelyViolentUsage = AsLenientBool(prop.Value); break;
+                case "allowExcessivelySexualUsage": allowExcessivelySexualUsage = AsLenientBool(prop.Value); break;
+                case "commercialUsage": commercialUsage = AsLenientString(prop.Value); break;
+                case "allowPoliticalOrReligiousUsage": allowPoliticalOrReligiousUsage = AsLenientBool(prop.Value); break;
+                case "allowAntisocialOrHateUsage": allowAntisocialOrHateUsage = AsLenientBool(prop.Value); break;
+                case "creditNotation": creditNotation = AsLenientString(prop.Value); break;
+                case "allowRedistribution": allowRedistribution = AsLenientBool(prop.Value); break;
+                case "modification": modification = AsLenientString(prop.Value); break;
+                case "otherLicenseUrl": otherLicenseUrl = AsLenientString(prop.Value); break;
+                default: unknownCount++; break;
+            }
+        }
+
+        return new VrmMetaInfo
+        {
+            Title = name,
+            Version = version,
+            Authors = authors,
+            CopyrightInformation = copyrightInformation,
+            ContactInformation = contactInformation,
+            References = references,
+            ThirdPartyLicenses = thirdPartyLicenses,
+            ThumbnailImageIndex = thumbnailImage,
+            LicenseUrl = licenseUrl,
+            OtherLicenseUrl = otherLicenseUrl,
+            AvatarPermission = avatarPermission,
+            AllowExcessivelyViolentUsage = allowExcessivelyViolentUsage,
+            AllowExcessivelySexualUsage = allowExcessivelySexualUsage,
+            CommercialUsage = commercialUsage,
+            AllowPoliticalOrReligiousUsage = allowPoliticalOrReligiousUsage,
+            AllowAntisocialOrHateUsage = allowAntisocialOrHateUsage,
+            CreditNotation = creditNotation,
+            AllowRedistribution = allowRedistribution,
+            Modification = modification,
+            UnknownMetaFieldCount = unknownCount,
+            RawMeta = ParseRawMetaObject(metaElement, maxJsonDepth),
+        };
+    }
+
+    private static JsonObject? ParseRawMetaObject(JsonElement metaElement, int maxJsonDepth)
+        => JsonNode.Parse(
+            metaElement.GetRawText(),
+            documentOptions: new JsonDocumentOptions
+            {
+                MaxDepth = maxJsonDepth,
+                AllowTrailingCommas = false,
+                CommentHandling = JsonCommentHandling.Disallow,
+            }) as JsonObject;
+
+    private static int CountUnknownMetaFields(JsonObject metaObj, HashSet<string> knownFields)
+    {
+        int count = 0;
+        foreach ((string key, _) in metaObj)
+        {
+            if (!knownFields.Contains(key))
+                count++;
+        }
+        return count;
+    }
+
+    private static bool TryGetJsonObjectProperty(JsonElement obj, string propertyName, out JsonElement value)
+    {
+        if (obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(propertyName, out JsonElement prop) && prop.ValueKind == JsonValueKind.Object)
+        {
+            value = prop;
+            return true;
+        }
+        value = default;
+        return false;
+    }
+
+    private static string? TryGetJsonStringProperty(JsonElement obj, string propertyName)
+        => obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(propertyName, out JsonElement prop)
+            ? AsLenientString(prop)
+            : null;
+
+    private static string? AsLenientString(JsonElement element)
+        => element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+
+    private static bool? AsLenientBool(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => null,
+    };
+
+    private static int? AsLenientInt(JsonElement element)
+        => element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out int value) ? value : null;
+
+    private static IReadOnlyList<string> AsLenientStringArray(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+            return [];
+
+        List<string> list = [];
+        foreach (JsonElement item in element.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                string? s = item.GetString();
+                if (!string.IsNullOrWhiteSpace(s))
+                    list.Add(s);
+            }
+        }
+        return list;
     }
 
     private static bool? ParseVrm0AllowFlag(string? value)
@@ -692,6 +1121,7 @@ public static class VrmMetadataReader
             CreditNotation = GetOptionalString(metaObj, "creditNotation", path),
             AllowRedistribution = GetOptionalBool(metaObj, "allowRedistribution", path),
             Modification = GetOptionalString(metaObj, "modification", path),
+            UnknownMetaFieldCount = CountUnknownMetaFields(metaObj, KnownVrm1MetaFields),
             RawMeta = metaObj.DeepClone().AsObject(),
         };
     }

@@ -8,7 +8,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 
-namespace Yukiori.Application.Interchange;
+namespace Yukiori.Formats.Interchange;
 
 /// <summary>Graded fidelity level reported before writing a converted neutral asset.</summary>
 public enum ConversionFidelity
