@@ -58,7 +58,7 @@ public sealed partial class SceneAnimationSession
         var next = (Entry[])entries.Clone();
         try
         {
-            var pose = controller.PreviewInteractiveBones(entry.MotionFrame(CurrentFrame),
+            var pose = controller.PreviewInteractiveBones(entry.Clock is null ? CurrentFrame : entry.MotionFrame(CurrentFrame),
                 elapsedSeconds, captured, motion.IkEnabled, motion.MorphsEnabled);
             next[index] = entry with { LocalFrame = SharedLocalFrame(entry, pose) };
             OriginalFrameScene composed;

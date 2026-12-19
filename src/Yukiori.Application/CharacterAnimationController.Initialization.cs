@@ -19,12 +19,15 @@ public sealed partial class CharacterAnimationController
             throw new InvalidOperationException("Fixed rigid initialization requires an independent solver without soft bodies.");
         if (outsideParents?.Count > 0 || frozenReprojector.HasFrozenAnchor)
             throw new InvalidOperationException("Fixed rigid initialization requires an unattached, unfrozen actor.");
-        if (physics.CurrentFrame is not { } frame)
+        if (physics.CurrentFrame is not { } sourceFrame)
             throw new InvalidOperationException("Sample or reset the actor before pose initialization.");
         cancellationToken.ThrowIfCancellationRequested();
-        var prepared = PrepareMorphs(frame, enableMorphs);
-        var evaluation = Evaluation(frame, enableIk, enableMorphs);
-        var pose = physics.StabilizeAt(frame, substeps, evaluation, cancellationToken);
-        return Store(pose, frame, enableIk, enableMorphs, prepared);
+        double local = Math.Min(sourceFrame, DurationFrames);
+        var prepared = PrepareMorphs(local, enableMorphs);
+        var evaluation = Evaluation(local, enableIk, enableMorphs);
+        var pose = physics.StabilizeAt(sourceFrame, local, substeps, evaluation, cancellationToken);
+        var scene = Store(pose, local, enableIk, enableMorphs, prepared);
+        markerTracker.SetCursor(sourceFrame);
+        return scene;
     }
 }

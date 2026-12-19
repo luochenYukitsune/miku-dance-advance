@@ -132,7 +132,7 @@ public sealed partial class SceneAnimationSession
                             controller.SetOutsideParents(EffectiveOutsideParents(entry.Object.Id, next, outsideBindings));
                         double local = Math.Min(CurrentFrame, controller.DurationFrames);
                         var pose = controller.PhysicsEnabled
-                            ? controller.Advance(local, CharacterPhysicsSession.FixedStepSeconds,
+                            ? controller.Advance(CurrentFrame, CharacterPhysicsSession.FixedStepSeconds,
                                 motion.IkEnabled, motion.MorphsEnabled, applyImpulses: false)
                             : controller.SampleAt(local, motion.IkEnabled, motion.MorphsEnabled);
                         next[index] = entry with { LocalFrame = SharedLocalFrame(entry, pose) };
