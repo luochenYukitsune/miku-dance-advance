@@ -51,18 +51,9 @@ public sealed partial class SceneProjectSession
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!candidateWorlds.TryGetValue(objectId, out var worlds))
                     candidateWorlds.Add(objectId, worlds = candidate.GetBoneWorldMatrices(objectId));
-                if (boneIndex >= worlds.Count || !SamePreservedWorld(world, worlds[boneIndex]))
+                if (boneIndex >= worlds.Count || !SceneAnimationSession.SameWorldTransform(world, worlds[boneIndex]))
                     throw new InvalidOperationException($"Cannot preserve keep-world pose of object {objectId}, bone {boneIndex}: IK or restarted physics changed the resulting transform. Use an explicit offset or disable physics before binding.");
             }
         }, cancellationToken);
-    }
-
-    private static bool SamePreservedWorld(Matrix4x4 a, Matrix4x4 b)
-    {
-        const float tolerance = 2e-4f;
-        return MathF.Abs(a.M11 - b.M11) <= tolerance && MathF.Abs(a.M12 - b.M12) <= tolerance && MathF.Abs(a.M13 - b.M13) <= tolerance
-            && MathF.Abs(a.M21 - b.M21) <= tolerance && MathF.Abs(a.M22 - b.M22) <= tolerance && MathF.Abs(a.M23 - b.M23) <= tolerance
-            && MathF.Abs(a.M31 - b.M31) <= tolerance && MathF.Abs(a.M32 - b.M32) <= tolerance && MathF.Abs(a.M33 - b.M33) <= tolerance
-            && MathF.Abs(a.M41 - b.M41) <= tolerance && MathF.Abs(a.M42 - b.M42) <= tolerance && MathF.Abs(a.M43 - b.M43) <= tolerance;
     }
 }

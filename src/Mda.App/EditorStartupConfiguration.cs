@@ -16,6 +16,11 @@ internal sealed record EditorStartupConfiguration(EditorPreferences Preferences,
     internal IEditorRenderEngine RenderEngine { get; init; } = EditorModernRenderEngine.Instance;
     internal bool PromptForRenderEngine { get; init; }
     internal EditorPluginService? Plugins { get; init; }
+    internal TimeProvider? Clock { get; init; }
+    internal Action<EditorWindow>? PrepareEditorForHost { get; init; }
+    internal Func<EditorViewportHost, Action, CancellationToken, Task>? ViewportPresentationAwaiter { get; init; }
+    internal Func<IReadOnlyList<EditorRenderEngineChoice>, CancellationToken, Task<string?>>? RenderEngineSelector { get; init; }
+    internal string? MetricsOutputPath { get; init; }
 
     internal void Validate()
     {

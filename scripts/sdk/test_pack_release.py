@@ -322,7 +322,8 @@ def make_provenance_data(
     for pkg_id in sorted(ids):
         is_yukiori = pkg_id.startswith("Yukiori.")
         pkg_ver = version if is_yukiori else deps[pkg_id]
-        filename = f"{pkg_id}.{pkg_ver}.nupkg" if is_yukiori else f"{pkg_id.lower()}.{pkg_ver}.nupkg"
+        file_ver = pkg_ver if is_yukiori else pkg_ver.split("+", 1)[0]
+        filename = f"{pkg_id}.{file_ver}.nupkg" if is_yukiori else f"{pkg_id.lower()}.{file_ver}.nupkg"
         raw = f"{pkg_id}/{pkg_ver}".encode("utf-8")
         sha256 = hashlib.sha256(raw).hexdigest()
         sha512_raw = hashlib.sha512(raw).digest()
@@ -500,6 +501,66 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
                 verify.resolve_direct_references("Plugin", versions)
             with self.assertRaisesRegex(RuntimeError, "missing package.*Yukiori.Plugins.Contracts"):
                 verify.resolve_direct_references(verify.HELLO, versions)
+
+    def test_release_provenance_normalizes_semver2_dependency_build_metadata(self):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            for idx, valid_meta in enumerate((
+                "1.10.0+db53c4a2b3e931e0bf2489b0e405979421e44b64",
+                "1.10.0+build.2026.1",
+            )):
+                with self.subTest(valid_meta=valid_meta):
+                    kit = base / f"kit-modern-{idx}"
+                    kit.mkdir()
+                    data, feed_packages = make_provenance_data(
+                        "0.9.0-rc.1",
+                        dxc=True,
+                        dep_versions={"PolySharp": valid_meta},
+                    )
+                    (kit / verify.PROVENANCE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                    versions = verify.load_package_versions(kit, feed_packages=feed_packages)
+                    self.assertEqual(versions["PolySharp"], "1.10.0")
+                    self.assertIn("polysharp.1.10.0.nupkg", feed_packages)
+
+            # A .nupkg filename that failed to strip +buildmetadata must be rejected.
+            unstripped_kit = base / "unstripped-filename"
+            unstripped_kit.mkdir()
+            raw_meta = "1.10.0+db53c4a2b3e931e0bf2489b0e405979421e44b64"
+            unstripped_data, unstripped_feed = make_provenance_data(
+                "0.9.0-rc.1",
+                dxc=True,
+                dep_versions={"PolySharp": raw_meta},
+            )
+            unstripped_name = f"polysharp.{raw_meta}.nupkg"
+            for entry in unstripped_data["packages"]:
+                if entry["id"] == "PolySharp":
+                    old_name = entry["file"]
+                    entry["file"] = unstripped_name
+                    unstripped_feed[unstripped_name] = unstripped_feed.pop(old_name)
+                    break
+            (unstripped_kit / verify.PROVENANCE).write_text(json.dumps(unstripped_data), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                verify.load_package_versions(unstripped_kit, feed_packages=unstripped_feed)
+
+            for idx, bad_meta in enumerate((
+                "1.10.0+",
+                "1.10.0+a+b",
+                "1.10.0+.",
+                "1.10.0+.abc",
+                "1.10.0+abc.",
+                "1.10.0+a..b",
+            )):
+                with self.subTest(bad_meta=bad_meta):
+                    bad_kit = base / f"bad-meta-{idx}"
+                    bad_kit.mkdir()
+                    bad_data, bad_feed = make_provenance_data(
+                        "0.9.0-rc.1",
+                        dxc=True,
+                        dep_versions={"PolySharp": bad_meta},
+                    )
+                    (bad_kit / verify.PROVENANCE).write_text(json.dumps(bad_data), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "invalid dependency version"):
+                        verify.load_package_versions(bad_kit, feed_packages=bad_feed)
 
 
 if __name__ == "__main__":

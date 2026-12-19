@@ -55,6 +55,11 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
             ? new HashSet<string>(prepared.RemovedOptionalExtensions, StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
 
+        const string autoAa = PmaProjectStore.AutomaticExportAaExtensionName;
+        if (workspace.UsesAutomaticExportAaDefaults && !removed.Contains(autoAa)
+            && prepared.ContentSelection?.ExcludesExtension(autoAa) != true)
+            extensions.TryAdd(autoAa, JsonSerializer.SerializeToElement(true));
+
         if (workspace.StyleGlobalParameters.Count > 0)
         {
             var doc = new PmaStyleGlobalParametersDocument(

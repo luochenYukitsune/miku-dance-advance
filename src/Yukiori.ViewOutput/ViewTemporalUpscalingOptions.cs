@@ -40,6 +40,8 @@ public sealed record ViewTemporalFrameState
     public bool ResetHistory { get; init; }
     public long HistoryGeneration { get; init; }
     public long CameraCutKey { get; init; }
+    /// <summary>True during active playback, scrubbing, or viewport dragging so realtime renderers can preserve interactive downsampling.</summary>
+    public bool Interactive { get; init; }
     public void Validate()
     {
         if (FrameTimeMilliseconds is { } time && (!float.IsFinite(time) || time <= 0))

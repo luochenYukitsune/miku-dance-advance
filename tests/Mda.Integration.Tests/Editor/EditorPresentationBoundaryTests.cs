@@ -44,6 +44,8 @@ public sealed class EditorPresentationBoundaryTests : IAsyncDisposable
             SpatialSamples = 4, Antialiasing = FrameAntialiasing.Smaa1X, SmaaQuality = SmaaQuality.Ultra,
             UpscalingInputWidth = 640, UpscalingInputHeight = 360,
             TemporalUpscaling = new("provider", 1, false, 2, 3, Vector2.Zero, 640, 360, 1280, 720),
+            PathTracing = new(true, false, "PathTracing-SoftwareBVH", PathTracingShadingMode.ToonHybrid,
+                4, 2, 4, true, 3, 256, false, "None", 10f, RayGiDenoiser.TemporalSpatial, 1280, 720, 2),
             SceneRecordCpu = new()
             {
                 SurfaceBoundsBuild = new(2.25, 12, 3), OutlineBoundsBuild = new(3.75, 24, 4)
@@ -73,6 +75,17 @@ public sealed class EditorPresentationBoundaryTests : IAsyncDisposable
         var temporal = Read(mappedFrame, "TemporalUpscaling")!;
         Assert.Equal(640, Read(temporal, "RenderWidth"));
         Assert.Equal(360, Read(temporal, "RenderHeight"));
+        var pathTracing = Read(mappedFrame, "PathTracing")!;
+        Assert.Equal(true, Read(pathTracing, "Active"));
+        Assert.Equal(true, Read(pathTracing, "ProgressiveAccumulation"));
+        Assert.Equal(3, Read(pathTracing, "AccumulatedFrames"));
+        Assert.Equal(256, Read(pathTracing, "MaxAccumulatedFrames"));
+        Assert.Equal(4, Read(pathTracing, "RequestedSamplesPerFrame"));
+        Assert.Equal(2, Read(pathTracing, "EffectiveSamplesPerFrame"));
+        Assert.Equal(false, Read(pathTracing, "HistoryReset"));
+        Assert.Equal("None", Read(pathTracing, "HistoryResetReason"));
+        Assert.Equal(true, Read(pathTracing, "CanContinueProgressiveAccumulation"));
+        Assert.Equal(true, Read(pathTracing, "CanUpgradeInteractiveSamples"));
         var scene = Read(mappedFrame, "SceneRecordCpu")!;
         Assert.Equal(2.25, Read(Read(scene, "SurfaceBoundsBuild")!, "CpuMilliseconds"));
         Assert.Equal(3.75, Read(Read(scene, "OutlineBoundsBuild")!, "CpuMilliseconds"));

@@ -1175,8 +1175,10 @@ public sealed class PluginM4UiTests : IAsyncDisposable
                         directWin.UpdateLayout();
                         Dispatcher.UIThread.RunJobs();
 
-                        var undoField = typeof(EditorProjectWorkspace).GetField("undo", BindingFlags.Instance | BindingFlags.NonPublic)!;
-                        int undoCountBefore = ((System.Collections.ICollection)undoField.GetValue(shell.Workspace)!).Count;
+                        var historyLedger = (WorkspaceHistoryLedger)typeof(EditorProjectWorkspace)
+                            .GetField("history", BindingFlags.Instance | BindingFlags.NonPublic)!
+                            .GetValue(shell.Workspace)!;
+                        int undoCountBefore = historyLedger.UndoCount;
                         string actionLogPath = Path.Combine(pluginDir, "lang-actions.log");
                         if (File.Exists(actionLogPath))
                             File.Delete(actionLogPath);
@@ -1211,7 +1213,7 @@ public sealed class PluginM4UiTests : IAsyncDisposable
                             Assert.Equal(expectedMode, styleDrop.SelectedItem?.ToString());
                         }
 
-                        int undoCountAfter = ((System.Collections.ICollection)undoField.GetValue(shell.Workspace)!).Count;
+                        int undoCountAfter = historyLedger.UndoCount;
                         Assert.Equal(undoCountBefore, undoCountAfter);
                         Assert.False(File.Exists(actionLogPath), "Language switch must not fire spurious OnActionAsync calls on plugin panels.");
                         Assert.Empty(directActions);
