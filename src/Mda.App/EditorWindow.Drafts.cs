@@ -27,7 +27,7 @@ public partial class EditorWindow
     {
         if (_shell is not { } shell) return false;
         if (Mda.App.Controls.EditorNumericUpDown.HasInvalidInputs(this))
-        { await ShowErrorAsync(new InvalidOperationException(Text("请先修正标出的输入值，再应用设置。"))); return false; }
+        { await ShowErrorAsync(InvalidOperation("请先修正标出的输入值，再应用设置。")); return false; }
         if ((!shell.Animation.HasAnyDraft || preserveModelDrafts) && !shell.SceneInspector.HasCameraDraft
             && (!shell.SceneInspector.HasLightDraft || preserveLoneLightDraft)
             && (!includeSelfShadowDraft || !shell.SceneInspector.HasSelfShadowDraft)) return true;
@@ -46,12 +46,12 @@ public partial class EditorWindow
         }
         try
         {
-            var source = shell.Workspace.Session ?? throw new InvalidOperationException(Text("请先载入模型。"));
+            var source = shell.Workspace.Session ?? throw InvalidOperation("请先载入模型。");
             var actors = shell.Workspace.Motions;
             IReadOnlyList<EditorAnimationDraftMotionPlan> drafts = preserveModelDrafts ? [] : shell.Animation.PrepareDraftMotions(actors);
             if (shell.SceneInspector.HasCameraDraft && !shell.SceneInspector.CanRegisterCamera
                 || shell.SceneInspector.HasLightDraft && !shell.SceneInspector.CanRegisterLight)
-                throw new InvalidOperationException(Text("请先修正标出的输入值，再应用设置。"));
+                throw InvalidOperation("请先修正标出的输入值，再应用设置。");
             var originalScene = source.CaptureAuthoredContent().SceneMotion;
             var sceneMotion = originalScene?.Motion ?? new VmdMotion { ModelName = "カメラ・照明" };
             uint frame = (uint)shell.CurrentFrame;

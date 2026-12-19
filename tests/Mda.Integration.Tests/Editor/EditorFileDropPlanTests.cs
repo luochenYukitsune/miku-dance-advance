@@ -157,8 +157,10 @@ public sealed class EditorFileDropPlanTests : IAsyncDisposable
         var other = extension == ".pma" ? EditorProjectFormat.Classic : EditorProjectFormat.Modern;
         var request = Assert.Single(EditorFileDropPlan.Prepare([project], new(), expected, Token).Requests);
         Assert.Equal(format, request.ProjectFormat!.PackageFormat);
-        var error = Assert.Throws<NotSupportedException>(() => EditorFileDropPlan.Prepare([project], new(), other, Token));
+        var error = Assert.ThrowsAny<NotSupportedException>(() => EditorFileDropPlan.Prepare([project], new(), other, Token));
         Assert.Equal(EditorLocalization.Text("Mda.Text.FileOpen.EngineMismatch"), error.Message);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.FileOpen.EngineMismatch"),
+            EditorShellViewModel.DescribeActivityFailure(error, previewFailure: false));
         Assert.False(Directory.Exists(Path.Combine(directory, "cache")));
     }
 

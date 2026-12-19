@@ -49,13 +49,63 @@ internal static class EditorLocalizationSubscriptions
     }
 }
 
-internal sealed class EditorLocalizedArgumentException : ArgumentException
+/// <summary>Marks an editor exception whose Message is already localized and safe for UI presentation.</summary>
+internal interface IEditorLocalizedException
+{
+    string Message { get; }
+}
+
+internal sealed class EditorLocalizedArgumentException : ArgumentException, IEditorLocalizedException
 {
     private readonly string template;
     private readonly object?[] values;
     public EditorLocalizedArgumentException(string template, object?[] arguments) : base(template)
     { this.template = template; values = arguments.ToArray(); }
     public override string Message => EditorLocalization.Format(template, values);
+}
+
+internal sealed class EditorLocalizedArgumentOutOfRangeException : ArgumentOutOfRangeException, IEditorLocalizedException
+{
+    private readonly string template;
+    private readonly object?[] values;
+    public EditorLocalizedArgumentOutOfRangeException(string? paramName, string template, object?[] arguments)
+        : base(paramName, template)
+    { this.template = template; values = arguments.ToArray(); }
+    public override string Message => EditorLocalization.Format(template, values);
+}
+
+internal sealed class EditorLocalizedInvalidOperationException : InvalidOperationException, IEditorLocalizedException
+{
+    private readonly string template;
+    private readonly object?[] values;
+    public EditorLocalizedInvalidOperationException(string template, object?[] arguments, Exception? innerException = null)
+        : base(template, innerException)
+    { this.template = template; values = arguments.ToArray(); }
+    public override string Message => EditorLocalization.Format(template, values);
+}
+
+internal sealed class EditorLocalizedNotSupportedException : NotSupportedException, IEditorLocalizedException
+{
+    private readonly string template;
+    private readonly object?[] values;
+    public EditorLocalizedNotSupportedException(string template, object?[] arguments, Exception? innerException = null)
+        : base(template, innerException)
+    { this.template = template; values = arguments.ToArray(); }
+    public override string Message => EditorLocalization.Format(template, values);
+}
+
+/// <summary>Attached via a private key on sealed framework exceptions (e.g. InvalidDataException).</summary>
+internal sealed class EditorLocalizedMessage(string template, object?[] arguments)
+{
+    internal static readonly object DataKey = new();
+    private readonly object?[] values = arguments.ToArray();
+    public string Format() => EditorLocalization.Format(template, values);
+    public override string ToString() => Format();
+}
+
+internal sealed record EditorLocalizedMessageArgument(IEditorLocalizedException Error)
+{
+    public override string ToString() => Error.Message;
 }
 
 internal sealed record EditorLocalizedLabel(string Source)

@@ -93,10 +93,12 @@ public partial class EditorWindow
         var runtime = CapturePreviewRuntimeInfo();
         bool isClassic = !EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine);
         var cached = ObservedPreviewCapabilities(runtime);
-        ViewQualityOptions? GetExportQuality() =>
-            shell.OutputSettings?.Preset.Export.Quality
-            ?? (_persistPreferences ? EditorPreferences.LoadOutputSettings(out _)?.Preset.Export.Quality : null)
-            ?? EditorRenderEngineOptions.DefaultExportQuality(shell.Workspace.RenderEngine);
+        ViewQualityOptions? GetExportQuality()
+        {
+            var draft = shell.OutputSettings ?? (_persistPreferences ? EditorPreferences.LoadOutputSettings(out _) : null);
+            var quality = draft?.Preset.Export.Quality ?? EditorRenderEngineOptions.DefaultExportQuality(shell.Workspace.RenderEngine);
+            return EditorRenderEngineOptions.ResolveExportAa(shell.Workspace, draft, quality);
+        }
         void CopyToExportQuality(ViewQualityOptions previewQuality)
             => CopyPreviewQualityToExport(shell, previewQuality, _persistPreferences, isClassic);
         var (inheritedAa, inheritedSpatial) = CaptureInheritedSceneQuality(shell.Workspace.Session);
@@ -167,7 +169,7 @@ public partial class EditorWindow
             baseDraft.Preset.Preview, nextExport, baseDraft.Preset.Encoding, baseDraft.Preset.SchemaVersion);
         var nextRequest = baseDraft.Request with { Quality = exportQuality };
         nextRequest.Validate();
-        var updatedDraft = baseDraft with { Preset = nextPreset, Request = nextRequest };
+        var updatedDraft = baseDraft with { Preset = nextPreset, Request = nextRequest, AutomaticAntialiasing = false };
         updatedDraft.Validate();
         if (persistPreferences && !isClassic)
             EditorPreferences.SaveOutputSettings(updatedDraft, outputSettingsPath);

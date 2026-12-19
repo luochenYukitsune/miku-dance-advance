@@ -96,7 +96,12 @@ public static class PreviewQualityResourceEstimator
         else
         {
             if (msaaSamples > 1)
-                bytes = checked(bytes + renderPixels * 8L * msaaSamples * InFlightFrames);
+            {
+                // V2 resolves five simultaneous multisample targets: HDR, normal, velocity,
+                // semantic mask and depth/stencil. The single-sample targets are still live.
+                const long v2BytesPerSample = 8 + 8 + 8 + 4 + 8;
+                bytes = checked(bytes + renderPixels * (modernV2 ? v2BytesPerSample : 8L) * msaaSamples * InFlightFrames);
+            }
             if (effectiveSsaa > 1)
                 bytes = checked(bytes + renderPixels * 8L * InFlightFrames);
 

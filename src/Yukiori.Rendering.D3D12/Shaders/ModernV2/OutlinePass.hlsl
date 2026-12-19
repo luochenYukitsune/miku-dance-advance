@@ -35,14 +35,16 @@ struct VSIn
 struct VSOut
 {
     float4 Position     : SV_POSITION;
-    float2 Uv           : TEXCOORD0;
+    // Match the base pass for partially covered cutout pixels.
+    centroid float2 Uv           : TEXCOORD0;
     float4 CurrClip     : TEXCOORD1;
     float4 PrevClip     : TEXCOORD2;
     float3 WorldPos     : TEXCOORD3;
     float3 WorldN       : TEXCOORD4;
-    float2 AdditionalUv : TEXCOORD5;
+    centroid float2 AdditionalUv : TEXCOORD5;
     float3 CoverageN    : TEXCOORD6;
-    float4 VertexColor  : COLOR0;
+    noperspective float InkCoverage : TEXCOORD7;
+    centroid float4 VertexColor  : COLOR0;
 };
 
 struct OutlineMRT
@@ -101,13 +103,38 @@ VSOut VSOutline(VSIn input, uint vertexId : SV_VertexID)
     float baseWidthPx = clamp(g_Draw.OutlineColorAndWidth.w * resScale * distanceScale, 0.0, 8.0);
     float widthPx = min(baseWidthPx * max(g_OutlineGlobal.x, 0.0) * max(vertexWeight, 0.0), 48.0);
 
+    // A subpixel inverted hull can miss entire runs of pixel centres.
+    // Spread its ink over a pixel and carry the covered fraction through
+    // premultiplied blending. MSAA already estimates this per sample.
+    o.InkCoverage = 1.0;
+    if ((g_Draw.MaterialMeta.z & MDA_MAT_SINGLE_SAMPLE_OUTLINE) != 0u)
+    {
+        // Keep the authored opacity of reference-width ink in smaller
+        // viewports. Resolution scaling already narrows its footprint.
+        o.InkCoverage = saturate(widthPx / min(resScale, 1.0));
+        if (widthPx > 0.0)
+            widthPx = max(widthPx, 1.0);
+    }
+
     // Extrude in full 4D clip space (proportional z/w along clipNormal4) so sloped coplanar surfaces keep
     // identical surface depth before the back-push instead of flattening dz/dx and bleeding through.
     float extrudeScale = pnLenSq > 1e-10 ? (widthPx * 2.0 * rsqrt(pnLenSq)) * clipPos.w : 0.0;
-    if (clipPos.w > 0.0 && clipNormal4.w < 0.0)
+    if (clipPos.w > 0.0 && clipNormal4.w != 0.0)
     {
-        float maxScale = (0.9 * clipPos.w) / max(-clipNormal4.w, 1e-6);
-        extrudeScale = min(extrudeScale, maxScale);
+        // The perspective divide also moves off-axis vertices when extrusion
+        // changes W. For scale s the pixel displacement is
+        // s * slopePx / (clipPos.w + s * clipNormal4.w).
+        float2 ndc = clipPos.xy / clipPos.w;
+        float2 slope = clipNormal4.xy - ndc * clipNormal4.w;
+        float slopePx = 0.5 * length(slope * g_ViewportMetrics.xy);
+        float denominator = slopePx - widthPx * clipNormal4.w;
+        if (denominator > 0.0)
+            extrudeScale = min(extrudeScale, widthPx * clipPos.w / denominator);
+        if (clipNormal4.w < 0.0)
+        {
+            float maxScale = (0.9 * clipPos.w) / max(-clipNormal4.w, 1e-6);
+            extrudeScale = min(extrudeScale, maxScale);
+        }
     }
     clipPos += clipNormal4 * extrudeScale;
 #ifdef MDA_STANDARD_Z
@@ -196,7 +223,7 @@ OutlineMRT PSOutline(VSOut input)
 
     OutlineMRT o;
     float outlineAlpha = saturate(g_Draw.OutlineParams.x);
-    float outAlpha = saturate(alpha * outlineAlpha);
+    float outAlpha = saturate(alpha * outlineAlpha) * input.InkCoverage;
     clip(outAlpha - 0.004);
     o.ColorHdr = float4(SanitizeHdr(tinted) * outAlpha, outAlpha);
     o.WorldNormal = float4(SafeNormalize(input.WorldN, float3(0.0, 1.0, 0.0)), 1.0);
@@ -216,6 +243,6 @@ void PSOutlineDepth(VSOut input)
     alpha = MdaV2ClipGeometricCoverage(g_Draw, alpha, input.CoverageN);
 
     float outlineAlpha = saturate(g_Draw.OutlineParams.x);
-    float outAlpha = saturate(alpha * outlineAlpha);
+    float outAlpha = saturate(alpha * outlineAlpha) * input.InkCoverage;
     clip(outAlpha - 0.004);
 }

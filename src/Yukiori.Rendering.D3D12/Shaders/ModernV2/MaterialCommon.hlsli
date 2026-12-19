@@ -209,7 +209,7 @@ float3 MdaV2BlendFaceSphereNormal(float3 worldPos, float3 geoNormal, float3 head
 // Analytical 2D anime FaceSDF cel lighting with 1.5px fwidth hard cut (zero 3D nose/eyelid artifacts):
 // Evaluates screen-space derivatives (fwidth) unconditionally BEFORE any branch/return so quad lanes
 // stay synchronized; callers must invoke this in non-divergent flow before clip/discard and material branches.
-float MdaV2EvaluateAnimeFaceCel(DrawConstantsData mat, float3 worldPos, float3 lightDir, float aaScale = 1.15)
+float MdaV2EvaluateAnimeFaceCel(DrawConstantsData mat, float3 worldPos, float3 lightDir, float aaScale = 1.15, float planeResponse = 0.0)
 {
     float3 headFwd = SafeNormalize(mat.FaceBasisForward.xyz, float3(0.0, 0.0, -1.0));
     float3 rawRight = mat.FaceBasisRight.xyz;
@@ -240,7 +240,11 @@ float MdaV2EvaluateAnimeFaceCel(DrawConstantsData mat, float3 worldPos, float3 l
     float jawMask = smoothstep(-0.25, -0.85, v);
     // Gentle center-bridge lightness curve prevents a ruler-straight vertical split down the nose and philtrum while keeping 3/4 & side cheeks crisp.
     float midlineSoft = 0.055 * exp(-(u * u) * 5.0) * (1.0 - smoothstep(-0.35, 0.35, v));
-    float threshold = saturate(0.71 + uSigned * 0.36 + 0.10 * eyeMask - 0.075 * cheekMask - 0.06 * jawMask + midlineSoft);
+    // With a sideways key the terminator crosses the head mid-plane (pi/2).
+    // Keep the frontal bias near the poles, where the projected side can flip.
+    float sideResponse = planeResponse * abs(lightXZ.x);
+    float center = lerp(0.71, 0.5, sideResponse);
+    float threshold = saturate(center + uSigned * 0.36 + 0.10 * eyeMask - 0.075 * cheekMask - 0.06 * jawMask + midlineSoft);
     float sdf = threshold - lightAngle01;
 
     float fw = fwidth(sdf);
@@ -248,6 +252,7 @@ float MdaV2EvaluateAnimeFaceCel(DrawConstantsData mat, float3 worldPos, float3 l
         return 1.0;
 
     float aa = clamp(fw * max(aaScale, 0.1), 0.004, 0.026);
+    aa = max(aa, sideResponse * 0.075);
     return smoothstep(-aa, aa, sdf);
 }
 
@@ -329,6 +334,12 @@ float3 MdaV2ComputeHairStrandTangent(float3 worldPos, float2 uv, float3 n, float
     return MdaV2ComputeHairStrandTangent(worldPos, n, dpdx, dpdy, duvdx, duvdy, headCenterWorld);
 }
 
+float3 MdaV2HairMacroNormal(float3 n, float3 radialOut)
+{
+    float alignOut = dot(n, radialOut);
+    return SafeNormalize(lerp(n, radialOut, 0.56 * smoothstep(-0.20, 0.45, alignOut)), n);
+}
+
 float3 MdaV2EvaluateHairKajiyaKayCore(
     float3 strandT,
     float3 n,
@@ -354,8 +365,7 @@ float3 MdaV2EvaluateHairKajiyaKayCore(
     if (dot(headCenterWorld, headCenterWorld) > 1e-6 && radialLenSq > 0.0025 && radialLenSq < 1600.0)
     {
         float3 radialOut = radial * rsqrt(radialLenSq);
-        float alignOut = dot(n, radialOut);
-        macroN = SafeNormalize(lerp(n, radialOut, 0.56 * smoothstep(-0.20, 0.45, alignOut)), n);
+        macroN = MdaV2HairMacroNormal(n, radialOut);
         float az = atan2(radialOut.z, radialOut.x);
         float fiber = 0.5 + 0.5 * cos(az * 26.0 + n.y * 4.0);
         fiberBreakup = 0.84 + 0.16 * fiber;
