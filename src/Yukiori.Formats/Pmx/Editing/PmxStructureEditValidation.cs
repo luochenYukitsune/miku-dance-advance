@@ -196,18 +196,34 @@ internal static class PmxStructureEditValidation
         }
     }
 
+    internal const int MaxLinkResolutionDepth = 32;
+
+    internal static readonly StringComparison CanonicalPathComparison =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+    internal static readonly StringComparer CanonicalPathComparer =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+
     public static bool IsSafeRelativeTexturePath(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || path[0] is '/' or '\\' || path.Contains(':'))
+        if (string.IsNullOrWhiteSpace(path)
+            || char.IsWhiteSpace(path[0])
+            || char.IsWhiteSpace(path[^1])
+            || path[0] is '/' or '\\'
+            || path[^1] is '/' or '\\'
+            || path.Contains(':'))
+        {
             return false;
-
-        if (path.EndsWith('/') || path.EndsWith('\\'))
-            return false;
+        }
 
         for (int i = 0; i < path.Length; i++)
         {
             char c = path[i];
-            if (c < 0x20 || c is ':' or '?' or '*' or '"' or '<' or '>' or '|')
+            if (c < 0x20 || c == 0x7F || c is ':' or '?' or '*' or '"' or '<' or '>' or '|')
                 return false;
         }
 
@@ -226,6 +242,19 @@ internal static class PmxStructureEditValidation
                 continue;
             }
 
+            if (string.IsNullOrWhiteSpace(segment)
+                || char.IsWhiteSpace(segment[0])
+                || char.IsWhiteSpace(segment[^1])
+                || segment.EndsWith('.'))
+            {
+                return false;
+            }
+
+            int dotIndex = segment.IndexOf('.');
+            ReadOnlySpan<char> baseName = (dotIndex >= 0 ? segment.AsSpan(0, dotIndex) : segment.AsSpan()).TrimEnd(' ');
+            if (IsWindowsReservedDeviceName(baseName))
+                return false;
+
             if (i == segments.Length - 1)
                 hasFileSegment = true;
         }
@@ -239,14 +268,158 @@ internal static class PmxStructureEditValidation
         if (!IsSafeRelativeTexturePath(relativeReference))
             return null;
 
-        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDirectory)) + Path.DirectorySeparatorChar;
-        string normalized = relativeReference
+        string lexicalBase = NormalizeComparablePath(baseDirectory);
+        string lexicalPrefix = EnsureDirectoryPrefix(lexicalBase);
+        string normalizedRelative = relativeReference
             .Replace('\\', Path.DirectorySeparatorChar)
             .Replace('/', Path.DirectorySeparatorChar);
-        string fullPath = Path.GetFullPath(Path.Combine(root, normalized));
-        StringComparison comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        return fullPath.StartsWith(root, comparison) ? fullPath : null;
+        string lexicalTarget = NormalizeComparablePath(Path.Combine(lexicalPrefix, normalizedRelative));
+        if (!IsStrictlyWithinDirectory(lexicalTarget, lexicalPrefix))
+            return null;
+
+        try
+        {
+            string canonicalBase = ResolveCanonicalPath(lexicalBase);
+            string canonicalPrefix = EnsureDirectoryPrefix(canonicalBase);
+            string canonicalTarget = ResolveCanonicalPath(lexicalTarget);
+            return IsStrictlyWithinDirectory(canonicalTarget, canonicalPrefix) ? canonicalTarget : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    public static string NormalizeComparablePath(string path)
+    {
+        string candidate = OperatingSystem.IsWindows() ? StripWindowsExtendedPrefix(path) : path;
+        string fullPath = Path.GetFullPath(candidate);
+        if (OperatingSystem.IsWindows())
+        {
+            string stripped = StripWindowsExtendedPrefix(fullPath);
+            if (!ReferenceEquals(stripped, fullPath))
+                fullPath = Path.GetFullPath(stripped);
+        }
+
+        return Path.TrimEndingDirectorySeparator(fullPath);
+    }
+
+    public static string EnsureDirectoryPrefix(string directoryPath)
+    {
+        string fullBase = NormalizeComparablePath(directoryPath);
+        return Path.EndsInDirectorySeparator(fullBase)
+            ? fullBase
+            : fullBase + Path.DirectorySeparatorChar;
+    }
+
+    public static bool IsStrictlyWithinDirectory(string candidatePath, string directoryPrefix)
+        => candidatePath.Length > directoryPrefix.Length
+        && candidatePath.StartsWith(directoryPrefix, CanonicalPathComparison);
+
+    public static string ResolveCanonicalPath(string path)
+    {
+        string current = NormalizeComparablePath(path);
+        for (int hop = 0; hop < MaxLinkResolutionDepth; hop++)
+        {
+            string? root = Path.GetPathRoot(current);
+            if (string.IsNullOrEmpty(root))
+                return current;
+
+            string remainder = current[root.Length..];
+            if (remainder.Length == 0)
+                return current;
+
+            string[] segments = remainder.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+                return current;
+
+            string prefix = root;
+            bool redirected = false;
+            for (int i = 0; i < segments.Length; i++)
+            {
+                bool isLast = i == segments.Length - 1;
+                string candidate = Path.Combine(prefix, segments[i]);
+                string? linkTarget = TryResolveSegmentLinkTarget(candidate, isLast);
+                if (linkTarget is not null)
+                {
+                    string rebuilt = linkTarget;
+                    for (int j = i + 1; j < segments.Length; j++)
+                        rebuilt = Path.Combine(rebuilt, segments[j]);
+
+                    string normalizedRebuilt = NormalizeComparablePath(rebuilt);
+                    if (string.Equals(normalizedRebuilt, current, CanonicalPathComparison))
+                        throw new IOException($"Path '{path}' contains a self-referencing symbolic link or junction.");
+
+                    current = normalizedRebuilt;
+                    redirected = true;
+                    break;
+                }
+
+                prefix = candidate;
+            }
+
+            if (!redirected)
+                return current;
+        }
+
+        throw new IOException($"Path '{path}' exceeded the maximum symbolic link or junction resolution depth ({MaxLinkResolutionDepth}).");
+    }
+
+    private static string? TryResolveSegmentLinkTarget(string candidatePath, bool isLastSegment)
+    {
+        try
+        {
+            FileSystemInfo? resolved = isLastSegment
+                ? (Directory.Exists(candidatePath)
+                    ? Directory.ResolveLinkTarget(candidatePath, returnFinalTarget: false)
+                    : File.ResolveLinkTarget(candidatePath, returnFinalTarget: false))
+                : Directory.ResolveLinkTarget(candidatePath, returnFinalTarget: false);
+            return resolved is null ? null : NormalizeComparablePath(resolved.FullName);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private static string StripWindowsExtendedPrefix(string path)
+    {
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase))
+        {
+            return @"\\" + path[8..];
+        }
+
+        if ((path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+            && path.Length >= 6
+            && char.IsAsciiLetter(path[4])
+            && path[5] == ':')
+        {
+            return path[4..];
+        }
+
+        return path;
+    }
+
+    private static bool IsWindowsReservedDeviceName(ReadOnlySpan<char> name)
+    {
+        if (name.Length == 3)
+        {
+            return name.Equals("CON", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("PRN", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("AUX", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("NUL", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (name.Length == 4 && name[3] is >= '0' and <= '9')
+        {
+            ReadOnlySpan<char> prefix = name[..3];
+            return prefix.Equals("COM", StringComparison.OrdinalIgnoreCase)
+                || prefix.Equals("LPT", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
     }
 }

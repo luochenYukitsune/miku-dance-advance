@@ -4,9 +4,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Diagnostics;
+using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Yukiori.Formats.Pmx.Editing;
 using Xunit;
 
@@ -19,11 +23,24 @@ public sealed class PmxMaterialEditAndExportTests
     {
         var mutableTextures = new List<string> { "tex/base.png", "tex/spa.spa", "tex/toon.png" };
         var mutableAdditionalUvs = new List<Vector4> { new(0.1f, 0.2f, 0.3f, 0.4f) };
+        var mutableBoneIndices = new List<int> { 0, -1, -1, -1 };
+        var mutableBoneWeights = new List<float> { 1f, 0f, 0f, 0f };
+        var mutableIkLinks = new List<PmxIkLink>
+        {
+            new(0, true, new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(0.5f, 0.5f, 0.5f)),
+        };
+        var mutableAnchors = new List<PmxSoftBodyAnchor> { new(0, 0, false) };
+        var mutablePinVertices = new List<int> { 1 };
         PmxModel source = CreateRichSyntheticPmxModel(
             version: 2.1f,
             encoding: PmxTextEncoding.Utf8,
             textures: mutableTextures,
-            firstVertexAdditionalUvs: mutableAdditionalUvs);
+            firstVertexAdditionalUvs: mutableAdditionalUvs,
+            firstVertexBoneIndices: mutableBoneIndices,
+            firstVertexBoneWeights: mutableBoneWeights,
+            ikBoneLinks: mutableIkLinks,
+            softBodyAnchors: mutableAnchors,
+            softBodyPinVertices: mutablePinVertices);
 
         byte[] sourceBytesBefore = PmxWriter.ToBytes(source);
         PmxModel clone = PmxModelCloner.Clone(source);
@@ -45,9 +62,20 @@ public sealed class PmxMaterialEditAndExportTests
         // Mutating caller-held lists originally passed into source must not affect clone.
         mutableTextures.Add("tex/mutated.png");
         mutableAdditionalUvs[0] = new Vector4(9f, 9f, 9f, 9f);
+        mutableBoneIndices[0] = 1;
+        mutableBoneWeights[0] = 0.25f;
+        mutableIkLinks[0] = new PmxIkLink(1, false, Vector3.Zero, Vector3.One);
+        mutableAnchors[0] = new PmxSoftBodyAnchor(1, 2, true);
+        mutablePinVertices[0] = 3;
 
         Assert.Equal(3, clone.Textures.Count);
         Assert.Equal(new Vector4(0.1f, 0.2f, 0.3f, 0.4f), clone.Vertices[0].AdditionalUvs[0]);
+        Assert.Equal(0, clone.Vertices[0].BoneIndices[0]);
+        Assert.Equal(1f, clone.Vertices[0].BoneWeights[0]);
+        Assert.Equal(0, clone.Bones[1].IkLinks[0].BoneIndex);
+        Assert.True(clone.Bones[1].IkLinks[0].EnableLimit);
+        Assert.Equal(new PmxSoftBodyAnchor(0, 0, false), clone.SoftBodies[0].Anchors[0]);
+        Assert.Equal(1, clone.SoftBodies[0].PinVertexIndices[0]);
         Assert.Equal(cloneBytesBeforeMutation, PmxWriter.ToBytes(clone));
     }
 
@@ -83,10 +111,16 @@ public sealed class PmxMaterialEditAndExportTests
                 new PmxMaterialPropertyChange
                 {
                     MaterialIndex = 1,
-                    TextureSlot = PmxTextureSlotChange.Clear(),
+                    TextureSlot = PmxTextureSlotChange.UseIndex(-1),
                     SphereTextureSlot = PmxTextureSlotChange.Clear(),
                     SphereMode = PmxSphereMode.None,
                     Toon = PmxToonChange.Separate(PmxTextureSlotChange.UsePath("tex/toon_custom.png")),
+                },
+                new PmxMaterialPropertyChange
+                {
+                    MaterialIndex = 2,
+                    TextureSlot = PmxTextureSlotChange.UsePath("tex/base.png"),
+                    SphereTextureSlot = PmxTextureSlotChange.UsePath("tex/face_new.png"),
                 },
             ],
         };
@@ -98,7 +132,7 @@ public sealed class PmxMaterialEditAndExportTests
         Assert.Equal("Material_0", source.Materials[0].Name);
         Assert.Equal(3, source.Textures.Count);
 
-        // Edited model carries updated textures and all edited fields.
+        // Edited model carries updated textures and deduplicates existing/newly-added paths.
         Assert.Equal(5, edited.Textures.Count);
         Assert.Equal("tex/face_new.png", edited.Textures[3]);
         Assert.Equal("tex/toon_custom.png", edited.Textures[4]);
@@ -129,10 +163,12 @@ public sealed class PmxMaterialEditAndExportTests
         Assert.Equal(PmxToonMode.Separate, mat1.ToonMode);
         Assert.Equal(4, mat1.ToonTextureIndex);
 
-        // Untouched material 2 stays identical in values but cloned as a new object.
+        // Material 2 reused existing index 0 ("tex/base.png") and newly added index 3 ("tex/face_new.png") without duplication.
         Assert.NotSame(source.Materials[2], edited.Materials[2]);
         Assert.Equal(source.Materials[2].Diffuse, edited.Materials[2].Diffuse);
         Assert.Equal(source.Materials[2].Name, edited.Materials[2].Name);
+        Assert.Equal(0, edited.Materials[2].TextureIndex);
+        Assert.Equal(3, edited.Materials[2].SphereTextureIndex);
 
         // Full binary round-trip through PmxWriter and PmxReader.
         using var stream = new MemoryStream(PmxWriter.ToBytes(edited));
@@ -399,6 +435,77 @@ public sealed class PmxMaterialEditAndExportTests
         Assert.Throws<ArgumentException>(() => new PmxMaterialEditPatch { MaterialOrder = [0, 1] }.Apply(pmx20));
         Assert.Throws<ArgumentException>(() => new PmxMaterialEditPatch { MaterialOrder = [0, 0, 1] }.Apply(pmx20));
         Assert.Throws<ArgumentOutOfRangeException>(() => new PmxMaterialEditPatch { MaterialOrder = [0, 1, 5] }.Apply(pmx20));
+
+        // Unsupported Header.TextEncoding enum value rejected by Validate and Apply.
+        PmxModel badEncodingModel = PmxModelCloner.CloneWith(
+            pmx20,
+            header: new PmxHeader
+            {
+                Version = pmx20.Header.Version,
+                HeaderDataSize = pmx20.Header.HeaderDataSize,
+                TextEncoding = (PmxTextEncoding)99,
+                AdditionalUvCount = pmx20.Header.AdditionalUvCount,
+                VertexIndexSize = pmx20.Header.VertexIndexSize,
+                TextureIndexSize = pmx20.Header.TextureIndexSize,
+                MaterialIndexSize = pmx20.Header.MaterialIndexSize,
+                BoneIndexSize = pmx20.Header.BoneIndexSize,
+                MorphIndexSize = pmx20.Header.MorphIndexSize,
+                RigidBodyIndexSize = pmx20.Header.RigidBodyIndexSize,
+            });
+        var noopPatch = new PmxMaterialEditPatch();
+        Assert.Throws<ArgumentException>(() => noopPatch.Validate(badEncodingModel));
+        Assert.Throws<ArgumentException>(() => noopPatch.Apply(badEncodingModel));
+
+        // Malformed source models fail consistently in Validate before Apply.
+        PmxModel nullMaterialModel = new()
+        {
+            Header = pmx20.Header,
+            Name = pmx20.Name,
+            EnglishName = pmx20.EnglishName,
+            Comment = pmx20.Comment,
+            EnglishComment = pmx20.EnglishComment,
+            Vertices = pmx20.Vertices,
+            Faces = pmx20.Faces,
+            Textures = pmx20.Textures,
+            Materials = [pmx20.Materials[0], null!, pmx20.Materials[2]],
+            Bones = pmx20.Bones,
+            Morphs = pmx20.Morphs,
+            DisplayFrames = pmx20.DisplayFrames,
+            RigidBodies = pmx20.RigidBodies,
+            Joints = pmx20.Joints,
+            SoftBodies = pmx20.SoftBodies,
+        };
+        Assert.Throws<ArgumentException>(() => noopPatch.Validate(nullMaterialModel));
+
+        PmxModel pmx21 = CreateRichSyntheticPmxModel(version: 2.1f, encoding: PmxTextEncoding.Utf8);
+        PmxModel badSoftBodyIndexModel = PmxModelCloner.CloneWith(
+            pmx21,
+            softBodies:
+            [
+                new PmxSoftBody
+                {
+                    Name = pmx21.SoftBodies[0].Name,
+                    EnglishName = pmx21.SoftBodies[0].EnglishName,
+                    Type = pmx21.SoftBodies[0].Type,
+                    MaterialIndex = 99,
+                    Group = pmx21.SoftBodies[0].Group,
+                    CollisionGroup = pmx21.SoftBodies[0].CollisionGroup,
+                    Flags = pmx21.SoftBodies[0].Flags,
+                    BLinkLength = pmx21.SoftBodies[0].BLinkLength,
+                    ClusterCount = pmx21.SoftBodies[0].ClusterCount,
+                    TotalMass = pmx21.SoftBodies[0].TotalMass,
+                    CollisionMargin = pmx21.SoftBodies[0].CollisionMargin,
+                    AeroModel = pmx21.SoftBodies[0].AeroModel,
+                    Config = pmx21.SoftBodies[0].Config,
+                    ClusterConfig = pmx21.SoftBodies[0].ClusterConfig,
+                    Iterations = pmx21.SoftBodies[0].Iterations,
+                    MaterialConfig = pmx21.SoftBodies[0].MaterialConfig,
+                    Anchors = pmx21.SoftBodies[0].Anchors,
+                    PinVertexIndices = pmx21.SoftBodies[0].PinVertexIndices,
+                },
+            ]);
+        var reorderPatch = new PmxMaterialEditPatch { MaterialOrder = [2, 0, 1] };
+        Assert.Throws<ArgumentOutOfRangeException>(() => reorderPatch.Validate(badSoftBodyIndexModel));
 
         Assert.Equal(snapshot, PmxWriter.ToBytes(pmx20));
     }
@@ -735,9 +842,37 @@ public sealed class PmxMaterialEditAndExportTests
             Assert.True(result.ReadBackVerified);
             Assert.True(result.DependencyReport.HasMissingOrInvalid);
             Assert.True(result.DependencyReport.HasReferencedMissingOrInvalid);
+            Assert.Equal(4, result.DependencyReport.Dependencies.Count);
+            Assert.Equal(PmxTextureDependencyStatus.Present, result.DependencyReport.Dependencies[0].Status);
+            Assert.Equal(PmxTextureDependencyStatus.Missing, result.DependencyReport.Dependencies[1].Status);
+            Assert.Equal(PmxTextureDependencyStatus.InvalidPath, result.DependencyReport.Dependencies[2].Status);
+            Assert.Equal(PmxTextureDependencyStatus.Missing, result.DependencyReport.Dependencies[3].Status);
             Assert.Equal(2, result.DependencyReport.MissingDependencies.Count);
             Assert.Single(result.DependencyReport.InvalidDependencies);
             Assert.Equal(3, result.Diagnostics.Count);
+            Assert.Collection(
+                result.Diagnostics,
+                diag =>
+                {
+                    Assert.Equal(1, diag.TextureIndex);
+                    Assert.Equal(PmxTextureDependencyStatus.Missing, diag.Status);
+                    Assert.True(diag.IsReferencedByMaterial);
+                    Assert.False(string.IsNullOrWhiteSpace(diag.Message));
+                },
+                diag =>
+                {
+                    Assert.Equal(2, diag.TextureIndex);
+                    Assert.Equal(PmxTextureDependencyStatus.InvalidPath, diag.Status);
+                    Assert.True(diag.IsReferencedByMaterial);
+                    Assert.False(string.IsNullOrWhiteSpace(diag.Message));
+                },
+                diag =>
+                {
+                    Assert.Equal(3, diag.TextureIndex);
+                    Assert.Equal(PmxTextureDependencyStatus.Missing, diag.Status);
+                    Assert.False(diag.IsReferencedByMaterial);
+                    Assert.False(string.IsNullOrWhiteSpace(diag.Message));
+                });
 
             PmxTextureDependencyItem missingRef = Assert.Single(
                 result.DependencyReport.MissingDependencies,
@@ -795,6 +930,37 @@ public sealed class PmxMaterialEditAndExportTests
                 TestContext.Current.CancellationToken));
             Assert.False(File.Exists(collisionOutputPmx));
             Assert.Equal(conflictingShaBefore, Sha256Hex(conflictingDestTex));
+
+            // With AllowOverwriteExistingOutput=true, non-protected conflicting destination texture is replaced cleanly.
+            string overwriteOutputPmx = Path.Combine(exportDir, "overwrite_allowed.pmx");
+            PmxCharacterExportResult overwriteResult = PmxCharacterAssetExporter.Export(
+                model,
+                overwriteOutputPmx,
+                new PmxCharacterExportOptions
+                {
+                    SourceModelDirectory = sourceDir,
+                    CopyDependencies = true,
+                    AllowOverwriteExistingOutput = true,
+                },
+                TestContext.Current.CancellationToken);
+            Assert.True(overwriteResult.ReadBackVerified);
+            Assert.Equal(Sha256Hex(srcTex), Sha256Hex(conflictingDestTex));
+            Assert.Contains("tex/base.png", overwriteResult.CopiedRelativeTexturePaths);
+
+            // Re-exporting when destination textures already exist with identical content skips redundant writes idempotently.
+            string idempotentOutputPmx = Path.Combine(exportDir, "idempotent.pmx");
+            PmxCharacterExportResult idempotentResult = PmxCharacterAssetExporter.Export(
+                model,
+                idempotentOutputPmx,
+                new PmxCharacterExportOptions
+                {
+                    SourceModelDirectory = sourceDir,
+                    CopyDependencies = true,
+                    AllowOverwriteExistingOutput = false,
+                },
+                TestContext.Current.CancellationToken);
+            Assert.True(idempotentResult.ReadBackVerified);
+            Assert.Empty(idempotentResult.CopiedRelativeTexturePaths);
 
             // Exporting a new PMX into the SAME source directory skips copying textures onto themselves without touching source bytes.
             string srcTexShaBefore = Sha256Hex(srcTex);
@@ -862,7 +1028,7 @@ public sealed class PmxMaterialEditAndExportTests
             nestedJunctionOuter = Path.Combine(tempRoot, "nested-junction");
             CreateDirectoryLinkOrJunction(nestedJunctionOuter, junctionDir);
 
-            // 1) Exporting through an NTFS directory junction (mklink /J) / directory symlink to a protected .pmx must fail even when AllowOverwriteExistingOutput=true.
+            // 1) Exporting through an NTFS directory junction / directory symlink to a protected .pmx must fail even when AllowOverwriteExistingOutput=true.
             string viaJunctionPmx = Path.Combine(junctionDir, "protected.pmx");
             Assert.Throws<InvalidOperationException>(() => PmxCharacterAssetExporter.Export(
                 editedModel,
@@ -1027,6 +1193,12 @@ public sealed class PmxMaterialEditAndExportTests
             Assert.False(File.Exists(outputPmxPath));
             Assert.Empty(Directory.GetFiles(exportDir, "*.tmp"));
 
+            // InspectDependencies without SourceModelDirectory explicitly reports UnresolvedNoSourceDirectory.
+            PmxTextureDependencyReport unresolvedReport = PmxCharacterAssetExporter.InspectDependencies(collidingModel, sourceModelDirectory: null);
+            PmxTextureDependencyItem unresolvedItem = Assert.Single(unresolvedReport.Dependencies);
+            Assert.Equal(PmxTextureDependencyStatus.UnresolvedNoSourceDirectory, unresolvedItem.Status);
+            Assert.Single(unresolvedReport.UnresolvedDependencies);
+
             // FailOnMissingDependencies=true without SourceModelDirectory must reject UnresolvedNoSourceDirectory entries.
             string unresolvedOutput = Path.Combine(exportDir, "unresolved.pmx");
             Assert.Throws<InvalidOperationException>(() => PmxCharacterAssetExporter.Export(
@@ -1146,12 +1318,345 @@ public sealed class PmxMaterialEditAndExportTests
         }
     }
 
+    [Fact]
+    public void ApplyBatchRollsBackAtomicallyWhenMaterialPatchFailsAfterValidBonePatch()
+    {
+        PmxModel source = CreateRichSyntheticPmxModel(version: 2.1f, encoding: PmxTextEncoding.Utf8);
+        byte[] originalBytes = PmxWriter.ToBytes(source);
+        PmxStructureEditHistory history = PmxStructureEditHistory.Create(source);
+
+        IPmxStructurePatch[] failingBatch =
+        [
+            new PmxBoneEditPatch
+            {
+                BoneChanges = [new PmxBoneChange { BoneIndex = 0, EnglishName = "ShouldRollBack" }],
+            },
+            new PmxMaterialEditPatch
+            {
+                MaterialChanges = [new PmxMaterialPropertyChange { MaterialIndex = 999, Alpha = 0.5f }],
+            },
+        ];
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => history.ApplyBatch(failingBatch));
+        Assert.False(history.CanUndo);
+        Assert.False(history.CanRedo);
+        Assert.Equal(originalBytes, PmxWriter.ToBytes(history.Current));
+        Assert.Equal("Root", history.Current.Bones[0].EnglishName);
+    }
+
+    [Fact]
+    public void ExportBlocksDependencyTextureReadEscapeThroughJunctionOrSymlink()
+    {
+        string tempRoot = CreateTempDirectory();
+        string? escapedTexJunction = null;
+        string? loopJunctionA = null;
+        string? loopJunctionB = null;
+        try
+        {
+            string sourceDir = Path.Combine(tempRoot, "src");
+            string outsideDir = Path.Combine(tempRoot, "outside-secrets");
+            string exportDir = Path.Combine(tempRoot, "out");
+            Directory.CreateDirectory(sourceDir);
+            Directory.CreateDirectory(outsideDir);
+
+            string outsideSecretPath = Path.Combine(outsideDir, "secret.png");
+            File.WriteAllBytes(outsideSecretPath, [0x53, 0x45, 0x43, 0x52, 0x45, 0x54]);
+
+            // Create a junction/symlink inside sourceDir pointing outside sourceDir.
+            escapedTexJunction = Path.Combine(sourceDir, "tex");
+            CreateDirectoryLinkOrJunction(escapedTexJunction, outsideDir);
+
+            PmxModel model = CreateRichSyntheticPmxModel(
+                version: 2.0f,
+                encoding: PmxTextEncoding.Utf8,
+                textures: ["tex/secret.png"]);
+
+            // InspectDependencies must classify the reparse-point escape as InvalidPath, never Present.
+            PmxTextureDependencyReport report = PmxCharacterAssetExporter.InspectDependencies(model, sourceDir);
+            PmxTextureDependencyItem item = Assert.Single(report.Dependencies);
+            Assert.Equal(PmxTextureDependencyStatus.InvalidPath, item.Status);
+            Assert.Null(item.ResolvedSourcePath);
+            Assert.Single(report.InvalidDependencies);
+
+            // FailOnMissingDependencies=true must abort before writing output.
+            string blockedPmx = Path.Combine(exportDir, "blocked.pmx");
+            Assert.Throws<InvalidOperationException>(() => PmxCharacterAssetExporter.Export(
+                model,
+                blockedPmx,
+                new PmxCharacterExportOptions
+                {
+                    SourceModelDirectory = sourceDir,
+                    CopyDependencies = true,
+                    FailOnMissingDependencies = true,
+                },
+                TestContext.Current.CancellationToken));
+            Assert.False(File.Exists(blockedPmx));
+            Assert.False(File.Exists(Path.Combine(exportDir, "tex", "secret.png")));
+
+            // Even with FailOnMissingDependencies=false, Export must never copy the outside file.
+            string tolerantPmx = Path.Combine(exportDir, "tolerant.pmx");
+            PmxCharacterExportResult tolerantResult = PmxCharacterAssetExporter.Export(
+                model,
+                tolerantPmx,
+                new PmxCharacterExportOptions
+                {
+                    SourceModelDirectory = sourceDir,
+                    CopyDependencies = true,
+                    FailOnMissingDependencies = false,
+                },
+                TestContext.Current.CancellationToken);
+            Assert.True(tolerantResult.ReadBackVerified);
+            Assert.Empty(tolerantResult.CopiedRelativeTexturePaths);
+            Assert.False(File.Exists(Path.Combine(exportDir, "tex", "secret.png")));
+            Assert.Single(tolerantResult.DependencyReport.InvalidDependencies);
+
+            // Cyclic directory junction loop inside sourceDir must fail closed as InvalidPath when hop depth is exceeded.
+            loopJunctionA = Path.Combine(sourceDir, "loop-a");
+            loopJunctionB = Path.Combine(sourceDir, "loop-b");
+            CreateDirectoryLinkOrJunction(loopJunctionA, loopJunctionB);
+            CreateDirectoryLinkOrJunction(loopJunctionB, loopJunctionA);
+            PmxModel loopModel = CreateRichSyntheticPmxModel(
+                version: 2.0f,
+                encoding: PmxTextEncoding.Utf8,
+                textures: ["loop-a/base.png"]);
+            PmxTextureDependencyReport loopReport = PmxCharacterAssetExporter.InspectDependencies(loopModel, sourceDir);
+            PmxTextureDependencyItem loopItem = Assert.Single(loopReport.Dependencies);
+            Assert.Equal(PmxTextureDependencyStatus.InvalidPath, loopItem.Status);
+            Assert.Null(loopItem.ResolvedSourcePath);
+
+            // Optional direct file symlink escape check when the process can create file symlinks.
+            string directDir = Path.Combine(sourceDir, "direct");
+            Directory.CreateDirectory(directDir);
+            string fileLink = Path.Combine(directDir, "linked_secret.png");
+            if (TryCreateFileSymbolicLink(fileLink, outsideSecretPath))
+            {
+                PmxModel fileLinkModel = CreateRichSyntheticPmxModel(
+                    version: 2.0f,
+                    encoding: PmxTextEncoding.Utf8,
+                    textures: ["direct/linked_secret.png"]);
+                PmxTextureDependencyReport fileLinkReport = PmxCharacterAssetExporter.InspectDependencies(fileLinkModel, sourceDir);
+                PmxTextureDependencyItem fileLinkItem = Assert.Single(fileLinkReport.Dependencies);
+                Assert.Equal(PmxTextureDependencyStatus.InvalidPath, fileLinkItem.Status);
+                Assert.Null(fileLinkItem.ResolvedSourcePath);
+            }
+        }
+        finally
+        {
+            DeleteReparseDirectorySafe(loopJunctionA);
+            DeleteReparseDirectorySafe(loopJunctionB);
+            DeleteReparseDirectorySafe(escapedTexJunction);
+            DeleteDirectorySafe(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void ExportBlocksDependencyTextureWriteEscapeThroughOutputJunctionAndDanglingJunction()
+    {
+        string tempRoot = CreateTempDirectory();
+        string? outputTexJunction = null;
+        string? danglingOutputTexJunction = null;
+        try
+        {
+            string sourceDir = Path.Combine(tempRoot, "src");
+            string outsideDir = Path.Combine(tempRoot, "outside-target");
+            string exportDir = Path.Combine(tempRoot, "out");
+            string danglingExportDir = Path.Combine(tempRoot, "out-dangling");
+            string outsideMissingDir = Path.Combine(tempRoot, "outside-never-created");
+
+            Directory.CreateDirectory(Path.Combine(sourceDir, "tex"));
+            Directory.CreateDirectory(outsideDir);
+            Directory.CreateDirectory(exportDir);
+            Directory.CreateDirectory(danglingExportDir);
+
+            File.WriteAllBytes(Path.Combine(sourceDir, "tex", "base.png"), [0x11, 0x22, 0x33, 0x44]);
+            File.WriteAllBytes(Path.Combine(sourceDir, "tex", "spa.spa"), [0x55, 0x66]);
+            File.WriteAllBytes(Path.Combine(sourceDir, "tex", "toon.png"), [0x77, 0x88]);
+
+            // Existing non-protected file outside exportDir must never be overwritten.
+            string outsideExistingFile = Path.Combine(outsideDir, "base.png");
+            File.WriteAllBytes(outsideExistingFile, [0xAA, 0xBB, 0xCC, 0xDD]);
+            string outsideShaBefore = Sha256Hex(outsideExistingFile);
+
+            outputTexJunction = Path.Combine(exportDir, "tex");
+            CreateDirectoryLinkOrJunction(outputTexJunction, outsideDir);
+
+            PmxModel model = CreateRichSyntheticPmxModel(version: 2.0f, encoding: PmxTextEncoding.Utf8);
+            string outputPmxPath = Path.Combine(exportDir, "escape_write.pmx");
+
+            // Even with AllowOverwriteExistingOutput=true and empty ProtectedSourcePaths, escaping outputDir must be rejected.
+            Assert.Throws<InvalidOperationException>(() => PmxCharacterAssetExporter.Export(
+                model,
+                outputPmxPath,
+                new PmxCharacterExportOptions
+                {
+                    SourceModelDirectory = sourceDir,
+                    CopyDependencies = true,
+                    AllowOverwriteExistingOutput = true,
+                },
+                TestContext.Current.CancellationToken));
+
+            Assert.False(File.Exists(outputPmxPath));
+            Assert.Equal(outsideShaBefore, Sha256Hex(outsideExistingFile));
+            Assert.False(File.Exists(Path.Combine(outsideDir, "spa.spa")));
+            Assert.False(File.Exists(Path.Combine(outsideDir, "toon.png")));
+            Assert.Empty(Directory.GetFiles(outsideDir, "*.tmp"));
+            Assert.Empty(Directory.GetFiles(exportDir, "*.tmp"));
+
+            // Dangling junction pointing outside exportDir to a non-existent directory must also fail closed.
+            danglingOutputTexJunction = Path.Combine(danglingExportDir, "tex");
+            CreateDirectoryLinkOrJunction(danglingOutputTexJunction, outsideMissingDir);
+
+            string danglingOutputPmx = Path.Combine(danglingExportDir, "dangling_escape.pmx");
+            Assert.Throws<InvalidOperationException>(() => PmxCharacterAssetExporter.Export(
+                model,
+                danglingOutputPmx,
+                new PmxCharacterExportOptions
+                {
+                    SourceModelDirectory = sourceDir,
+                    CopyDependencies = true,
+                    AllowOverwriteExistingOutput = true,
+                },
+                TestContext.Current.CancellationToken));
+
+            Assert.False(File.Exists(danglingOutputPmx));
+            Assert.False(Directory.Exists(outsideMissingDir));
+            Assert.Empty(Directory.GetFiles(danglingExportDir, "*.tmp"));
+        }
+        finally
+        {
+            DeleteReparseDirectorySafe(outputTexJunction);
+            DeleteReparseDirectorySafe(danglingOutputTexJunction);
+            DeleteDirectorySafe(tempRoot);
+        }
+    }
+
+    [Fact]
+    public void TexturePathValidationRejectsWindowsDeviceNamesTrailingDotsSpacesAndDelWhileAcceptingNearMisses()
+    {
+        PmxModel source = CreateRichSyntheticPmxModel(version: 2.0f, encoding: PmxTextEncoding.Utf8);
+
+        string[] rejectedPaths =
+        [
+            "CON",
+            "con.png",
+            "PRN.tga",
+            "tex/AUX.bmp",
+            "tex/NUL.png",
+            "COM1/a.png",
+            "tex/com9.png",
+            "LPT1/a.png",
+            "tex/lpt9.dds",
+            "tex/CON.tar.png",
+            "tex/CON .png",
+            "tex/a.png.",
+            "tex/a.png ",
+            " a.png",
+            "tex/ a.png",
+            "tex/foo./a.png",
+            "./   ",
+            "tex/...",
+            ".. /a.png",
+            "tex/del\x7F.png",
+        ];
+
+        foreach (string badPath in rejectedPaths)
+        {
+            Assert.Throws<ArgumentException>(() => new PmxMaterialEditPatch
+            {
+                MaterialChanges = [new() { MaterialIndex = 0, TextureSlot = PmxTextureSlotChange.UsePath(badPath) }],
+            }.Apply(source));
+        }
+
+        PmxModel rejectedModel = CreateRichSyntheticPmxModel(
+            version: 2.0f,
+            encoding: PmxTextEncoding.Utf8,
+            textures: rejectedPaths);
+        PmxTextureDependencyReport rejectedReport = PmxCharacterAssetExporter.InspectDependencies(rejectedModel, sourceModelDirectory: null);
+        Assert.Equal(rejectedPaths.Length, rejectedReport.InvalidDependencies.Count);
+        Assert.All(rejectedReport.Dependencies, item => Assert.Equal(PmxTextureDependencyStatus.InvalidPath, item.Status));
+
+        // Legitimate near-miss texture names must remain accepted.
+        string[] acceptedPaths =
+        [
+            "tex/console.png",
+            "tex/null_albedo.png",
+            "tex/com10.png",
+            "tex/hair diffuse.png",
+            "./tex/base.png",
+        ];
+
+        foreach (string goodPath in acceptedPaths)
+        {
+            PmxModel edited = new PmxMaterialEditPatch
+            {
+                MaterialChanges = [new() { MaterialIndex = 0, TextureSlot = PmxTextureSlotChange.UsePath(goodPath) }],
+            }.Apply(source);
+            Assert.Equal(goodPath, edited.Textures[edited.Materials[0].TextureIndex]);
+        }
+
+        PmxModel acceptedModel = CreateRichSyntheticPmxModel(
+            version: 2.0f,
+            encoding: PmxTextEncoding.Utf8,
+            textures: acceptedPaths);
+        PmxTextureDependencyReport acceptedReport = PmxCharacterAssetExporter.InspectDependencies(acceptedModel, sourceModelDirectory: null);
+        Assert.Empty(acceptedReport.InvalidDependencies);
+        Assert.All(acceptedReport.Dependencies, item => Assert.Equal(PmxTextureDependencyStatus.UnresolvedNoSourceDirectory, item.Status));
+    }
+
+    [Fact]
+    public void InspectDependenciesResolvesRelativeTexturePathUnderVolumeRootDirectory()
+    {
+        string tempRoot = CreateTempDirectory();
+        try
+        {
+            string volumeRoot = Path.GetPathRoot(tempRoot)
+                ?? throw new InvalidOperationException("Temp directory has no volume root.");
+
+            // Non-existent relative texture under a volume root must classify as Missing (valid resolved path), never InvalidPath.
+            string probeRelative = $"yukiori_volume_root_probe_{Guid.NewGuid():N}/tex/base.png";
+            PmxModel probeModel = CreateRichSyntheticPmxModel(
+                version: 2.0f,
+                encoding: PmxTextEncoding.Utf8,
+                textures: [probeRelative]);
+
+            PmxTextureDependencyReport probeReport = PmxCharacterAssetExporter.InspectDependencies(probeModel, volumeRoot);
+            PmxTextureDependencyItem probeItem = Assert.Single(probeReport.Dependencies);
+            Assert.Equal(PmxTextureDependencyStatus.Missing, probeItem.Status);
+            Assert.NotNull(probeItem.ResolvedSourcePath);
+            Assert.Empty(probeReport.InvalidDependencies);
+
+            // Real file inside tempRoot referenced relatively from the same volume root resolves to Present.
+            string existingFile = Path.Combine(tempRoot, "volume_root_present.png");
+            File.WriteAllBytes(existingFile, [0x89, 0x50, 0x4E, 0x47]);
+            string relativeFromVolumeRoot = Path.GetRelativePath(volumeRoot, existingFile).Replace('\\', '/');
+            PmxModel presentModel = CreateRichSyntheticPmxModel(
+                version: 2.0f,
+                encoding: PmxTextEncoding.Utf8,
+                textures: [relativeFromVolumeRoot]);
+
+            PmxTextureDependencyReport presentReport = PmxCharacterAssetExporter.InspectDependencies(presentModel, volumeRoot);
+            PmxTextureDependencyItem presentItem = Assert.Single(presentReport.Dependencies);
+            Assert.Equal(PmxTextureDependencyStatus.Present, presentItem.Status);
+            Assert.NotNull(presentItem.ResolvedSourcePath);
+            Assert.True(File.Exists(presentItem.ResolvedSourcePath));
+        }
+        finally
+        {
+            DeleteDirectorySafe(tempRoot);
+        }
+    }
+
     private static PmxModel CreateRichSyntheticPmxModel(
         float version,
         PmxTextEncoding encoding,
         IReadOnlyList<string>? textures = null,
         IReadOnlyList<Vector4>? firstVertexAdditionalUvs = null,
-        int textureIndexSize = 1)
+        int textureIndexSize = 1,
+        IReadOnlyList<int>? firstVertexBoneIndices = null,
+        IReadOnlyList<float>? firstVertexBoneWeights = null,
+        IReadOnlyList<PmxIkLink>? ikBoneLinks = null,
+        IReadOnlyList<PmxSoftBodyAnchor>? softBodyAnchors = null,
+        IReadOnlyList<int>? softBodyPinVertices = null)
     {
         bool is21 = version >= 2.1f;
         int additionalUvCount = firstVertexAdditionalUvs?.Count ?? (is21 ? 1 : 0);
@@ -1169,8 +1674,8 @@ public sealed class PmxMaterialEditAndExportTests
                 Uv = new Vector2(0f, 0f),
                 AdditionalUvs = firstVertexAdditionalUvs ?? defaultExtraUv,
                 WeightType = PmxVertexWeightType.Bdef1,
-                BoneIndices = [0, -1, -1, -1],
-                BoneWeights = [1f, 0f, 0f, 0f],
+                BoneIndices = firstVertexBoneIndices ?? [0, -1, -1, -1],
+                BoneWeights = firstVertexBoneWeights ?? [1f, 0f, 0f, 0f],
                 EdgeScale = 1f,
             },
             new()
@@ -1305,7 +1810,7 @@ public sealed class PmxMaterialEditAndExportTests
                 IkTargetBoneIndex = 0,
                 IkIterationCount = 4,
                 IkLimit = 0.5f,
-                IkLinks = [new PmxIkLink(0, true, new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(0.5f, 0.5f, 0.5f))],
+                IkLinks = ikBoneLinks ?? [new PmxIkLink(0, true, new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(0.5f, 0.5f, 0.5f))],
             },
         ];
 
@@ -1426,8 +1931,8 @@ public sealed class PmxMaterialEditAndExportTests
                     ClusterConfig = new PmxSoftBodyClusterConfig(0.1f, 1f, 0.5f, 0.5f, 0.5f, 0.5f),
                     Iterations = new PmxSoftBodyIterations(0, 1, 0, 4),
                     MaterialConfig = new PmxSoftBodyMaterialConfig(1f, 1f, 1f),
-                    Anchors = [new PmxSoftBodyAnchor(0, 0, false)],
-                    PinVertexIndices = [1],
+                    Anchors = softBodyAnchors ?? [new PmxSoftBodyAnchor(0, 0, false)],
+                    PinVertexIndices = softBodyPinVertices ?? [1],
                 },
             ]
             : Array.Empty<PmxSoftBody>();
@@ -1475,29 +1980,92 @@ public sealed class PmxMaterialEditAndExportTests
     {
         if (OperatingSystem.IsWindows())
         {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            }) ?? throw new InvalidOperationException("Failed to start cmd.exe for mklink /J.");
-
-            process.WaitForExit();
-            if (process.ExitCode != 0)
-            {
-                string stderr = process.StandardError.ReadToEnd();
-                string stdout = process.StandardOutput.ReadToEnd();
-                throw new InvalidOperationException($"mklink /J failed (exit {process.ExitCode}): {stdout} {stderr}");
-            }
-
+            CreateWindowsDirectoryJunction(linkPath, targetPath);
             return;
         }
 
         Directory.CreateSymbolicLink(linkPath, targetPath);
     }
+
+    private static void CreateWindowsDirectoryJunction(string linkPath, string targetPath)
+    {
+        const uint GenericWrite = 0x40000000u;
+        const uint FileShareRead = 0x00000001u;
+        const uint FileShareWrite = 0x00000002u;
+        const uint FileShareDelete = 0x00000004u;
+        const uint OpenExisting = 3u;
+        const uint FileFlagOpenReparsePoint = 0x00200000u;
+        const uint FileFlagBackupSemantics = 0x02000000u;
+        const uint FsctlSetReparsePoint = 0x000900A4u;
+        const uint IoReparseTagMountPoint = 0xA0000003u;
+
+        string fullTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetPath));
+        string printName = fullTarget;
+        string substituteName = @"\??\" + fullTarget;
+
+        byte[] substituteBytes = Encoding.Unicode.GetBytes(substituteName);
+        byte[] printBytes = Encoding.Unicode.GetBytes(printName);
+        int reparseDataLength = 8 + substituteBytes.Length + 2 + printBytes.Length + 2;
+        byte[] buffer = new byte[8 + reparseDataLength];
+
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(0, 4), IoReparseTagMountPoint);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(4, 2), checked((ushort)reparseDataLength));
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(6, 2), 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(8, 2), 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(10, 2), checked((ushort)substituteBytes.Length));
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(12, 2), checked((ushort)(substituteBytes.Length + 2)));
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(14, 2), checked((ushort)printBytes.Length));
+        Buffer.BlockCopy(substituteBytes, 0, buffer, 16, substituteBytes.Length);
+        Buffer.BlockCopy(printBytes, 0, buffer, 16 + substituteBytes.Length + 2, printBytes.Length);
+
+        Directory.CreateDirectory(linkPath);
+        try
+        {
+            using SafeFileHandle handle = CreateFileW(
+                linkPath,
+                GenericWrite,
+                FileShareRead | FileShareWrite | FileShareDelete,
+                IntPtr.Zero,
+                OpenExisting,
+                FileFlagBackupSemantics | FileFlagOpenReparsePoint,
+                IntPtr.Zero);
+
+            if (handle.IsInvalid)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), $"CreateFileW failed for junction '{linkPath}'.");
+
+            if (!DeviceIoControl(handle, FsctlSetReparsePoint, buffer, (uint)buffer.Length, IntPtr.Zero, 0, out _, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), $"DeviceIoControl(FSCTL_SET_REPARSE_POINT) failed for junction '{linkPath}'.");
+        }
+        catch
+        {
+            DeleteReparseDirectorySafe(linkPath);
+            throw;
+        }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern SafeFileHandle CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(
+        SafeFileHandle hDevice,
+        uint dwIoControlCode,
+        byte[] lpInBuffer,
+        uint nInBufferSize,
+        IntPtr lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        IntPtr lpOverlapped);
 
     private static bool TryCreateFileSymbolicLink(string linkPath, string targetPath)
     {
@@ -1514,11 +2082,11 @@ public sealed class PmxMaterialEditAndExportTests
 
     private static void DeleteReparseDirectorySafe(string? path)
     {
-        if (string.IsNullOrEmpty(path) || !Directory.Exists(path))
+        if (string.IsNullOrEmpty(path))
             return;
 
         try { Directory.Delete(path, recursive: false); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        catch (Exception error) when (error is DirectoryNotFoundException or IOException or UnauthorizedAccessException) { }
     }
 
     private static void DeleteDirectorySafe(string path)

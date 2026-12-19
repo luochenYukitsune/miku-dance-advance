@@ -169,7 +169,7 @@ public sealed record PmxMaterialEditPatch : IPmxStructurePatch
             PmxMaterial current = source.Materials[i];
             if (!plan.ChangesByIndex.TryGetValue(i, out PmxMaterialPropertyChange? change))
             {
-                editedMaterials[i] = PmxModelCloner.CloneMaterial(current);
+                editedMaterials[i] = current;
                 continue;
             }
 
@@ -292,6 +292,12 @@ public sealed record PmxMaterialEditPatch : IPmxStructurePatch
         if (MaterialChanges is null)
             throw new ArgumentException("MaterialChanges cannot be null.", nameof(MaterialChanges));
 
+        for (int i = 0; i < source.Materials.Count; i++)
+        {
+            if (source.Materials[i] is null)
+                throw new ArgumentException($"materials[{i}] cannot be null.", nameof(source));
+        }
+
         Encoding strictEncoding = source.Header.TextEncoding switch
         {
             PmxTextEncoding.Utf8 => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
@@ -364,6 +370,8 @@ public sealed record PmxMaterialEditPatch : IPmxStructurePatch
             }
 
             ValidateFacePartition(source);
+            if (isNonIdentityOrder)
+                ValidateReorderReferences(source, count);
         }
 
         return new ValidatedPlan(changesByIndex, newOrder, oldToNew, isNonIdentityOrder);
@@ -544,6 +552,42 @@ public sealed record PmxMaterialEditPatch : IPmxStructurePatch
         }
     }
 
+    private static void ValidateReorderReferences(PmxModel source, int materialCount)
+    {
+        for (int i = 0; i < source.Morphs.Count; i++)
+        {
+            PmxMorph morph = source.Morphs[i]
+                ?? throw new ArgumentException($"morphs[{i}] cannot be null.", nameof(source));
+            if (morph.MaterialOffsets is null)
+                throw new ArgumentException($"morphs[{i}].materialOffsets cannot be null.", nameof(source));
+            if (morph.Type != PmxMorphType.Material || morph.MaterialOffsets.Count == 0)
+                continue;
+
+            for (int j = 0; j < morph.MaterialOffsets.Count; j++)
+            {
+                int oldIndex = morph.MaterialOffsets[j].MaterialIndex;
+                if (oldIndex >= materialCount)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(source),
+                        $"morphs['{morph.Name}'].materialOffsets[{j}] references material index {oldIndex}, outside [0, {materialCount}).");
+                }
+            }
+        }
+
+        for (int i = 0; i < source.SoftBodies.Count; i++)
+        {
+            PmxSoftBody softBody = source.SoftBodies[i]
+                ?? throw new ArgumentException($"softBodies[{i}] cannot be null.", nameof(source));
+            if (softBody.MaterialIndex >= materialCount)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(source),
+                    $"softBodies['{softBody.Name}'].materialIndex references material index {softBody.MaterialIndex}, outside [0, {materialCount}).");
+            }
+        }
+    }
+
     private static int ResolveTextureSlot(PmxTextureSlotChange? slot, int currentIndex, List<string> workingTextures)
     {
         if (slot is null)
@@ -572,7 +616,7 @@ public sealed record PmxMaterialEditPatch : IPmxStructurePatch
     private static PmxMorph RemapMorphMaterialIndices(PmxMorph morph, int[] oldToNew)
     {
         if (morph.Type != PmxMorphType.Material || morph.MaterialOffsets.Count == 0)
-            return PmxModelCloner.CloneMorph(morph);
+            return morph;
 
         var remappedOffsets = new PmxMorph.MaterialOffset[morph.MaterialOffsets.Count];
         for (int i = 0; i < morph.MaterialOffsets.Count; i++)

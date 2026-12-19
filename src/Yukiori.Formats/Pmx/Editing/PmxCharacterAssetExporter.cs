@@ -121,20 +121,20 @@ public sealed record PmxCharacterExportResult(
 /// performs independent <see cref="PmxReader.Read(string, PmxReadOptions)"/> read-back verification, blocks overwriting
 /// protected source files, and diagnoses or copies dependency textures.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Multi-file commit boundary: all dependency textures and the output <c>.pmx</c> are staged to <c>.tmp</c> files and
+/// verified before committing. If moving a dependency texture fails mid-commit, the <c>.pmx</c> is not published and all
+/// remaining <c>.tmp</c> files are cleaned up, while textures already moved in earlier iterations remain in place.
+/// </para>
+/// <para>
+/// Platform path comparison boundary: path identity checks use case-insensitive comparison on Windows and macOS and
+/// ordinal comparison on Linux (case-insensitive Linux mounts such as FAT32/NTFS/SMB are not dynamically probed).
+/// </para>
+/// </remarks>
 public static class PmxCharacterAssetExporter
 {
     private const int HashBufferSize = 64 * 1024;
-    private const int MaxLinkResolutionDepth = 32;
-
-    private static readonly StringComparison CanonicalPathComparison =
-        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-
-    private static readonly StringComparer CanonicalPathComparer =
-        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-            ? StringComparer.OrdinalIgnoreCase
-            : StringComparer.Ordinal;
 
     public static PmxTextureDependencyReport InspectDependencies(PmxModel model, string? sourceModelDirectory)
     {
@@ -158,7 +158,7 @@ public static class PmxCharacterAssetExporter
 
         string? normalizedSourceDir = string.IsNullOrWhiteSpace(sourceModelDirectory)
             ? null
-            : NormalizeComparablePath(sourceModelDirectory);
+            : PmxStructureEditValidation.NormalizeComparablePath(sourceModelDirectory);
 
         var items = new PmxTextureDependencyItem[model.Textures.Count];
         for (int i = 0; i < model.Textures.Count; i++)
@@ -195,7 +195,7 @@ public static class PmxCharacterAssetExporter
             {
                 resolvedPath = PmxStructureEditValidation.TryResolveRelativeTexturePath(normalizedSourceDir, rawReference);
             }
-            catch (Exception error) when (error is ArgumentException or PathTooLongException or NotSupportedException)
+            catch (Exception error) when (error is ArgumentException or IOException or PathTooLongException or NotSupportedException)
             {
                 resolvedPath = null;
             }
@@ -272,8 +272,12 @@ public static class PmxCharacterAssetExporter
                 $"{dependencyReport.UnresolvedDependencies.Count} unresolved texture dependency entries.");
         }
 
+        string? normalizedSourceDirectory = string.IsNullOrWhiteSpace(options.SourceModelDirectory)
+            ? null
+            : PmxStructureEditValidation.NormalizeComparablePath(options.SourceModelDirectory);
+
         List<TextureCopyPlanEntry> copyPlan = options.CopyDependencies
-            ? BuildTextureCopyPlan(dependencyReport, outputDirectory, fullOutputPath, protectedPaths, options.AllowOverwriteExistingOutput, cancellationToken)
+            ? BuildTextureCopyPlan(dependencyReport, normalizedSourceDirectory, outputDirectory, fullOutputPath, protectedPaths, options.AllowOverwriteExistingOutput, cancellationToken)
             : [];
 
         PmxWriteOptions writeOptions = options.WriteOptions ?? new PmxWriteOptions();
@@ -311,13 +315,23 @@ public static class PmxCharacterAssetExporter
                 if (!entry.NeedsWrite)
                     continue;
 
-                string textureStagingPath = StageFileCopy(entry.SourcePath, entry.DestinationPath, entry.SourceSha256, protectedPaths, cancellationToken);
+                string textureStagingPath = StageFileCopy(
+                    entry.RelativePath,
+                    entry.SourcePath,
+                    normalizedSourceDirectory!,
+                    entry.DestinationPath,
+                    outputDirectory,
+                    entry.SourceSha256,
+                    protectedPaths,
+                    cancellationToken);
                 stagedTextures.Add(new StagedTextureCopy(entry.RelativePath, textureStagingPath, entry.DestinationPath));
             }
 
             foreach (StagedTextureCopy staged in stagedTextures)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                EnsureWithinDirectoryBoundary(staged.StagingPath, outputDirectory, $"staged dependency texture '{staged.RelativePath}'");
+                EnsureWithinDirectoryBoundary(staged.DestinationPath, outputDirectory, $"dependency texture destination '{staged.RelativePath}'");
                 EnsureNotProtected(staged.DestinationPath, protectedPaths, "dependency texture destination");
                 if (IsSameCanonicalPath(staged.DestinationPath, fullOutputPath))
                     throw new InvalidOperationException($"Texture dependency '{staged.RelativePath}' maps to the same path as the export .pmx output file.");
@@ -365,45 +379,12 @@ public static class PmxCharacterAssetExporter
         if (path.EndsWith('/') || path.EndsWith('\\'))
             throw new ArgumentException("File path cannot end with a directory separator.", paramName);
 
-        return NormalizeComparablePath(path);
-    }
-
-    private static string NormalizeComparablePath(string path)
-    {
-        string candidate = OperatingSystem.IsWindows() ? StripWindowsExtendedPrefix(path) : path;
-        string fullPath = Path.GetFullPath(candidate);
-        if (OperatingSystem.IsWindows())
-        {
-            string stripped = StripWindowsExtendedPrefix(fullPath);
-            if (!ReferenceEquals(stripped, fullPath))
-                fullPath = Path.GetFullPath(stripped);
-        }
-
-        return Path.TrimEndingDirectorySeparator(fullPath);
-    }
-
-    private static string StripWindowsExtendedPrefix(string path)
-    {
-        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)
-            || path.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase))
-        {
-            return @"\\" + path[8..];
-        }
-
-        if ((path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
-            && path.Length >= 6
-            && char.IsAsciiLetter(path[4])
-            && path[5] == ':')
-        {
-            return path[4..];
-        }
-
-        return path;
+        return PmxStructureEditValidation.NormalizeComparablePath(path);
     }
 
     private static HashSet<string> BuildProtectedPathSet(IReadOnlyList<string>? protectedSourcePaths)
     {
-        var protectedSet = new HashSet<string>(CanonicalPathComparer);
+        var protectedSet = new HashSet<string>(PmxStructureEditValidation.CanonicalPathComparer);
         if (protectedSourcePaths is null)
             return protectedSet;
 
@@ -413,7 +394,7 @@ public static class PmxCharacterAssetExporter
             if (string.IsNullOrWhiteSpace(entry))
                 continue;
 
-            string normalized = NormalizeComparablePath(entry);
+            string normalized = PmxStructureEditValidation.NormalizeComparablePath(entry);
             protectedSet.Add(normalized);
             string? resolved = TryResolveFinalTarget(normalized);
             if (resolved is not null)
@@ -428,7 +409,7 @@ public static class PmxCharacterAssetExporter
         if (protectedPaths.Count == 0)
             return;
 
-        string normalizedCandidate = NormalizeComparablePath(candidatePath);
+        string normalizedCandidate = PmxStructureEditValidation.NormalizeComparablePath(candidatePath);
         if (protectedPaths.Contains(normalizedCandidate))
         {
             throw new InvalidOperationException(
@@ -443,97 +424,42 @@ public static class PmxCharacterAssetExporter
         }
     }
 
+    private static void EnsureWithinDirectoryBoundary(string candidatePath, string baseDirectory, string role)
+    {
+        string canonicalBase = PmxStructureEditValidation.ResolveCanonicalPath(baseDirectory);
+        string canonicalPrefix = PmxStructureEditValidation.EnsureDirectoryPrefix(canonicalBase);
+        string canonicalCandidate = PmxStructureEditValidation.ResolveCanonicalPath(candidatePath);
+        if (!PmxStructureEditValidation.IsStrictlyWithinDirectory(canonicalCandidate, canonicalPrefix))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to access {role} because its canonical target escapes the allowed directory boundary.");
+        }
+    }
+
     private static string? TryResolveFinalTarget(string fullPath)
     {
-        string normalized = NormalizeComparablePath(fullPath);
-        string canonical = ResolveCanonicalPath(normalized);
-        return string.Equals(canonical, normalized, CanonicalPathComparison) ? null : canonical;
-    }
-
-    private static string ResolveCanonicalPath(string path)
-    {
-        string current = NormalizeComparablePath(path);
-        for (int hop = 0; hop < MaxLinkResolutionDepth; hop++)
-        {
-            string? root = Path.GetPathRoot(current);
-            if (string.IsNullOrEmpty(root))
-                return current;
-
-            string remainder = current[root.Length..];
-            if (remainder.Length == 0)
-                return current;
-
-            string[] segments = remainder.Split(
-                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-                StringSplitOptions.RemoveEmptyEntries);
-            if (segments.Length == 0)
-                return current;
-
-            string prefix = root;
-            bool redirected = false;
-            for (int i = 0; i < segments.Length; i++)
-            {
-                bool isLast = i == segments.Length - 1;
-                string candidate = Path.Combine(prefix, segments[i]);
-                string? linkTarget = TryResolveSegmentLinkTarget(candidate, isLast);
-                if (linkTarget is not null)
-                {
-                    string rebuilt = linkTarget;
-                    for (int j = i + 1; j < segments.Length; j++)
-                        rebuilt = Path.Combine(rebuilt, segments[j]);
-
-                    string normalizedRebuilt = NormalizeComparablePath(rebuilt);
-                    if (string.Equals(normalizedRebuilt, current, CanonicalPathComparison))
-                        return current;
-
-                    current = normalizedRebuilt;
-                    redirected = true;
-                    break;
-                }
-
-                prefix = candidate;
-            }
-
-            if (!redirected)
-                return current;
-        }
-
-        return current;
-    }
-
-    private static string? TryResolveSegmentLinkTarget(string candidatePath, bool isLastSegment)
-    {
-        try
-        {
-            FileSystemInfo? resolved = isLastSegment
-                ? (Directory.Exists(candidatePath)
-                    ? Directory.ResolveLinkTarget(candidatePath, returnFinalTarget: true)
-                    : File.ResolveLinkTarget(candidatePath, returnFinalTarget: true))
-                : Directory.ResolveLinkTarget(candidatePath, returnFinalTarget: true);
-            return resolved is null ? null : NormalizeComparablePath(resolved.FullName);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            return null;
-        }
+        string normalized = PmxStructureEditValidation.NormalizeComparablePath(fullPath);
+        string canonical = PmxStructureEditValidation.ResolveCanonicalPath(normalized);
+        return string.Equals(canonical, normalized, PmxStructureEditValidation.CanonicalPathComparison) ? null : canonical;
     }
 
     private static bool IsSameCanonicalPath(string left, string right)
     {
-        string canonicalLeft = ResolveCanonicalPath(left);
-        string canonicalRight = ResolveCanonicalPath(right);
-        return string.Equals(canonicalLeft, canonicalRight, CanonicalPathComparison);
+        string canonicalLeft = PmxStructureEditValidation.ResolveCanonicalPath(left);
+        string canonicalRight = PmxStructureEditValidation.ResolveCanonicalPath(right);
+        return string.Equals(canonicalLeft, canonicalRight, PmxStructureEditValidation.CanonicalPathComparison);
     }
 
     private static List<TextureCopyPlanEntry> BuildTextureCopyPlan(
         PmxTextureDependencyReport report,
+        string? sourceModelDirectory,
         string outputDirectory,
         string fullOutputPath,
         HashSet<string> protectedPaths,
         bool allowOverwriteExistingOutput,
         CancellationToken cancellationToken)
     {
-        var plannedByDestination = new Dictionary<string, TextureCopyPlanEntry>(CanonicalPathComparer);
+        var plannedByDestination = new Dictionary<string, TextureCopyPlanEntry>(PmxStructureEditValidation.CanonicalPathComparer);
         var plan = new List<TextureCopyPlanEntry>();
 
         foreach (PmxTextureDependencyItem item in report.Dependencies)
@@ -542,18 +468,25 @@ public static class PmxCharacterAssetExporter
             if (item.Status != PmxTextureDependencyStatus.Present || item.ResolvedSourcePath is null)
                 continue;
 
+            if (sourceModelDirectory is null)
+                throw new InvalidOperationException($"Texture dependency '{item.RawReference}' cannot be copied without a source model directory.");
+
+            EnsureWithinDirectoryBoundary(item.ResolvedSourcePath, sourceModelDirectory, $"source dependency texture '{item.RawReference}'");
+
             string? resolvedDestination = PmxStructureEditValidation.TryResolveRelativeTexturePath(outputDirectory, item.RawReference);
             if (resolvedDestination is null)
                 throw new InvalidOperationException($"Texture dependency '{item.RawReference}' cannot be mapped safely inside the export directory.");
 
-            string destinationPath = NormalizeComparablePath(resolvedDestination);
+            string destinationPath = PmxStructureEditValidation.NormalizeComparablePath(resolvedDestination);
+            EnsureWithinDirectoryBoundary(destinationPath, outputDirectory, $"dependency texture destination '{item.RawReference}'");
+
             if (IsSameCanonicalPath(destinationPath, fullOutputPath))
             {
                 throw new InvalidOperationException(
                     $"Texture dependency '{item.RawReference}' maps to the same path as the export .pmx output file.");
             }
 
-            string canonicalDestination = ResolveCanonicalPath(destinationPath);
+            string canonicalDestination = PmxStructureEditValidation.ResolveCanonicalPath(destinationPath);
             string sourceSha256 = ComputeFileSha256(item.ResolvedSourcePath, cancellationToken);
             if (plannedByDestination.TryGetValue(canonicalDestination, out TextureCopyPlanEntry? existingPlan))
             {
@@ -599,18 +532,25 @@ public static class PmxCharacterAssetExporter
     }
 
     private static string StageFileCopy(
+        string relativePath,
         string sourcePath,
+        string sourceDirectory,
         string destinationPath,
+        string outputDirectory,
         string expectedSha256,
         HashSet<string> protectedPaths,
         CancellationToken cancellationToken)
     {
+        EnsureWithinDirectoryBoundary(sourcePath, sourceDirectory, $"source dependency texture '{relativePath}'");
+        EnsureWithinDirectoryBoundary(destinationPath, outputDirectory, $"dependency texture destination '{relativePath}'");
         EnsureNotProtected(destinationPath, protectedPaths, "dependency texture destination");
+
         string parentDir = Path.GetDirectoryName(destinationPath)
             ?? throw new InvalidOperationException("Dependency texture destination has no parent directory.");
         Directory.CreateDirectory(parentDir);
 
         string stagingPath = destinationPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        EnsureWithinDirectoryBoundary(stagingPath, outputDirectory, $"staged dependency texture '{relativePath}'");
         try
         {
             using (var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, HashBufferSize))
@@ -673,10 +613,15 @@ public static class PmxCharacterAssetExporter
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
+    /// <summary>
+    /// Verifies that a read-back <see cref="PmxModel"/> matches the exported model across header fields,
+    /// model metadata, all 10 section counts, and field-by-field values for textures, faces, materials,
+    /// material morph offsets, and soft-body material bindings (remaining sections are verified by count).
+    /// </summary>
     public static void VerifyReadBack(PmxModel expected, PmxModel actual)
     {
-        ArgumentNullException.ThrowIfNull(expected);
-        ArgumentNullException.ThrowIfNull(actual);
+        ValidateReadBackModel(expected, nameof(expected));
+        ValidateReadBackModel(actual, nameof(actual));
 
         if (!FloatEquals(expected.Header.Version, actual.Header.Version)
             || expected.Header.HeaderDataSize != actual.Header.HeaderDataSize
@@ -728,8 +673,10 @@ public static class PmxCharacterAssetExporter
 
         for (int i = 0; i < expected.Materials.Count; i++)
         {
-            PmxMaterial e = expected.Materials[i];
-            PmxMaterial a = actual.Materials[i];
+            PmxMaterial e = expected.Materials[i]
+                ?? throw new ArgumentException($"expected.Materials[{i}] cannot be null.", nameof(expected));
+            PmxMaterial a = actual.Materials[i]
+                ?? throw new ArgumentException($"actual.Materials[{i}] cannot be null.", nameof(actual));
             if (!string.Equals(e.Name, a.Name, StringComparison.Ordinal)
                 || !string.Equals(e.EnglishName, a.EnglishName, StringComparison.Ordinal)
                 || !Vector4Equals(e.Diffuse, a.Diffuse)
@@ -753,8 +700,14 @@ public static class PmxCharacterAssetExporter
 
         for (int i = 0; i < expected.Morphs.Count; i++)
         {
-            PmxMorph e = expected.Morphs[i];
-            PmxMorph a = actual.Morphs[i];
+            PmxMorph e = expected.Morphs[i]
+                ?? throw new ArgumentException($"expected.Morphs[{i}] cannot be null.", nameof(expected));
+            PmxMorph a = actual.Morphs[i]
+                ?? throw new ArgumentException($"actual.Morphs[{i}] cannot be null.", nameof(actual));
+            if (e.MaterialOffsets is null)
+                throw new ArgumentException($"expected.Morphs[{i}].MaterialOffsets cannot be null.", nameof(expected));
+            if (a.MaterialOffsets is null)
+                throw new ArgumentException($"actual.Morphs[{i}].MaterialOffsets cannot be null.", nameof(actual));
             if (!string.Equals(e.Name, a.Name, StringComparison.Ordinal)
                 || e.Type != a.Type
                 || e.MaterialOffsets.Count != a.MaterialOffsets.Count)
@@ -771,12 +724,43 @@ public static class PmxCharacterAssetExporter
 
         for (int i = 0; i < expected.SoftBodies.Count; i++)
         {
-            if (!string.Equals(expected.SoftBodies[i].Name, actual.SoftBodies[i].Name, StringComparison.Ordinal)
-                || expected.SoftBodies[i].MaterialIndex != actual.SoftBodies[i].MaterialIndex)
+            PmxSoftBody e = expected.SoftBodies[i]
+                ?? throw new ArgumentException($"expected.SoftBodies[{i}] cannot be null.", nameof(expected));
+            PmxSoftBody a = actual.SoftBodies[i]
+                ?? throw new ArgumentException($"actual.SoftBodies[{i}] cannot be null.", nameof(actual));
+            if (!string.Equals(e.Name, a.Name, StringComparison.Ordinal)
+                || e.MaterialIndex != a.MaterialIndex)
             {
                 throw new InvalidDataException($"PMX read-back verification failed: softBodies[{i}] mismatch.");
             }
         }
+    }
+
+    private static void ValidateReadBackModel(PmxModel model, string paramName)
+    {
+        ArgumentNullException.ThrowIfNull(model, paramName);
+        if (model.Header is null)
+            throw new ArgumentException("PMX model header cannot be null.", paramName);
+        if (model.Vertices is null)
+            throw new ArgumentException("PMX model vertices cannot be null.", paramName);
+        if (model.Faces is null)
+            throw new ArgumentException("PMX model faces cannot be null.", paramName);
+        if (model.Textures is null)
+            throw new ArgumentException("PMX model textures cannot be null.", paramName);
+        if (model.Materials is null)
+            throw new ArgumentException("PMX model materials cannot be null.", paramName);
+        if (model.Bones is null)
+            throw new ArgumentException("PMX model bones cannot be null.", paramName);
+        if (model.Morphs is null)
+            throw new ArgumentException("PMX model morphs cannot be null.", paramName);
+        if (model.DisplayFrames is null)
+            throw new ArgumentException("PMX model display frames cannot be null.", paramName);
+        if (model.RigidBodies is null)
+            throw new ArgumentException("PMX model rigid bodies cannot be null.", paramName);
+        if (model.Joints is null)
+            throw new ArgumentException("PMX model joints cannot be null.", paramName);
+        if (model.SoftBodies is null)
+            throw new ArgumentException("PMX model soft bodies cannot be null.", paramName);
     }
 
     private static bool FloatEquals(float left, float right)
