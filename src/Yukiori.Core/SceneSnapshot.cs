@@ -55,6 +55,10 @@ public sealed record SceneMaterial(string Name, int StartIndex, int IndexCount, 
     Vector3 Specular, Vector3 Ambient, float Shininess, int DiffuseTexture = -1, int ToonTexture = -1,
     Vector4? ToonUvTransform = null, float AlphaCutoff = 1f / 255)
 {
+    /// <summary>Optional import-time inference for ambiguous material names. Explicit frame
+    /// roles, stage settings and specific material names take precedence.</summary>
+    public MaterialSemanticRole? InferredRole { get; init; }
+
     /// <summary>Nonnegative linear secondary radiance; the original raster surface has no general emission term.</summary>
     public Vector3 Emission { get; init; } = Vector3.Zero;
     /// <summary>PMX 2.1 material flag (0x20) requesting per-vertex color modulation from <see cref="SceneSnapshot.VertexColors"/>

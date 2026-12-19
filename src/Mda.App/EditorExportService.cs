@@ -21,6 +21,12 @@ public static partial class EditorExportService
         CancellationToken token = default)
         => ExportCoreAsync(workspace, draft, ffmpegPath, ffprobePath, progress, null, token, null);
 
+    internal static Task<ExportResult> ExportWithDocumentGuardAsync(EditorProjectWorkspace workspace, OutputSettingsDraft draft,
+        string? ffmpegPath, string? ffprobePath, Action<Guid> validateDocumentId,
+        IProgress<ExportTaskProgress>? progress = null, CancellationToken token = default)
+        => ExportCoreAsync(workspace, draft, ffmpegPath, ffprobePath, progress, null, token, null,
+            validateDocumentId ?? throw new ArgumentNullException(nameof(validateDocumentId)));
+
     internal static Task<ExportResult> ExportWithResourcesAsync(EditorProjectWorkspace workspace, OutputSettingsDraft draft,
         string? ffmpegPath, string? ffprobePath, IProgress<ExportTaskProgress>? progress,
         IProgress<ViewRendererDeviceInfo>? devices, CancellationToken token, ExportDiagnosticSession? diagnostics = null)
@@ -28,14 +34,17 @@ public static partial class EditorExportService
 
     private static async Task<ExportResult> ExportCoreAsync(EditorProjectWorkspace workspace, OutputSettingsDraft draft,
         string? ffmpegPath, string? ffprobePath, IProgress<ExportTaskProgress>? progress,
-        IProgress<ViewRendererDeviceInfo>? devices, CancellationToken token, ExportDiagnosticSession? diagnostics)
+        IProgress<ViewRendererDeviceInfo>? devices, CancellationToken token, ExportDiagnosticSession? diagnostics,
+        Action<Guid>? validateDocumentId = null)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(draft);
+        validateDocumentId?.Invoke(workspace.DocumentId);
         bool ownsDiagnostics = diagnostics is null;
         diagnostics ??= ExportDiagnosticSession.Start(workspace, draft);
         EditorRenderCleanupLedger.ExportLease? cleanupLease = null;
         Exception? failure = null;
+        bool rejectedBeforeStart = false;
         try
         {
             diagnostics.ReportPhase("request.validate");
@@ -46,14 +55,23 @@ public static partial class EditorExportService
             var (tools, binding, effectiveRequest, snapshot, audioTrack, runHooks, pluginSinkProvider, pluginService) =
                 await workspace.CaptureExportInputsAsync(() =>
                 {
-                    var source = workspace.Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+                    if (validateDocumentId is not null)
+                    {
+                        try { validateDocumentId(workspace.DocumentId); }
+                        catch { rejectedBeforeStart = true; throw; }
+                    }
+                    var source = workspace.Session ?? throw EditorLocalization.InvalidOperation("请先载入模型。");
                     if (draft.Request.Plan.EndFrame > source.DurationFrames)
-                        throw new ArgumentOutOfRangeException(nameof(draft), EditorLocalization.Text("输出区间超出工程的最后关键帧。"));
+                        throw EditorLocalization.OutOfRange(nameof(draft), "输出区间超出工程的最后关键帧。");
                     // Resolve tools before preparing the solver graph. Never install tools or search PATH.
                     FfmpegToolchain? resolvedTools = draft.MediaKind == OutputMediaKind.Video
                         ? new(RequireToolPath(ffmpegPath, "FFmpeg"), RequireToolPath(ffprobePath, "FFprobe")) : null;
                     var capturedBinding = workspace.CaptureRenderBinding();
-                    var preparedRequest = capturedBinding.PrepareExport(draft.Request);
+                    var requested = draft.Request;
+                    // A saved draft may be reused after importing another model or opening another PMA.
+                    if (draft.AutomaticAntialiasing && requested.Quality is { } quality)
+                        requested = requested with { Quality = EditorRenderEngineOptions.ResolveExportAa(workspace, draft, quality) };
+                    var preparedRequest = capturedBinding.PrepareExport(requested);
                     diagnostics.ReportEffectiveRequest(preparedRequest);
                     diagnostics.ReportPhase("snapshot.freeze");
                     var capturedSnapshot = source.CapturePosePreviewRequestWithCancellation(new Dictionary<Guid, Yukiori.Formats.VmdMotion>(), token);
@@ -93,6 +111,8 @@ public static partial class EditorExportService
                     cancellation.ThrowIfCancellationRequested();
                     diagnostics.ReportPhase("renderer.create");
                     IViewRenderer renderer;
+                    if (draft.AutomaticAntialiasing)
+                        request = request with { AllowMsaaFallback = true };
                     try { renderer = workspace.RenderCleanup.Track(binding.CreateCapture(request, draft.BackgroundColor)); }
                     catch (Exception error)
                     {
@@ -158,15 +178,18 @@ public static partial class EditorExportService
         {
             failure = error;
             diagnostics.RecordFailure(error);
-            var stage = error is OperationCanceledException && token.IsCancellationRequested
-                ? PluginExportStage.Canceled
-                : PluginExportStage.Failed;
-            workspace.PluginService?.EventBus.Publish(new ExportLifecycleEvent(
-                DateTimeOffset.UtcNow,
-                stage,
-                draft.Destination,
-                draft.Request.Plan.FrameCount,
-                error.Message));
+            if (!rejectedBeforeStart)
+            {
+                var stage = error is OperationCanceledException && token.IsCancellationRequested
+                    ? PluginExportStage.Canceled
+                    : PluginExportStage.Failed;
+                workspace.PluginService?.EventBus.Publish(new ExportLifecycleEvent(
+                    DateTimeOffset.UtcNow,
+                    stage,
+                    draft.Destination,
+                    draft.Request.Plan.FrameCount,
+                    error.Message));
+            }
             throw;
         }
         finally
@@ -318,7 +341,7 @@ public static partial class EditorExportService
             if (File.Exists(bundled)) path = bundled;
         }
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
-            throw new ArgumentException(EditorLocalization.Format("请在设置中选择 {0} 的完整可执行文件路径。", name));
+            throw EditorLocalization.Error("请在设置中选择 {0} 的完整可执行文件路径。", name);
         return path;
     }
 
