@@ -433,7 +433,8 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
                 commands.SetPipelineState(pso);
                 activePso = pso;
             }
-            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv,
+                singleSampleOutline: sampleCount == 1);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
             commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
             draws++;
@@ -476,7 +477,8 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
         for (int idx = 0; idx < prepared.OutlineDraws.Count; idx++)
         {
             var rm = prepared.Materials[prepared.OutlineDraws[idx]];
-            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv);
+            var drawCb = BuildDrawConstants(frame, rm, options, prevWorld, prepared.AdditionalUvBufferSrv,
+                singleSampleOutline: true);
             commands.SetGraphicsRootConstantBufferView(ModernV2Bindless.RootParamPassCbv, context.UploadConstants(drawCb));
             commands.DrawIndexedInstanced(rm.Material.IndexCount, 1, rm.Material.StartIndex, 0, 0);
             draws++;
@@ -707,7 +709,8 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
         ModernV2ResolvedMaterial rm,
         ModernV2Options options,
         Matrix4x4 prevWorld,
-        uint additionalUvBufferSrv)
+        uint additionalUvBufferSrv,
+        bool singleSampleOutline = false)
     {
         var scene = frame.Surface.Snapshot;
         var world = scene.World;
@@ -769,6 +772,9 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
             };
         float widthScale = float.IsFinite(rm.Flags.OutlineWidthScale) ? MathF.Max(rm.Flags.OutlineWidthScale, 0f) : 0f;
         float outlineWidth = Math.Clamp(rawWidth * widthScale * roleWidthScale, 0f, 16.0f);
+        var materialFlags = rm.MaterialFlags;
+        if (singleSampleOutline && rm.IsCharacter && rm.PluginOutlineShader is null && rm.Flags.CharacterOutlineStyle is null)
+            materialFlags |= ModernV2MaterialFlags.SingleSampleOutline;
 
         float sphereNormalBlend = rm.SphereNormalOverride
             ?? (rm.CoreRole == MaterialSemanticRole.Face && shadowOpts.EnableSphereNormalFace
@@ -820,7 +826,7 @@ internal sealed partial class ModernV2GeometryPasses(ModernV2ShaderLibrary shade
             ToonAddFactor = toonAddFactor,
             TexIndices0 = new UInt4(rm.DiffuseTexIdx, rm.ToonTexIdx, rm.SphereTexIdx, rm.FaceSdfTexIdx),
             TexIndices1 = new UInt4(uint.MaxValue, uint.MaxValue, rm.DiffuseSamplerIdx, rm.ToonSamplerIdx),
-            MaterialMeta = new UInt4((uint)rm.GpuRole, (uint)rm.SemanticFlags, (uint)rm.MaterialFlags, (uint)rm.Index),
+            MaterialMeta = new UInt4((uint)rm.GpuRole, (uint)rm.SemanticFlags, (uint)materialFlags, (uint)rm.Index),
             ReactiveAndPolicy = new Vector4(rm.ReactiveWeight, rm.AoWeight, rm.StageLightResponse, rm.IsDoubleSided ? 1f : 0f),
             PluginTexIndices0 = rm.PluginTex0.X == 0u && rm.PluginTex0.Y == 0u && rm.PluginTex0.Z == 0u && rm.PluginTex0.W == 0u && rm.PluginSurfaceShader is null && rm.PluginOutlineShader is null
                 ? new UInt4(uint.MaxValue, uint.MaxValue, uint.MaxValue, uint.MaxValue)
