@@ -345,13 +345,17 @@ class YukioriCommandClient:
         last_error: Exception | None = None
 
         for attempt in range(max_attempts):
-            with self._state_lock:
-                attempt_conn_id = self._active_conn_id or self._connection_id
+            # Keep attempt_conn_id = 0 until an authenticated connection is actually obtained so a
+            # concurrent caller arriving during another thread's hello handshake does not pass
+            # the in-flight new conn_id to _reconnect() and tear down the healthy new connection.
+            attempt_conn_id = 0
             try:
-                self._ensure_authenticated()
-                with self._state_lock:
-                    attempt_conn_id = self._active_conn_id or self._connection_id
-                resp = self._send_request(OP_COMMAND_SUBMIT, body)
+                attempt_conn_id = self._ensure_authenticated()
+                resp = self._send_request(
+                    OP_COMMAND_SUBMIT,
+                    body,
+                    expected_conn_id=attempt_conn_id,
+                )
                 receipt = _parse_receipt(resp)
                 if receipt.succeeded and receipt.document_id is not None and receipt.revision is not None:
                     self._update_revision_guard(
@@ -1184,12 +1188,12 @@ class YukioriCommandClient:
         for sub in subs_to_complete:
             sub._complete()
 
-    def _ensure_authenticated(self) -> None:
+    def _ensure_authenticated(self) -> int:
         with self._state_lock:
             if self._closed:
                 raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is closed.", retryable=False)
             if self._active_conn_id != 0 and self._transport is not None and self._session_info is not None:
-                return
+                return self._active_conn_id
             if self._session_token is None:
                 raise YukioriCommandError(
                     ERROR_HANDSHAKE_REQUIRED,

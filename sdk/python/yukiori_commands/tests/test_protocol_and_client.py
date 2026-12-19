@@ -1420,6 +1420,116 @@ class ProtocolAndClientTests(unittest.TestCase):
         finally:
             server4.close()
 
+    def test_submit_during_in_progress_reconnect_hello_reuses_new_conn_without_tearing_it_down(self) -> None:
+        """R3-B1: Concurrent submit() during another caller's reconnect hello passes 0 and reuses the new conn."""
+        second_hello_in_flight = threading.Event()
+        release_second_hello = threading.Event()
+        caller_b_entered_reconnect = threading.Event()
+
+        class _HoldSecondHelloTransport(Transport):
+            def __init__(self, inner: StreamTransport) -> None:
+                self._inner = inner
+                self._held = False
+
+            def read_line(self, max_bytes: int = 1024 * 1024) -> bytes | None:
+                line = self._inner.read_line(max_bytes)
+                if line is not None and not self._held and b'"sessionId"' in line:
+                    self._held = True
+                    second_hello_in_flight.set()
+                    release_second_hello.wait(timeout=5.0)
+                return line
+
+            def write_line(self, data: bytes, max_bytes: int = 1024 * 1024) -> None:
+                self._inner.write_line(data, max_bytes)
+
+            def close(self) -> None:
+                release_second_hello.set()
+                self._inner.close()
+
+        server = _InMemoryMockIpcServer(token="r3b1-tok", granted_scopes=("scene.write", "scene.read"))
+        created_transports: list[StreamTransport] = []
+        factory_calls = 0
+
+        def _factory() -> Transport:
+            nonlocal factory_calls
+            factory_calls += 1
+            raw = server.connect_client()
+            created_transports.append(raw)
+            if factory_calls == 2:
+                return _HoldSecondHelloTransport(raw)
+            return raw
+
+        try:
+            with YukioriCommandClient(transport_factory=_factory, max_idempotent_retry_attempts=1) as client:
+                client.connect("r3b1-tok")
+                self.assertEqual(1, factory_calls)
+
+                # Force idle disconnect on conn #1 so Caller A triggers reconnect to conn #2.
+                created_transports[0].close()
+                deadline = time.monotonic() + 2.0
+                while client.is_connected and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertFalse(client.is_connected)
+
+                seen_reconnect_args: list[int] = []
+                out_lock = threading.Lock()
+                orig_reconnect = client._reconnect
+
+                def _reconnect_spy(failed_conn_id: int) -> None:
+                    with out_lock:
+                        seen_reconnect_args.append(failed_conn_id)
+                        if len(seen_reconnect_args) >= 2:
+                            caller_b_entered_reconnect.set()
+                    orig_reconnect(failed_conn_id)
+
+                results: list[Any] = []
+                errors: list[Exception] = []
+
+                def _run_submit(cmd_name: str, cmd_id: str) -> None:
+                    try:
+                        receipt = client.submit(cmd_name, {"cmd": cmd_id}, command_id=cmd_id)
+                        with out_lock:
+                            results.append(receipt)
+                    except Exception as exc:
+                        with out_lock:
+                            errors.append(exc)
+
+                with mock.patch.object(client, "_reconnect", side_effect=_reconnect_spy):
+                    th_a = threading.Thread(target=_run_submit, args=("scene.r3b1_a", "r3b1-a"))
+                    th_a.start()
+                    self.assertTrue(second_hello_in_flight.wait(timeout=5.0))
+
+                    # Verify conn #2 is in-flight (active_conn_id == 2, session_info still None).
+                    with client._state_lock:
+                        self.assertEqual(2, client._active_conn_id)
+                        self.assertIsNone(client._session_info)
+
+                    # Caller B arrives during conn #2's hello handshake and parks on _reconnect_lock.
+                    th_b = threading.Thread(target=_run_submit, args=("scene.r3b1_b", "r3b1-b"))
+                    th_b.start()
+                    self.assertTrue(caller_b_entered_reconnect.wait(timeout=5.0))
+                    self.assertTrue(th_b.is_alive())
+
+                    # Allow conn #2 hello to complete; both callers must share conn #2 with zero teardown.
+                    release_second_hello.set()
+                    th_a.join(timeout=5.0)
+                    th_b.join(timeout=5.0)
+
+                self.assertFalse(th_a.is_alive())
+                self.assertFalse(th_b.is_alive())
+                self.assertEqual([], errors)
+                self.assertEqual(2, len(results))
+                self.assertTrue(all(r.succeeded for r in results))
+                self.assertEqual([0, 0], seen_reconnect_args)
+                self.assertEqual(2, factory_calls)
+                self.assertFalse(created_transports[1]._closed)
+                self.assertTrue(client.is_connected)
+                self.assertEqual("doc-py-1", client.ping().document_id)
+                self.assertEqual(2, len(server.executed_commands))
+        finally:
+            release_second_hello.set()
+            server.close()
+
 
 if __name__ == "__main__":
     unittest.main()
