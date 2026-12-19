@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-18T17:00:07.1474175Z",
+    "generatedAtUtc":  "2026-12-19T02:39:29.2481077Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -14537,8 +14537,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  38571,
-                      "sha256":  "077194b85958e70c50f8134f49920532ee30ce7d0f83b611efbefb7a3c331249",
+                      "bytes":  48539,
+                      "sha256":  "bbba38196724e5e573eec8d793524433c999e44f1c4a86cefc03fce89861e4c7",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -27698,8 +27698,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product",
                                 "productModule":  "GUI",
-                                "bytes":  148728,
-                                "sha256":  "d9dc6a7ea43b06f7e2c3567ac4fb4992e3bead8cc9c2d16b19f067e0917be62b"
+                                "bytes":  148831,
+                                "sha256":  "90fbd4a54021447a03d247cded206f7cb70aba0ebc2c4b8b6d1e6d8d2e3c6a4a"
                             },
                             {
                                 "path":  "src/Mda.App/ExportRenderStatusWindow.axaml",

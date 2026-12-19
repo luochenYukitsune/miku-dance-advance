@@ -472,6 +472,7 @@
     <Style Selector="CheckBox:disabled"><Setter Property="Foreground" Value="{DynamicResource EditorDisabledTextShared}" /></Style>
     <Style Selector="TabItem:selected"><Setter Property="Foreground" Value="{DynamicResource MdaAccentSoft}" /></Style>
     <Style Selector="TabItem:selected /template/ Border"><Setter Property="BorderBrush" Value="{DynamicResource MdaAccentSoft}" /></Style>
+    <Style Selector="Border#FileDropHintBanner"><Setter Property="Background" Value="{DynamicResource EditorSelectedSurface}" /><Setter Property="BorderBrush" Value="{DynamicResource EditorSelection}" /></Style>
     <Style Selector="Border#FileDropHintBanner.rejected"><Setter Property="Background" Value="{DynamicResource EditorPanelSurface}" /><Setter Property="BorderBrush" Value="{DynamicResource EditorErrorAccent}" /></Style>
   </Window.Styles>
   <Window.Resources>
@@ -1294,16 +1295,14 @@
     </Grid>
     <Border Name="FileDropHintBanner" Grid.Row="2" IsVisible="False" IsHitTestVisible="False"
             HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,6,16,0" Padding="12,6"
-            CornerRadius="6" BorderThickness="1" MaxWidth="620"
-            Background="{DynamicResource EditorSelectedSurface}"
-            BorderBrush="{DynamicResource EditorSelection}">
-      <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <PathIcon Name="FileDropHintAcceptIcon" Data="{StaticResource Phosphor.folder-open}" Width="14" Height="14"
+            CornerRadius="6" BorderThickness="1" MaxWidth="620">
+      <Grid ColumnDefinitions="Auto,*">
+        <PathIcon Name="FileDropHintAcceptIcon" Grid.Column="0" Data="{StaticResource Phosphor.folder-open}" Width="14" Height="14"
                   Foreground="{DynamicResource EditorSelection}" VerticalAlignment="Center" />
-        <PathIcon Name="FileDropHintRejectIcon" Data="{StaticResource Phosphor.warning-circle}" Width="14" Height="14"
+        <PathIcon Name="FileDropHintRejectIcon" Grid.Column="0" Data="{StaticResource Phosphor.warning-circle}" Width="14" Height="14"
                   Foreground="{DynamicResource EditorErrorAccent}" VerticalAlignment="Center" IsVisible="False" />
-        <TextBlock Name="FileDropHintText" Classes="group" TextWrapping="Wrap" VerticalAlignment="Center" />
-      </StackPanel>
+        <TextBlock Name="FileDropHintText" Grid.Column="1" Classes="group" Margin="8,0,0,0" TextWrapping="Wrap" VerticalAlignment="Center" />
+      </Grid>
     </Border>
     <Border Grid.Row="3" Classes="panelHeader menuBar" Padding="3,0,12,0" BorderThickness="0,1,0,0">
       <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto,Auto">

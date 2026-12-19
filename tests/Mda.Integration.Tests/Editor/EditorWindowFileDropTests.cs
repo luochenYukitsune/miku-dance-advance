@@ -12,6 +12,7 @@ using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Input.Raw;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Mda.App;
@@ -499,9 +500,18 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
             try
             {
                 var banner = window.FindControl<Border>("FileDropHintBanner")!;
+                var acceptIcon = window.FindControl<PathIcon>("FileDropHintAcceptIcon")!;
+                var rejectIcon = window.FindControl<PathIcon>("FileDropHintRejectIcon")!;
                 var hintText = window.FindControl<TextBlock>("FileDropHintText")!;
                 Assert.False(banner.IsHitTestVisible);
                 Assert.False(banner.IsVisible);
+
+                Color acceptedBackground = ResolveThemeBrushColor(window, "EditorSelectedSurface");
+                Color acceptedBorder = ResolveThemeBrushColor(window, "EditorSelection");
+                Color rejectedBackground = ResolveThemeBrushColor(window, "EditorPanelSurface");
+                Color rejectedBorder = ResolveThemeBrushColor(window, "EditorErrorAccent");
+                Assert.NotEqual(acceptedBackground, rejectedBackground);
+                Assert.NotEqual(acceptedBorder, rejectedBorder);
 
                 string modelPath = WriteModel("hover.pmx");
                 string textPath = Path.Combine(directory, "notes.txt");
@@ -524,22 +534,42 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
                 validData.Add(DataTransferItem.Create(DataFormat.File, modelFile));
                 Point point = DropTargetPoint(window);
                 window.DragDrop(point, RawDragEventType.DragEnter, validData, DragDropEffects.Copy);
+                window.UpdateLayout();
                 Assert.True(banner.IsVisible);
                 Assert.DoesNotContain("rejected", banner.Classes);
+                Assert.True(acceptIcon.IsVisible);
+                Assert.False(rejectIcon.IsVisible);
+                Assert.Equal(acceptedBackground, Assert.IsAssignableFrom<ISolidColorBrush>(banner.Background).Color);
+                Assert.Equal(acceptedBorder, Assert.IsAssignableFrom<ISolidColorBrush>(banner.BorderBrush).Color);
                 Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.Hint.ImportModels", 1), hintText.Text);
                 window.DragDrop(point, RawDragEventType.DragLeave, validData, DragDropEffects.Copy);
                 Assert.False(banner.IsVisible);
 
-                // Unsupported extension: rejected hover banner + status echo on drop.
+                // Unsupported extension: rejected hover banner switches brushes + status echo on drop.
                 var badExtData = new DataTransfer();
                 badExtData.Add(DataTransferItem.Create(DataFormat.File, textFile));
                 window.DragDrop(point, RawDragEventType.DragEnter, badExtData, DragDropEffects.Copy);
+                window.UpdateLayout();
                 Assert.True(banner.IsVisible);
                 Assert.Contains("rejected", banner.Classes);
+                Assert.False(acceptIcon.IsVisible);
+                Assert.True(rejectIcon.IsVisible);
+                Assert.Equal(rejectedBackground, Assert.IsAssignableFrom<ISolidColorBrush>(banner.Background).Color);
+                Assert.Equal(rejectedBorder, Assert.IsAssignableFrom<ISolidColorBrush>(banner.BorderBrush).Color);
                 Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.UnsupportedExtension", ".txt"), hintText.Text);
                 window.DragDrop(point, RawDragEventType.Drop, badExtData, DragDropEffects.Copy);
                 Assert.False(banner.IsVisible);
                 Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.UnsupportedExtension", ".txt"), shell.OperationStatus);
+
+                // Returning to a valid hover restores the default accepted brushes.
+                window.DragDrop(point, RawDragEventType.DragEnter, validData, DragDropEffects.Copy);
+                window.UpdateLayout();
+                Assert.True(banner.IsVisible);
+                Assert.DoesNotContain("rejected", banner.Classes);
+                Assert.Equal(acceptedBackground, Assert.IsAssignableFrom<ISolidColorBrush>(banner.Background).Color);
+                Assert.Equal(acceptedBorder, Assert.IsAssignableFrom<ISolidColorBrush>(banner.BorderBrush).Color);
+                window.DragDrop(point, RawDragEventType.DragLeave, validData, DragDropEffects.Copy);
+                Assert.False(banner.IsVisible);
 
                 // Folder drop echoes folder rejection.
                 var folderData = new DataTransfer();
@@ -583,6 +613,148 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
             finally { CloseEditor(window); }
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Fact]
+    public async Task FileDropHintBannerWrapsLongTextWithinMaxWidthWithoutOverflow()
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                var banner = window.FindControl<Border>("FileDropHintBanner")!;
+                var hintText = window.FindControl<TextBlock>("FileDropHintText")!;
+                Point point = DropTargetPoint(window);
+
+                string shortModelPath = WriteModel("short.pmx");
+                string longUnsupportedPath = Path.Combine(directory,
+                    "very long unsupported drop filename sample that must wrap across multiple lines inside the banner without overflowing the right border");
+                File.WriteAllText(longUnsupportedPath, "unsupported");
+
+                using var shortModelFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(shortModelPath));
+                using var longUnsupportedFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(longUnsupportedPath));
+                Assert.NotNull(shortModelFile);
+                Assert.NotNull(longUnsupportedFile);
+
+                var shortData = new DataTransfer();
+                shortData.Add(DataTransferItem.Create(DataFormat.File, shortModelFile));
+                window.DragDrop(point, RawDragEventType.DragEnter, shortData, DragDropEffects.Copy);
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                double singleLineHeight = hintText.Bounds.Height;
+                Assert.True(singleLineHeight > 0);
+                Assert.True(banner.Bounds.Width <= 620.5);
+
+                var longData = new DataTransfer();
+                longData.Add(DataTransferItem.Create(DataFormat.File, longUnsupportedFile));
+                window.DragDrop(point, RawDragEventType.DragEnter, longData, DragDropEffects.Copy);
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.True(banner.IsVisible);
+                Assert.Contains("rejected", banner.Classes);
+                Assert.Equal(620, banner.MaxWidth);
+                Assert.True(banner.Bounds.Width > 0 && banner.Bounds.Width <= 620.5,
+                    $"Expected banner width <= 620, got {banner.Bounds.Width:F2}.");
+                Assert.True(hintText.Bounds.Height > singleLineHeight * 1.5,
+                    $"Expected long hint text to wrap (single-line={singleLineHeight:F2}, actual={hintText.Bounds.Height:F2}).");
+                Point? textRightEdge = hintText.TranslatePoint(new Point(hintText.Bounds.Width, 0), banner);
+                Assert.NotNull(textRightEdge);
+                double bannerInnerRight = banner.Bounds.Width - banner.Padding.Right - banner.BorderThickness.Right;
+                Assert.True(textRightEdge.Value.X <= bannerInnerRight + 0.5,
+                    $"Expected hint text right edge ({textRightEdge.Value.X:F2}) <= banner inner right ({bannerInnerRight:F2}).");
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Fact]
+    public async Task RejectedDropWhileBusyPreservesOperationStatusAndDeactivatedHidesBanner()
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            using (shell)
+            try
+            {
+                var banner = window.FindControl<Border>("FileDropHintBanner")!;
+                var hintText = window.FindControl<TextBlock>("FileDropHintText")!;
+                Point point = DropTargetPoint(window);
+
+                string modelPath = WriteModel("busy.pmx");
+                string textPath = Path.Combine(directory, "busy-notes.txt");
+                File.WriteAllText(textPath, "unsupported");
+                using var modelFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(modelPath));
+                using var textFile = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(textPath));
+                Assert.NotNull(modelFile);
+                Assert.NotNull(textFile);
+
+                var validData = new DataTransfer();
+                validData.Add(DataTransferItem.Create(DataFormat.File, modelFile));
+                var badExtData = new DataTransfer();
+                badExtData.Add(DataTransferItem.Create(DataFormat.File, textFile));
+
+                // Window Deactivated must hide an active hover banner.
+                window.Activate();
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(window.IsActive);
+                bool deactivatedFired = false;
+                window.Deactivated += (_, _) => deactivatedFired = true;
+                window.DragDrop(point, RawDragEventType.DragEnter, validData, DragDropEffects.Copy);
+                Assert.True(banner.IsVisible);
+                window.Hide();
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(deactivatedFired);
+                Assert.False(window.IsActive);
+                Assert.False(banner.IsVisible);
+                window.Show();
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(banner.IsVisible);
+
+                // While shell.IsBusy is true, rejected drops must not overwrite OperationStatus.
+                const string inFlightStatus = "Busy export in progress...";
+                var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Task busyOperation = shell.RunOperationAsync(inFlightStatus, () => gate.Task);
+                try
+                {
+                    Assert.True(shell.IsBusy);
+                    Assert.Equal(inFlightStatus, shell.OperationStatus);
+
+                    window.DragDrop(point, RawDragEventType.DragEnter, validData, DragDropEffects.Copy);
+                    window.UpdateLayout();
+                    Assert.True(banner.IsVisible);
+                    Assert.Contains("rejected", banner.Classes);
+                    Assert.Equal(EditorLocalization.Text("Mda.Text.FileDrop.BlockedByDialog"), hintText.Text);
+                    Assert.Equal(ResolveThemeBrushColor(window, "EditorPanelSurface"),
+                        Assert.IsAssignableFrom<ISolidColorBrush>(banner.Background).Color);
+                    Assert.Equal(ResolveThemeBrushColor(window, "EditorErrorAccent"),
+                        Assert.IsAssignableFrom<ISolidColorBrush>(banner.BorderBrush).Color);
+
+                    window.DragDrop(point, RawDragEventType.Drop, validData, DragDropEffects.Copy);
+                    Assert.False(banner.IsVisible);
+                    Assert.Equal(inFlightStatus, shell.OperationStatus);
+
+                    SendRawDrop(window, badExtData);
+                    Assert.False(banner.IsVisible);
+                    Assert.Equal(inFlightStatus, shell.OperationStatus);
+                }
+                finally
+                {
+                    gate.TrySetResult();
+                    await busyOperation.WaitAsync(Timeout, Token);
+                    Dispatcher.UIThread.RunJobs();
+                }
+                Assert.False(shell.IsBusy);
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    private static Color ResolveThemeBrushColor(EditorWindow window, string resourceKey)
+    {
+        Assert.True(window.TryFindResource(resourceKey, window.ActualThemeVariant, out object? resource),
+            $"Resource '{resourceKey}' was not found for theme '{window.ActualThemeVariant}'.");
+        return Assert.IsAssignableFrom<ISolidColorBrush>(resource).Color;
+    }
 
     private static Point DropTargetPoint(EditorWindow window)
     {
