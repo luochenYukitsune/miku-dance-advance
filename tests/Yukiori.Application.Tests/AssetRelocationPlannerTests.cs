@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Diagnostics;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
@@ -41,8 +40,8 @@ public sealed class AssetRelocationPlannerTests : IDisposable
         return path;
     }
 
-    private static AssetFingerprintRecord IndependentSha256(byte[] content)
-        => AssetFingerprintRecord.FromSha256(content.LongLength, Convert.ToHexStringLower(SHA256.HashData(content)));
+    private static AssetContentFingerprint IndependentSha256(byte[] content)
+        => AssetContentFingerprint.CreateSha256(content.LongLength, Convert.ToHexStringLower(SHA256.HashData(content)));
 
     /// <summary>Builds a genuine parseable PMX 2.0 model. Changing modelName (same UTF-16 code-unit count) or vertexOffsetX produces another valid PMX of identical byte length.</summary>
     private static byte[] BuildSyntheticPmx(string modelName, float vertexOffsetX)
@@ -138,9 +137,9 @@ public sealed class AssetRelocationPlannerTests : IDisposable
                   "kind": "Model",
                   "sourcePath": "models/a.pmx",
                   "expectedFingerprint": {
-                    "algorithm": "SHA-256",
+                    "algorithm": "sha256",
                     "length": 128,
-                    "sha256": "{{validHash}}"
+                    "digest": "{{validHash}}"
                   }
                 }
               ]
@@ -175,9 +174,11 @@ public sealed class AssetRelocationPlannerTests : IDisposable
         string uppercaseHash = validJson.Replace(validHash, new string('A', 64));
         Assert.Throws<InvalidDataException>(() => ExternalAssetManifest.FromJson(uppercaseHash));
 
-        // Wrong algorithm rejected.
-        string wrongAlgorithm = validJson.Replace("\"SHA-256\"", "\"SHA-1\"");
+        // Wrong algorithm (including non-canonical uppercase variant) rejected.
+        string wrongAlgorithm = validJson.Replace("\"sha256\"", "\"SHA-1\"");
         Assert.Throws<InvalidDataException>(() => ExternalAssetManifest.FromJson(wrongAlgorithm));
+        string nonCanonicalAlgorithm = validJson.Replace("\"sha256\"", "\"SHA-256\"");
+        Assert.Throws<InvalidDataException>(() => ExternalAssetManifest.FromJson(nonCanonicalAlgorithm));
 
         // Negative length rejected.
         string negativeLength = validJson.Replace("\"length\": 128", "\"length\": -1");
@@ -197,13 +198,13 @@ public sealed class AssetRelocationPlannerTests : IDisposable
                   "assetId": "dup-id",
                   "kind": "Model",
                   "sourcePath": "a.pmx",
-                  "expectedFingerprint": { "algorithm": "SHA-256", "length": 10, "sha256": "{{validHash}}" }
+                  "expectedFingerprint": { "algorithm": "sha256", "length": 10, "digest": "{{validHash}}" }
                 },
                 {
                   "assetId": "dup-id",
                   "kind": "Model",
                   "sourcePath": "b.pmx",
-                  "expectedFingerprint": { "algorithm": "SHA-256", "length": 10, "sha256": "{{validHash}}" }
+                  "expectedFingerprint": { "algorithm": "sha256", "length": 10, "digest": "{{validHash}}" }
                 }
               ]
             }
@@ -761,11 +762,12 @@ public sealed class AssetRelocationPlannerTests : IDisposable
         Assert.Null(missingTwinEntry.ProposedPath);
         Assert.Equal([liveId], missingTwinEntry.ContendingAssetIds);
 
-        // AssetFingerprintRecord rejects invalid mutations via `with` expression.
-        AssetFingerprintRecord validFp = IndependentSha256(motionPayload);
+        // AssetContentFingerprint rejects invalid mutations via `with` expression.
+        AssetContentFingerprint validFp = IndependentSha256(motionPayload);
         Assert.Throws<ArgumentOutOfRangeException>(() => validFp with { Length = -1 });
-        Assert.Throws<ArgumentException>(() => validFp with { Sha256 = "NOTHEX" });
+        Assert.Throws<ArgumentException>(() => validFp with { Digest = "NOTHEX" });
         Assert.Throws<ArgumentException>(() => validFp with { Algorithm = "MD5" });
+        Assert.Throws<ArgumentException>(() => validFp with { Algorithm = "SHA-256" });
     }
 
     [Fact]
@@ -944,9 +946,9 @@ public sealed class AssetRelocationPlannerTests : IDisposable
                       "kind": "Model",
                       "sourcePath": "{{badSourceJson}}",
                       "expectedFingerprint": {
-                        "algorithm": "SHA-256",
+                        "algorithm": "sha256",
                         "length": 64,
-                        "sha256": "{{validHash}}"
+                        "digest": "{{validHash}}"
                       }
                     }
                   ]
@@ -1192,61 +1194,64 @@ public sealed class AssetRelocationPlannerTests : IDisposable
         AssetChangeDetectionResult vanishedDetect = vanishedDetector.Detect(existingBinding, PathAt("proj"), Token);
         Assert.Equal(AssetChangeState.Missing, vanishedDetect.State);
 
-        // Real reparse point / directory junction test (NTFS junction on Windows needs no elevated privileges; symlink on Unix).
-        string realTargetDir = PathAt("reparse-real");
-        string realFile = WriteBytes("reparse-real/linked.pmx", payload);
+        // Deterministic reparse-point check using injected FileAttributeReader without spawning external shell tools.
         string linkDir = PathAt("reparse-container/link-dir");
-        Directory.CreateDirectory(Path.GetDirectoryName(linkDir)!);
-
-        bool createdReparse = TryCreateDirectoryReparsePoint(linkDir, realTargetDir);
-        Assert.True(createdReparse, "Expected to create a local directory junction/symlink inside the temp test root.");
-        try
+        string throughLinkFile = WriteBytes("reparse-container/link-dir/linked.pmx", payload);
+        StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        string trimmedLinkDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(linkDir));
+        FileAttributes SimulatedReparseReader(string path)
         {
-            string throughLinkFile = Path.Combine(linkDir, "linked.pmx");
-            Assert.True(File.Exists(throughLinkFile));
-            Assert.True((File.GetAttributes(linkDir) & FileAttributes.ReparsePoint) != 0);
-
-            // Detect rejects binding traversing the reparse point.
-            var linkBinding = BindingFor("link-asset", ExternalAssetKind.Model, throughLinkFile, payload);
-            Assert.Throws<IOException>(() => baselinePlanner.Detector.Detect(linkBinding, cancellationToken: Token));
-
-            // CreatePlan skips candidates under the reparse point and records diagnostic.
-            AssetRelocationPlan linkPlan = baselinePlanner.CreatePlan(
-                manifest,
-                new AssetRelocationScanOptions { SearchRoots = [PathAt("reparse-container"), linkDir] },
-                cancellationToken: Token);
-            Assert.Equal(AssetRelocationEntryStatus.NotFound, linkPlan.FindEntry(assetId)!.Status);
-            Assert.Contains(linkPlan.Diagnostics, d => d.Contains("reparse point", StringComparison.OrdinalIgnoreCase));
-
-            // Commit rejects confirmed path traversing the reparse point with ReparsePointRejected and rolls back atomically.
-            var linkConfirm = AssetRelocationConfirmation.ConfirmManualDecisions(
-                plan.PlanId,
-                [new AssetRelocationDecision(assetId, throughLinkFile, ConfirmedByUser: true)]);
-            AssetRelocationCommitResult linkCommit = baselinePlanner.Commit(plan, linkConfirm, cancellationToken: Token);
-            Assert.False(linkCommit.Committed);
-            Assert.Equal(AssetRelocationCommitFailureReason.ReparsePointRejected, linkCommit.FailureReason);
-            Assert.Same(manifest, linkCommit.ResultingManifest);
-
-            // Opt-out RejectReparsePoints=false on both detector and scan options permits the same path.
-            var permissivePlanner = new AssetRelocationPlanner(
-                detectionOptions: new AssetChangeDetectionOptions { RejectReparsePoints = false });
-            AssetRelocationPlan permissivePlan = permissivePlanner.CreatePlan(
-                manifest,
-                new AssetRelocationScanOptions
-                {
-                    SearchRoots = [linkDir],
-                    RejectReparsePoints = false,
-                },
-                cancellationToken: Token);
-            Assert.Equal(AssetRelocationEntryStatus.Proposed, permissivePlan.FindEntry(assetId)!.Status);
-            Assert.Equal(throughLinkFile, permissivePlan.FindEntry(assetId)!.ProposedPath);
-            Assert.True(File.Exists(realFile));
+            FileAttributes attributes = File.GetAttributes(path);
+            string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            return pathComparer.Equals(trimmed, trimmedLinkDir)
+                ? attributes | FileAttributes.ReparsePoint
+                : attributes;
         }
-        finally
-        {
-            if (Directory.Exists(linkDir))
-                Directory.Delete(linkDir, recursive: false);
-        }
+
+        var reparseCheckingPlanner = new AssetRelocationPlanner(
+            detectionOptions: new AssetChangeDetectionOptions { FileAttributeReader = SimulatedReparseReader });
+
+        Assert.True(File.Exists(throughLinkFile));
+        Assert.True((SimulatedReparseReader(linkDir) & FileAttributes.ReparsePoint) != 0);
+
+        // Detect rejects binding traversing the reparse point.
+        var linkBinding = BindingFor("link-asset", ExternalAssetKind.Model, throughLinkFile, payload);
+        Assert.Throws<IOException>(() => reparseCheckingPlanner.Detector.Detect(linkBinding, cancellationToken: Token));
+
+        // CreatePlan skips candidates and roots traversing the reparse point and records diagnostic.
+        AssetRelocationPlan linkPlan = reparseCheckingPlanner.CreatePlan(
+            manifest,
+            new AssetRelocationScanOptions { SearchRoots = [PathAt("reparse-container"), linkDir] },
+            cancellationToken: Token);
+        Assert.Equal(AssetRelocationEntryStatus.NotFound, linkPlan.FindEntry(assetId)!.Status);
+        Assert.Contains(linkPlan.Diagnostics, d => d.Contains("reparse point", StringComparison.OrdinalIgnoreCase));
+
+        // Commit rejects confirmed path traversing the reparse point with ReparsePointRejected and rolls back atomically.
+        var linkConfirm = AssetRelocationConfirmation.ConfirmManualDecisions(
+            plan.PlanId,
+            [new AssetRelocationDecision(assetId, throughLinkFile, ConfirmedByUser: true)]);
+        AssetRelocationCommitResult linkCommit = reparseCheckingPlanner.Commit(plan, linkConfirm, cancellationToken: Token);
+        Assert.False(linkCommit.Committed);
+        Assert.Equal(AssetRelocationCommitFailureReason.ReparsePointRejected, linkCommit.FailureReason);
+        Assert.Same(manifest, linkCommit.ResultingManifest);
+
+        // Opt-out RejectReparsePoints=false on both detector and scan options permits the same path.
+        var permissivePlanner = new AssetRelocationPlanner(
+            detectionOptions: new AssetChangeDetectionOptions
+            {
+                RejectReparsePoints = false,
+                FileAttributeReader = SimulatedReparseReader,
+            });
+        AssetRelocationPlan permissivePlan = permissivePlanner.CreatePlan(
+            manifest,
+            new AssetRelocationScanOptions
+            {
+                SearchRoots = [linkDir],
+                RejectReparsePoints = false,
+            },
+            cancellationToken: Token);
+        Assert.Equal(AssetRelocationEntryStatus.Proposed, permissivePlan.FindEntry(assetId)!.Status);
+        Assert.Equal(throughLinkFile, permissivePlan.FindEntry(assetId)!.ProposedPath);
     }
 
     [Fact]
@@ -1257,15 +1262,16 @@ public sealed class AssetRelocationPlannerTests : IDisposable
             payload[i] = (byte)((i * 37 + 11) & 0xFF);
 
         using var detectorStream = new MemoryStream(payload, writable: false);
-        AssetFingerprintRecord record = AssetChangeDetector.ComputeStreamingSha256(detectorStream, Token);
+        AssetContentFingerprint record = AssetChangeDetector.ComputeStreamingSha256(detectorStream, Token);
 
         using var hasherStream = new MemoryStream(payload, writable: false);
         AssetContentFingerprint expected = AssetContentHasher.Compute(hasherStream, cancellationToken: Token);
 
-        Assert.Equal(AssetFingerprintRecord.Sha256Algorithm, record.Algorithm);
+        Assert.Equal(AssetContentFingerprint.Sha256Algorithm, record.Algorithm);
         Assert.Equal(payload.LongLength, record.Length);
         Assert.Equal(expected.Length, record.Length);
-        Assert.Equal(expected.Digest, record.Sha256);
+        Assert.Equal(expected.Digest, record.Digest);
+        Assert.Equal(expected, record);
         Assert.Equal(IndependentSha256(payload), record);
 
         var nullError = Assert.Throws<ArgumentNullException>(() => AssetChangeDetector.ComputeStreamingSha256(null!, Token));
@@ -1280,28 +1286,5 @@ public sealed class AssetRelocationPlannerTests : IDisposable
         canceledSource.Cancel();
         using var cancelStream = new MemoryStream(payload, writable: false);
         Assert.Throws<OperationCanceledException>(() => AssetChangeDetector.ComputeStreamingSha256(cancelStream, canceledSource.Token));
-    }
-
-    private static bool TryCreateDirectoryReparsePoint(string linkPath, string targetPath)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            });
-            if (process is null)
-                return false;
-            process.WaitForExit(10_000);
-            return process.ExitCode == 0 && Directory.Exists(linkPath);
-        }
-
-        Directory.CreateSymbolicLink(linkPath, targetPath);
-        return Directory.Exists(linkPath);
     }
 }

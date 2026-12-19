@@ -5,44 +5,92 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 
 namespace Yukiori.Application;
 
-/// <summary>Immutable normalized content fingerprint consisting of algorithm identifier, exact byte length,
+/// <summary>Immutable normalized content fingerprint consisting of canonical algorithm identifier, exact byte length,
 /// and 64-character lowercase SHA-256 hexadecimal digest.</summary>
 public readonly record struct AssetContentFingerprint
 {
     public const string Sha256Algorithm = "sha256";
+    public const int Sha256HexLength = 64;
 
-    public string Algorithm { get; }
-    public long Length { get; }
-    public string Digest { get; }
+    private readonly string? algorithm;
+    private readonly long length;
+    private readonly string? digest;
 
+    [JsonRequired]
+    public string Algorithm
+    {
+        get => algorithm ?? string.Empty;
+        init => algorithm = ValidateAlgorithm(value, nameof(value));
+    }
+
+    [JsonRequired]
+    public long Length
+    {
+        get => length;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            length = value;
+        }
+    }
+
+    [JsonRequired]
+    public string Digest
+    {
+        get => digest ?? string.Empty;
+        init => digest = ValidateDigest(value, nameof(value));
+    }
+
+    [JsonConstructor]
     public AssetContentFingerprint(string algorithm, long length, string digest)
     {
-        if (!string.Equals(algorithm, Sha256Algorithm, StringComparison.Ordinal))
-            throw new ArgumentException($"Unsupported fingerprint algorithm '{algorithm}'. Only '{Sha256Algorithm}' is supported.", nameof(algorithm));
+        this.algorithm = ValidateAlgorithm(algorithm, nameof(algorithm));
         ArgumentOutOfRangeException.ThrowIfNegative(length);
-        if (!IsValidSha256Hex(digest))
-            throw new ArgumentException("SHA-256 digest must be 64 lowercase hexadecimal characters.", nameof(digest));
-
-        Algorithm = Sha256Algorithm;
-        Length = length;
-        Digest = digest;
+        this.length = length;
+        this.digest = ValidateDigest(digest, nameof(digest));
     }
 
     internal bool IsValid =>
-        string.Equals(Algorithm, Sha256Algorithm, StringComparison.Ordinal)
-        && Length >= 0
-        && IsValidSha256Hex(Digest);
+        string.Equals(algorithm, Sha256Algorithm, StringComparison.Ordinal)
+        && length >= 0
+        && IsValidSha256Hex(digest);
+
+    public void Validate()
+    {
+        _ = ValidateAlgorithm(algorithm, nameof(Algorithm));
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        _ = ValidateDigest(digest, nameof(Digest));
+    }
+
+    private static string ValidateAlgorithm(string? value, string paramName)
+    {
+        if (!string.Equals(value, Sha256Algorithm, StringComparison.Ordinal))
+            throw new ArgumentException($"Unsupported fingerprint algorithm '{value}'. Only '{Sha256Algorithm}' is supported.", paramName);
+        return Sha256Algorithm;
+    }
+
+    private static string ValidateDigest(string? value, string paramName)
+    {
+        if (!IsValidSha256Hex(value))
+            throw new ArgumentException("SHA-256 digest must be 64 lowercase hexadecimal characters.", paramName);
+        return value!;
+    }
+
+    public bool Matches(AssetContentFingerprint other)
+        => IsValid && other.IsValid && Equals(other);
 
     public static AssetContentFingerprint CreateSha256(long length, string sha256Hex)
         => new(Sha256Algorithm, length, sha256Hex);
 
     public static bool IsValidSha256Hex(string? value)
     {
-        if (value is not { Length: 64 })
+        if (value is not { Length: Sha256HexLength })
             return false;
 
         foreach (char c in value)
@@ -51,6 +99,44 @@ public readonly record struct AssetContentFingerprint
                 return false;
         }
 
+        return true;
+    }
+
+    public static bool TryNormalizeSha256Hex(string? value, [NotNullWhen(true)] out string? normalized)
+    {
+        if (value is not { Length: Sha256HexLength })
+        {
+            normalized = null;
+            return false;
+        }
+
+        bool hasUpper = false;
+        foreach (char c in value)
+        {
+            if (c is (>= '0' and <= '9') or (>= 'a' and <= 'f'))
+                continue;
+            if (c is >= 'A' and <= 'F')
+            {
+                hasUpper = true;
+                continue;
+            }
+            normalized = null;
+            return false;
+        }
+
+        if (!hasUpper)
+        {
+            normalized = value;
+            return true;
+        }
+
+        Span<char> lower = stackalloc char[Sha256HexLength];
+        for (int i = 0; i < Sha256HexLength; i++)
+        {
+            char c = value[i];
+            lower[i] = c is >= 'A' and <= 'F' ? (char)(c + ('a' - 'A')) : c;
+        }
+        normalized = new string(lower);
         return true;
     }
 }
@@ -65,6 +151,12 @@ public sealed record AssetHashOptions
 
     internal static AssetHashOptions Default { get; } = new();
 
+    internal static AssetHashOptions UnboundedStream { get; } = new()
+    {
+        MaxBytes = long.MaxValue,
+        BufferSize = DefaultBufferSize,
+    };
+
     /// <summary>Maximum allowed byte count for a single asset. Defaults to 256 MiB.</summary>
     public long MaxBytes { get; init; } = DefaultMaxBytes;
 
@@ -73,6 +165,10 @@ public sealed record AssetHashOptions
 
     /// <summary>When hashing by path, reject reparse points and symbolic links across the full path chain before and after reading.</summary>
     public bool RejectReparsePoints { get; init; } = true;
+
+    /// <summary>Optional custom file-attribute reader used when inspecting paths for reparse points.
+    /// Defaults to <see cref="File.GetAttributes(string)"/> when null.</summary>
+    public Func<string, FileAttributes>? FileAttributeReader { get; init; }
 
     /// <summary>Streaming chunk buffer size in bytes, bounded to [4 KiB, 1 MiB]. Defaults to 64 KiB.</summary>
     public int BufferSize { get; init; } = DefaultBufferSize;
@@ -124,7 +220,7 @@ public static class AssetContentHasher
 
         string fullPath = Path.GetFullPath(path);
         if (effective.RejectReparsePoints)
-            RejectReparsePoints(fullPath);
+            AssetPathSafety.RejectReparsePoints(fullPath, stopAtDirectory: null, effective.FileAttributeReader);
 
         using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         long fileLength = stream.Length;
@@ -142,7 +238,7 @@ public static class AssetContentHasher
             cancellationToken);
 
         if (effective.RejectReparsePoints)
-            RejectReparsePoints(fullPath);
+            AssetPathSafety.RejectReparsePoints(fullPath, stopAtDirectory: null, effective.FileAttributeReader);
 
         return fingerprint;
     }
@@ -210,21 +306,6 @@ public static class AssetContentHasher
             throw new InvalidDataException($"Expected asset length ({expected} bytes) exceeds the configured limit ({effective.MaxBytes} bytes).");
 
         return ComputeExactOrThrow(input, output, effective.MaxBytes, effective.ExpectedLength, effective.BufferSize, cancellationToken);
-    }
-
-    internal static void RejectReparsePoints(string path)
-    {
-        string normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        for (string? current = normalized; current is not null; current = Path.GetDirectoryName(current))
-        {
-            FileAttributes attributes;
-            try { attributes = File.GetAttributes(current); }
-            catch (FileNotFoundException) { continue; }
-            catch (DirectoryNotFoundException) { continue; }
-
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"Asset path must not redirect through reparse points: {current}");
-        }
     }
 
     private static AssetContentFingerprint ComputeExactOrThrow(

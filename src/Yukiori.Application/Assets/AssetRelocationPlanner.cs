@@ -60,7 +60,7 @@ public sealed record AssetRelocationEntry(
     AssetChangeState InitialState,
     AssetRelocationEntryStatus Status,
     string? ProposedPath,
-    AssetFingerprintRecord? ProposedFingerprint,
+    AssetContentFingerprint? ProposedFingerprint,
     IReadOnlyList<string> CandidatePaths,
     IReadOnlyList<StableAssetId> ContendingAssetIds,
     IReadOnlyList<string> RejectedSameNameCandidates,
@@ -142,8 +142,8 @@ public sealed record AssetRelocationCommitFailure(
     StableAssetId AssetId,
     string? TargetPath,
     AssetRelocationCommitFailureReason Reason,
-    AssetFingerprintRecord? ExpectedFingerprint,
-    AssetFingerprintRecord? ReverifiedFingerprint,
+    AssetContentFingerprint? ExpectedFingerprint,
+    AssetContentFingerprint? ReverifiedFingerprint,
     string DiagnosticMessage);
 
 public sealed record AssetRelocationCommitResult(
@@ -190,12 +190,12 @@ public sealed class AssetRelocationPlanner
 
         string? normalizedBaseDirectory = string.IsNullOrWhiteSpace(baseDirectory)
             ? null
-            : ExternalAssetPathSafety.NormalizeBaseDirectory(baseDirectory);
+            : AssetPathSafety.NormalizeBaseDirectory(baseDirectory);
 
         var diagnostics = new List<string>();
         var detections = new Dictionary<StableAssetId, AssetChangeDetectionResult>(manifest.Bindings.Count);
         var unresolvedBindings = new List<ExternalAssetBinding>();
-        var occupiedBoundPaths = new Dictionary<string, List<StableAssetId>>(ExternalAssetPathSafety.PathComparer);
+        var occupiedBoundPaths = new Dictionary<string, List<StableAssetId>>(AssetPathSafety.PathComparer);
 
         foreach (var binding in manifest.Bindings)
         {
@@ -213,7 +213,7 @@ public sealed class AssetRelocationPlanner
                 unresolvedBindings.Add(binding);
         }
 
-        var matchesByFingerprint = new Dictionary<AssetFingerprintRecord, List<string>>();
+        var matchesByFingerprint = new Dictionary<AssetContentFingerprint, List<string>>();
         var sameNameCandidates = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
         if (unresolvedBindings.Count > 0)
@@ -236,13 +236,13 @@ public sealed class AssetRelocationPlanner
 
         // Compute candidate lists per unresolved binding and track candidate claimants for Contested detection.
         var candidatesByAsset = new Dictionary<StableAssetId, List<string>>(unresolvedBindings.Count);
-        var unresolvedClaimantsByPath = new Dictionary<string, List<StableAssetId>>(ExternalAssetPathSafety.PathComparer);
+        var unresolvedClaimantsByPath = new Dictionary<string, List<StableAssetId>>(AssetPathSafety.PathComparer);
 
         foreach (var binding in unresolvedBindings)
         {
             var matchedPaths = matchesByFingerprint.TryGetValue(binding.ExpectedFingerprint, out var rawMatches)
-                ? rawMatches.Distinct(ExternalAssetPathSafety.PathComparer)
-                    .OrderBy(p => p, ExternalAssetPathSafety.PathComparer)
+                ? rawMatches.Distinct(AssetPathSafety.PathComparer)
+                    .OrderBy(p => p, AssetPathSafety.PathComparer)
                     .ToList()
                 : [];
             candidatesByAsset[binding.AssetId] = matchedPaths;
@@ -292,12 +292,12 @@ public sealed class AssetRelocationPlanner
             }
 
             List<string> candidates = candidatesByAsset[binding.AssetId];
-            var candidateSet = new HashSet<string>(candidates, ExternalAssetPathSafety.PathComparer);
+            var candidateSet = new HashSet<string>(candidates, AssetPathSafety.PathComparer);
             string[] rejectedSameName = !string.IsNullOrWhiteSpace(binding.EffectiveFileName)
                 && sameNameCandidates.TryGetValue(binding.EffectiveFileName, out var namedFiles)
                 ? namedFiles.Where(p => !candidateSet.Contains(p))
-                    .Distinct(ExternalAssetPathSafety.PathComparer)
-                    .OrderBy(p => p, ExternalAssetPathSafety.PathComparer)
+                    .Distinct(AssetPathSafety.PathComparer)
+                    .OrderBy(p => p, AssetPathSafety.PathComparer)
                     .ToArray()
                 : Array.Empty<string>();
 
@@ -448,7 +448,7 @@ public sealed class AssetRelocationPlanner
 
         var failures = new List<AssetRelocationCommitFailure>();
         var seenAssets = new HashSet<StableAssetId>();
-        var claimedTargets = new Dictionary<string, StableAssetId>(ExternalAssetPathSafety.PathComparer);
+        var claimedTargets = new Dictionary<string, StableAssetId>(AssetPathSafety.PathComparer);
 
         // Pre-populate paths bound by all retained assets not being relocated away in this commit
         // (including AlreadyValid, LocallyModified, and unrelocated SubstitutedMismatch bindings).
@@ -461,7 +461,7 @@ public sealed class AssetRelocationPlanner
 
             try
             {
-                string existingPath = ExternalAssetPathSafety.ResolveBindingPath(entry.OriginalBinding.SourcePath, plan.BaseDirectory);
+                string existingPath = AssetPathSafety.ResolveBindingPath(entry.OriginalBinding.SourcePath, plan.BaseDirectory);
                 claimedTargets.TryAdd(existingPath, entry.AssetId);
             }
             catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
@@ -540,7 +540,7 @@ public sealed class AssetRelocationPlanner
             string fullTargetPath;
             try
             {
-                fullTargetPath = ExternalAssetPathSafety.ResolveBindingPath(decision.ConfirmedTargetPath, plan.BaseDirectory);
+                fullTargetPath = AssetPathSafety.ResolveBindingPath(decision.ConfirmedTargetPath, plan.BaseDirectory);
             }
             catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
             {
@@ -570,7 +570,7 @@ public sealed class AssetRelocationPlanner
             string? stopAtDirectory = null;
             try
             {
-                stopAtDirectory = ExternalAssetPathSafety.ResolveTrustedStopDirectory(fullTargetPath, plan.BaseDirectory);
+                stopAtDirectory = AssetPathSafety.ResolveTrustedStopDirectory(fullTargetPath, plan.BaseDirectory);
             }
             catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
             {
@@ -587,7 +587,10 @@ public sealed class AssetRelocationPlanner
             // Anti-TOCTOU second verification right before commit: re-check reparse points, existence, and full streaming SHA-256.
             if (detector.Options.RejectReparsePoints)
             {
-                ReparsePointCheckResult reparseCheck = ExternalAssetPathSafety.CheckReparsePoints(fullTargetPath, stopAtDirectory);
+                ReparsePointCheckResult reparseCheck = AssetPathSafety.CheckReparsePoints(
+                    fullTargetPath,
+                    stopAtDirectory,
+                    detector.Options.FileAttributeReader);
                 if (reparseCheck.Status == ReparsePointCheckStatus.ReparsePointDetected)
                 {
                     failures.Add(new AssetRelocationCommitFailure(
@@ -635,7 +638,7 @@ public sealed class AssetRelocationPlanner
                 continue;
             }
 
-            AssetFingerprintRecord reverified;
+            AssetContentFingerprint reverified;
             DateTimeOffset observedWriteUtc;
             try
             {
@@ -656,7 +659,7 @@ public sealed class AssetRelocationPlanner
             catch (IOException error)
             {
                 ReparsePointCheckResult postErrorCheck = detector.Options.RejectReparsePoints
-                    ? ExternalAssetPathSafety.CheckReparsePoints(fullTargetPath, stopAtDirectory)
+                    ? AssetPathSafety.CheckReparsePoints(fullTargetPath, stopAtDirectory, detector.Options.FileAttributeReader)
                     : new ReparsePointCheckResult(ReparsePointCheckStatus.Safe, null, null);
                 bool isReparse = postErrorCheck.Status == ReparsePointCheckStatus.ReparsePointDetected;
                 failures.Add(new AssetRelocationCommitFailure(
@@ -714,7 +717,7 @@ public sealed class AssetRelocationPlanner
                 continue;
             }
 
-            string storedPath = ExternalAssetPathSafety.FormatStoredPath(
+            string storedPath = AssetPathSafety.FormatStoredPath(
                 fullTargetPath,
                 plan.BaseDirectory,
                 commitOptions.StoreRelativePathsWhenUnderBaseDirectory);
@@ -748,7 +751,7 @@ public sealed class AssetRelocationPlanner
         string? baseDirectory,
         HashSet<long> targetLengths,
         HashSet<string> targetFileNames,
-        Dictionary<AssetFingerprintRecord, List<string>> matchesByFingerprint,
+        Dictionary<AssetContentFingerprint, List<string>> matchesByFingerprint,
         Dictionary<string, List<string>> sameNameCandidates,
         List<string> diagnostics,
         CancellationToken cancellationToken)
@@ -767,7 +770,7 @@ public sealed class AssetRelocationPlanner
             {
                 if (string.IsNullOrWhiteSpace(rawExt))
                     throw new ArgumentException("AllowedExtensions must not contain null or whitespace entries.", nameof(scanOptions));
-                if (ExternalAssetPathSafety.ContainsControlCharacter(rawExt))
+                if (AssetPathSafety.ContainsControlCharacter(rawExt))
                     throw new ArgumentException("AllowedExtensions must not contain control characters.", nameof(scanOptions));
                 string trimmed = rawExt.Trim();
                 if (trimmed.Contains('/') || trimmed.Contains('\\') || trimmed.Contains(':'))
@@ -785,7 +788,7 @@ public sealed class AssetRelocationPlanner
             diagnostics.Add("ScanOptions.RejectReparsePoints is false while Detector.Options.RejectReparsePoints is true; reparse points remain rejected to stay consistent with commit verification.");
         }
 
-        var visitedFiles = new HashSet<string>(ExternalAssetPathSafety.PathComparer);
+        var visitedFiles = new HashSet<string>(AssetPathSafety.PathComparer);
         int scannedFiles = 0;
 
         foreach (string rawRoot in scanOptions.SearchRoots)
@@ -800,7 +803,7 @@ public sealed class AssetRelocationPlanner
             string fullRoot;
             try
             {
-                fullRoot = ExternalAssetPathSafety.ResolveBindingPath(rawRoot, baseDirectory);
+                fullRoot = AssetPathSafety.ResolveBindingPath(rawRoot, baseDirectory);
             }
             catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
             {
@@ -810,8 +813,11 @@ public sealed class AssetRelocationPlanner
 
             if (effectiveRejectReparsePoints)
             {
-                string? rootStopDirectory = ExternalAssetPathSafety.ResolveTrustedStopDirectory(fullRoot, baseDirectory);
-                ReparsePointCheckResult rootReparse = ExternalAssetPathSafety.CheckReparsePoints(fullRoot, rootStopDirectory);
+                string? rootStopDirectory = AssetPathSafety.ResolveTrustedStopDirectory(fullRoot, baseDirectory);
+                ReparsePointCheckResult rootReparse = AssetPathSafety.CheckReparsePoints(
+                    fullRoot,
+                    rootStopDirectory,
+                    detector.Options.FileAttributeReader);
                 if (rootReparse.Status == ReparsePointCheckStatus.ReparsePointDetected)
                 {
                     diagnostics.Add($"Skipped search root traversing a reparse point: {fullRoot}");
@@ -875,7 +881,7 @@ public sealed class AssetRelocationPlanner
                 string fullFile;
                 try
                 {
-                    fullFile = ExternalAssetPathSafety.ResolveBindingPath(rawFile, baseDirectory: null);
+                    fullFile = AssetPathSafety.ResolveBindingPath(rawFile, baseDirectory: null);
                 }
                 catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
                 {
@@ -889,7 +895,10 @@ public sealed class AssetRelocationPlanner
 
                 if (effectiveRejectReparsePoints)
                 {
-                    ReparsePointCheckResult fileReparse = ExternalAssetPathSafety.CheckReparsePoints(fullFile, stopAtDirectory: fullRoot);
+                    ReparsePointCheckResult fileReparse = AssetPathSafety.CheckReparsePoints(
+                        fullFile,
+                        stopAtDirectory: fullRoot,
+                        detector.Options.FileAttributeReader);
                     if (fileReparse.Status == ReparsePointCheckStatus.ReparsePointDetected)
                     {
                         diagnostics.Add($"Skipped candidate traversing a reparse point: {fullFile}");
@@ -936,7 +945,7 @@ public sealed class AssetRelocationPlanner
 
                 try
                 {
-                    AssetFingerprintRecord fingerprint = detector.ComputeFileFingerprintInternal(fullFile, stopAtDirectory: fullRoot, cancellationToken);
+                    AssetContentFingerprint fingerprint = detector.ComputeFileFingerprintInternal(fullFile, stopAtDirectory: fullRoot, cancellationToken);
                     if (!matchesByFingerprint.TryGetValue(fingerprint, out var paths))
                         matchesByFingerprint[fingerprint] = paths = [];
                     paths.Add(fullFile);

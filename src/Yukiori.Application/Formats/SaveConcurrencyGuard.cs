@@ -4,9 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Security.Cryptography;
-
-namespace Yukiori.Application.Formats;
+namespace Yukiori.Application;
 
 /// <summary>Computes a 64-character lowercase hexadecimal SHA-256 digest for an existing file.</summary>
 public delegate string SaveContentHashReader(string fullPath, CancellationToken cancellationToken);
@@ -61,8 +59,6 @@ public sealed record SavePreflightOptions
 /// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed record SaveTargetToken
 {
-    private const int StreamBufferSize = 64 * 1024;
-
     /// <summary>Canonical full path of the save destination.</summary>
     public string Path { get; }
 
@@ -147,8 +143,8 @@ public sealed record SaveTargetToken
         {
             using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             DateTime writeUtc = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
-            (long length, string sha256) = ComputeLengthAndSha256(stream, cancellationToken);
-            return new SaveTargetToken(fullPath, length, sha256, writeUtc);
+            AssetContentFingerprint fingerprint = AssetContentHasher.Compute(stream, AssetHashOptions.UnboundedStream, cancellationToken);
+            return new SaveTargetToken(fullPath, fingerprint.Length, fingerprint.Digest, writeUtc);
         }
         catch (FileNotFoundException)
         {
@@ -203,43 +199,19 @@ public sealed record SaveTargetToken
         return SavePreflightResult.Allow(Path, this, observed, timestampChanged);
     }
 
-    private static (long Length, string Sha256) ComputeLengthAndSha256(Stream input, CancellationToken cancellationToken)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = new byte[StreamBufferSize];
-        long length = 0;
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            int count = input.Read(buffer, 0, buffer.Length);
-            if (count == 0) break;
-            length = checked(length + count);
-            hash.AppendData(buffer, 0, count);
-        }
-        return (length, Convert.ToHexStringLower(hash.GetHashAndReset()));
-    }
-
     private static string NormalizeAndValidateSha256(string value, string paramName, bool formatError = false)
     {
-        if (value is null || value.Length != 64)
+        if (AssetContentFingerprint.TryNormalizeSha256Hex(value, out string? normalized))
+            return normalized;
+
+        if (value is null || value.Length != AssetContentFingerprint.Sha256HexLength)
         {
             if (formatError) throw new InvalidDataException("SHA-256 digest must be exactly 64 hexadecimal characters.");
             throw new ArgumentException("SHA-256 digest must be exactly 64 hexadecimal characters.", paramName);
         }
 
-        Span<char> lower = stackalloc char[64];
-        for (int i = 0; i < 64; i++)
-        {
-            char c = value[i];
-            if (c is >= '0' and <= '9' or >= 'a' and <= 'f') lower[i] = c;
-            else if (c is >= 'A' and <= 'F') lower[i] = (char)(c + ('a' - 'A'));
-            else
-            {
-                if (formatError) throw new InvalidDataException("SHA-256 digest must contain only hexadecimal characters.");
-                throw new ArgumentException("SHA-256 digest must contain only hexadecimal characters.", paramName);
-            }
-        }
-        return new string(lower);
+        if (formatError) throw new InvalidDataException("SHA-256 digest must contain only hexadecimal characters.");
+        throw new ArgumentException("SHA-256 digest must contain only hexadecimal characters.", paramName);
     }
 
     private static DateTime NormalizeUtc(DateTime value, string paramName)

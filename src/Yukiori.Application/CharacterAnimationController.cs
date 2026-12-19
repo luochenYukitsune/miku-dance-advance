@@ -124,7 +124,7 @@ public sealed partial class CharacterAnimationController : IDisposable
             for(int i=0;i<model.RigidBodies.Count;i++)
             {
                 var body=model.RigidBodies[i];
-                if(body.BoneIndex>=0&&body.Operation!=Yukiori.Formats.PmxRigidBodyOperation.Static&&seenDriven.Add(body.BoneIndex))
+                if(body.BoneIndex>=0&&body.Operation!=Formats.PmxRigidBodyOperation.Static&&seenDriven.Add(body.BoneIndex))
                     drivenList.Add(body.BoneIndex);
             }
             defaultDrivenBoneIndices=drivenList.Count==0?[]:drivenList.ToArray();

@@ -355,7 +355,7 @@ internal static class PortableModelAssets
         RejectRedirects(path); token.ThrowIfCancellationRequested(); return output.ToArray();
     }
 
-    private static void RejectRedirects(string path) => AssetContentHasher.RejectReparsePoints(path);
+    private static void RejectRedirects(string path) => AssetPathSafety.RejectReparsePoints(path);
 
     private sealed class Manifest
     {

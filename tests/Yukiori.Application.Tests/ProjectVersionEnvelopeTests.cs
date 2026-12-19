@@ -6,7 +6,6 @@
 
 using System.Text.Json;
 using Xunit;
-using Yukiori.Application.Formats;
 
 namespace Yukiori.Application.Tests;
 

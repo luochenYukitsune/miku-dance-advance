@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Diagnostics;
 using System.IO.Compression;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -19,7 +18,6 @@ namespace Yukiori.Application.Tests;
 public sealed class AssetContentHasherTests : IDisposable
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "asset-hasher-tests-" + Guid.NewGuid().ToString("N"));
-    private readonly List<string> reparseDirectories = [];
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     public AssetContentHasherTests() => Directory.CreateDirectory(directory);
@@ -176,21 +174,53 @@ public sealed class AssetContentHasherTests : IDisposable
         File.WriteAllBytes(realFile, payload);
 
         string reparseDir = Path.Combine(directory, "redirected");
-        CreateDirectoryReparsePoint(reparseDir, targetDir);
-        Assert.True((File.GetAttributes(reparseDir) & FileAttributes.ReparsePoint) != 0);
-
+        Directory.CreateDirectory(reparseDir);
         string redirectedFile = Path.Combine(reparseDir, "asset.bin");
+        File.WriteAllBytes(redirectedFile, payload);
         string redirectedMissing = Path.Combine(reparseDir, "does-not-exist.bin");
 
-        var existingException = Assert.Throws<IOException>(() => AssetContentHasher.ComputeFile(redirectedFile, cancellationToken: Token));
+        StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        string trimmedReparseDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(reparseDir));
+        FileAttributes SimulatedReparseReader(string path)
+        {
+            FileAttributes attributes = File.GetAttributes(path);
+            string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            return pathComparer.Equals(trimmed, trimmedReparseDir)
+                ? attributes | FileAttributes.ReparsePoint
+                : attributes;
+        }
+
+        var defaultRejectOptions = new AssetHashOptions { FileAttributeReader = SimulatedReparseReader };
+
+        var existingException = Assert.Throws<IOException>(() => AssetContentHasher.ComputeFile(redirectedFile, defaultRejectOptions, Token));
         Assert.IsNotType<FileNotFoundException>(existingException);
 
         // Missing target under a reparse directory must still fail on the pre-open reparse check rather than probing inside.
-        var missingException = Assert.Throws<IOException>(() => AssetContentHasher.ComputeFile(redirectedMissing, cancellationToken: Token));
+        var missingException = Assert.Throws<IOException>(() => AssetContentHasher.ComputeFile(redirectedMissing, defaultRejectOptions, Token));
         Assert.IsNotType<FileNotFoundException>(missingException);
 
-        var expected = AssetContentHasher.ComputeFile(realFile, cancellationToken: Token);
-        var optOut = AssetContentHasher.ComputeFile(redirectedFile, new AssetHashOptions { RejectReparsePoints = false }, Token);
+        // Post-read TOCTOU reparse check catches a path that becomes a reparse point after the file was opened.
+        int inspectedRedirectedDir = 0;
+        var postReadToctouOptions = new AssetHashOptions
+        {
+            FileAttributeReader = path =>
+            {
+                FileAttributes attributes = File.GetAttributes(path);
+                string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+                if (pathComparer.Equals(trimmed, trimmedReparseDir) && ++inspectedRedirectedDir >= 2)
+                    return attributes | FileAttributes.ReparsePoint;
+                return attributes;
+            },
+        };
+        var toctouException = Assert.Throws<IOException>(() => AssetContentHasher.ComputeFile(redirectedFile, postReadToctouOptions, Token));
+        Assert.IsNotType<FileNotFoundException>(toctouException);
+        Assert.True(inspectedRedirectedDir >= 2);
+
+        var expected = AssetContentHasher.ComputeFile(realFile, defaultRejectOptions, Token);
+        var optOut = AssetContentHasher.ComputeFile(
+            redirectedFile,
+            new AssetHashOptions { RejectReparsePoints = false, FileAttributeReader = SimulatedReparseReader },
+            Token);
         Assert.Equal(expected, optOut);
     }
 
@@ -317,6 +347,12 @@ public sealed class AssetContentHasherTests : IDisposable
         Assert.False(AssetContentFingerprint.IsValidSha256Hex(new('a', 63)));
         Assert.False(AssetContentFingerprint.IsValidSha256Hex(new('a', 65)));
         Assert.False(AssetContentFingerprint.IsValidSha256Hex(new('g', 64)));
+        Assert.True(AssetContentFingerprint.TryNormalizeSha256Hex(new('A', 64), out string? normalizedUpper));
+        Assert.Equal(validHex, normalizedUpper);
+        Assert.False(AssetContentFingerprint.TryNormalizeSha256Hex("not-hex", out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => fp1 with { Length = -1 });
+        Assert.Throws<ArgumentException>(() => fp1 with { Digest = "NOTHEX" });
+        Assert.Throws<ArgumentException>(() => fp1 with { Algorithm = "SHA-256" });
 
         Assert.Throws<ArgumentException>(() => new AssetContentFingerprint("sha512", 1, validHex));
         Assert.Throws<ArgumentOutOfRangeException>(() => AssetContentFingerprint.CreateSha256(-1, validHex));
@@ -334,34 +370,6 @@ public sealed class AssetContentHasherTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => AssetContentHasher.Compute(stream, new AssetHashOptions { ExpectedLength = -1 }, Token));
         Assert.Throws<ArgumentOutOfRangeException>(() => AssetContentHasher.Compute(stream, new AssetHashOptions { BufferSize = AssetHashOptions.MinBufferSize - 1 }, Token));
         Assert.Throws<ArgumentOutOfRangeException>(() => AssetContentHasher.Compute(stream, new AssetHashOptions { BufferSize = AssetHashOptions.MaxBufferSize + 1 }, Token));
-    }
-
-    private void CreateDirectoryReparsePoint(string linkPath, string targetPath)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            // Directory junctions work on ordinary Windows user tokens without symbolic-link privilege.
-            var start = new ProcessStartInfo("cmd.exe")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            foreach (string argument in new[] { "/d", "/c", "mklink", "/J", linkPath, targetPath })
-                start.ArgumentList.Add(argument);
-
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start cmd.exe for junction creation.");
-            process.WaitForExit();
-            if (process.ExitCode != 0)
-                throw new IOException($"Failed to create directory junction (exit code {process.ExitCode}): {process.StandardError.ReadToEnd()}");
-        }
-        else
-        {
-            Directory.CreateSymbolicLink(linkPath, targetPath);
-        }
-
-        reparseDirectories.Add(linkPath);
     }
 
     private SceneProjectSession CreateSyntheticSession(out string modelPath, out string texturePath)
@@ -453,12 +461,6 @@ public sealed class AssetContentHasherTests : IDisposable
 
     public void Dispose()
     {
-        foreach (string reparse in reparseDirectories)
-        {
-            if (Directory.Exists(reparse))
-                Directory.Delete(reparse, recursive: false);
-        }
-
         if (Directory.Exists(directory))
             Directory.Delete(directory, recursive: true);
     }

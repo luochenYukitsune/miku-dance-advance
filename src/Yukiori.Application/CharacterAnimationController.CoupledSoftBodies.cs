@@ -95,7 +95,7 @@ public sealed partial class CharacterAnimationController
             else _ = frozenReprojector.CoupledFrozenDelta(CoupledSoftBodies, BoneWorldMatrices, worlds);
             return worlds;
         }
-        var driven = model.RigidBodies.Where(body => body.BoneIndex >= 0 && body.Operation != Yukiori.Formats.PmxRigidBodyOperation.Static
+        var driven = model.RigidBodies.Where(body => body.BoneIndex >= 0 && body.Operation != Formats.PmxRigidBodyOperation.Static
             && !disabled.Contains(body.BoneIndex)).Select(body => body.BoneIndex).Distinct().ToArray();
         var options = Evaluation(frame, ik, morphs) with
             { OutsideParents = next, PhysicsDrivenBoneIndices = driven, OutsideParentTrackWindows = trackWindows };

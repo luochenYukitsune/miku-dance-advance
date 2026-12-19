@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Yukiori.Application.Formats;
+namespace Yukiori.Application;
 
 /// <summary>Independent version dimensions tracked by <see cref="ProjectVersionEnvelope"/>.</summary>
 public enum ProjectVersionDimension

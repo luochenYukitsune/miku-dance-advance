@@ -9,7 +9,7 @@ using System.Buffers;
 namespace Yukiori.Application.Assets;
 
 /// <summary>Streams a readable asset input and computes its content fingerprint without full-file buffering.</summary>
-public delegate AssetFingerprintRecord AssetStreamFingerprintDelegate(Stream stream, CancellationToken cancellationToken = default);
+public delegate AssetContentFingerprint AssetStreamFingerprintDelegate(Stream stream, CancellationToken cancellationToken = default);
 
 /// <summary>Optional domain-level asset identity check used to distinguish local edits from substituted files.</summary>
 public enum AssetIdentityProbeOutcome
@@ -22,14 +22,14 @@ public enum AssetIdentityProbeOutcome
 public delegate AssetIdentityProbeOutcome AssetIdentityProbeDelegate(
     ExternalAssetBinding binding,
     string resolvedPath,
-    AssetFingerprintRecord observedFingerprint,
+    AssetContentFingerprint observedFingerprint,
     CancellationToken cancellationToken = default);
 
 /// <summary>Optional semantic equivalence check so byte-different semantically equivalent inputs are not misclassified.</summary>
 public delegate bool AssetSemanticEquivalenceDelegate(
     ExternalAssetBinding binding,
     string resolvedPath,
-    AssetFingerprintRecord observedFingerprint,
+    AssetContentFingerprint observedFingerprint,
     CancellationToken cancellationToken = default);
 
 public enum AssetChangeState
@@ -48,6 +48,10 @@ public sealed record AssetChangeDetectionOptions
 
     public bool RejectReparsePoints { get; init; } = true;
 
+    /// <summary>Optional custom file-attribute reader used when inspecting paths for reparse points.
+    /// Defaults to <see cref="File.GetAttributes(string)"/> when null.</summary>
+    public Func<string, FileAttributes>? FileAttributeReader { get; init; }
+
     /// <summary>When true, a same-length SHA-256 mismatch without an explicit SameAssetIdentity probe is flagged as SubstitutedMismatch even if AllowLocalModification is set.</summary>
     public bool FlagSameLengthMismatchAsSubstitution { get; init; } = true;
 
@@ -60,8 +64,8 @@ public sealed record AssetChangeDetectionResult(
     StableAssetId AssetId,
     string ResolvedPath,
     AssetChangeState State,
-    AssetFingerprintRecord ExpectedFingerprint,
-    AssetFingerprintRecord? ObservedFingerprint,
+    AssetContentFingerprint ExpectedFingerprint,
+    AssetContentFingerprint? ObservedFingerprint,
     bool IsSemanticallyEquivalent,
     bool IsSameLengthHashMismatch,
     string DiagnosticMessage)
@@ -100,12 +104,6 @@ public sealed class ExternalAssetVerificationException : IOException
 /// Belongs to the MDA project management and asset safety subdomain (non-SDK contract; not part of the single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).</summary>
 public sealed class AssetChangeDetector
 {
-    private static readonly AssetHashOptions StreamingHashOptions = new()
-    {
-        MaxBytes = long.MaxValue,
-        BufferSize = AssetHashOptions.DefaultBufferSize,
-    };
-
     private readonly AssetStreamFingerprintDelegate streamHasher;
     private readonly AssetChangeDetectionOptions options;
 
@@ -122,28 +120,27 @@ public sealed class AssetChangeDetector
     }
 
     /// <summary>Default streaming SHA-256 fingerprinter delegating to <see cref="AssetContentHasher.Compute"/> with bounded pooled buffer allocation.</summary>
-    public static AssetFingerprintRecord ComputeStreamingSha256(Stream stream, CancellationToken cancellationToken = default)
+    public static AssetContentFingerprint ComputeStreamingSha256(Stream stream, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
         if (!stream.CanRead)
             throw new ArgumentException("Asset fingerprint stream must be readable.", nameof(stream));
 
-        AssetContentFingerprint fingerprint = AssetContentHasher.Compute(stream, StreamingHashOptions, cancellationToken);
-        return AssetFingerprintRecord.FromSha256(fingerprint.Length, fingerprint.Digest);
+        return AssetContentHasher.Compute(stream, AssetHashOptions.UnboundedStream, cancellationToken);
     }
 
-    public AssetFingerprintRecord ComputeFileFingerprint(string path, CancellationToken cancellationToken = default)
+    public AssetContentFingerprint ComputeFileFingerprint(string path, CancellationToken cancellationToken = default)
         => ComputeFileFingerprintInternal(path, stopAtDirectory: null, cancellationToken);
 
-    internal AssetFingerprintRecord ComputeFileFingerprintInternal(
+    internal AssetContentFingerprint ComputeFileFingerprintInternal(
         string path,
         string? stopAtDirectory,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string fullPath = ExternalAssetPathSafety.ResolveBindingPath(path, baseDirectory: null);
+        string fullPath = AssetPathSafety.ResolveBindingPath(path, baseDirectory: null);
         if (options.RejectReparsePoints)
-            ExternalAssetPathSafety.RejectReparsePoints(fullPath, stopAtDirectory);
+            AssetPathSafety.RejectReparsePoints(fullPath, stopAtDirectory, options.FileAttributeReader);
 
         using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         long declaredLength = stream.Length;
@@ -151,9 +148,7 @@ public sealed class AssetChangeDetector
             throw new InvalidDataException($"External asset '{fullPath}' exceeds maximum allowed byte budget ({options.MaxFileBytes} bytes).");
 
         using var boundedStream = new BoundedReadStream(stream, options.MaxFileBytes);
-        AssetFingerprintRecord? observed = streamHasher(boundedStream, cancellationToken);
-        if (observed is null)
-            throw new InvalidOperationException("Injected asset stream hash delegate returned null.");
+        AssetContentFingerprint observed = streamHasher(boundedStream, cancellationToken);
         observed.Validate();
         if (observed.Length > options.MaxFileBytes)
             throw new InvalidDataException($"Observed asset length ({observed.Length} bytes) exceeds configured budget ({options.MaxFileBytes} bytes).");
@@ -161,7 +156,7 @@ public sealed class AssetChangeDetector
             throw new InvalidDataException($"External asset '{fullPath}' changed length while hashing (declared={declaredLength}, hashed={observed.Length}).");
 
         if (options.RejectReparsePoints)
-            ExternalAssetPathSafety.RejectReparsePoints(fullPath, stopAtDirectory);
+            AssetPathSafety.RejectReparsePoints(fullPath, stopAtDirectory, options.FileAttributeReader);
 
         return observed;
     }
@@ -175,10 +170,10 @@ public sealed class AssetChangeDetector
         binding.Validate();
         cancellationToken.ThrowIfCancellationRequested();
 
-        string resolvedPath = ExternalAssetPathSafety.ResolveBindingPath(binding.SourcePath, baseDirectory);
-        string? stopAtDirectory = ExternalAssetPathSafety.ResolveTrustedStopDirectory(resolvedPath, baseDirectory);
+        string resolvedPath = AssetPathSafety.ResolveBindingPath(binding.SourcePath, baseDirectory);
+        string? stopAtDirectory = AssetPathSafety.ResolveTrustedStopDirectory(resolvedPath, baseDirectory);
         if (options.RejectReparsePoints)
-            ExternalAssetPathSafety.RejectReparsePoints(resolvedPath, stopAtDirectory);
+            AssetPathSafety.RejectReparsePoints(resolvedPath, stopAtDirectory, options.FileAttributeReader);
 
         if (!File.Exists(resolvedPath))
         {
@@ -196,7 +191,7 @@ public sealed class AssetChangeDetector
                 DiagnosticMessage: reason);
         }
 
-        AssetFingerprintRecord observed;
+        AssetContentFingerprint observed;
         try
         {
             observed = ComputeFileFingerprintInternal(resolvedPath, stopAtDirectory, cancellationToken);
