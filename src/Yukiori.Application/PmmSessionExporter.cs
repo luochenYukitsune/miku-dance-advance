@@ -388,26 +388,8 @@ public static class PmmSessionExporter
         SelectedAccessoryIndex = source.SelectedAccessoryIndex, AccessoryHorizontalScroll = source.AccessoryHorizontalScroll,
         AccessoryNames = source.AccessoryNames, Accessories = source.Accessories, CurrentFrame = frame,
         Settings = output is null && blackBackgroundEnabled is null ? source.Settings
-            : WithOutputSettings(source.Settings, output?.PreferredFps, blackBackgroundEnabled),
+            : source.Settings.WithOutputSettings(output?.PreferredFps, blackBackgroundEnabled),
         Gravity = source.Gravity, SelfShadow = source.SelfShadow, ParsedLength = source.ParsedLength, BytesConsumed = source.BytesConsumed,
         UnknownTail = source.UnknownTail, Diagnostics = source.Diagnostics,
-    };
-
-    static PmmSettings WithOutputSettings(PmmSettings s, float? fps, bool? blackBackgroundEnabled) => new()
-    {
-        Offset = s.Offset, HorizontalScroll = s.HorizontalScroll, HorizontalScrollThumb = s.HorizontalScrollThumb,
-        EditingMode = s.EditingMode, CameraLookMode = s.CameraLookMode, LoopEnabled = s.LoopEnabled,
-        BeginFrameEnabled = s.BeginFrameEnabled, EndFrameEnabled = s.EndFrameEnabled, BeginFrame = s.BeginFrame, EndFrame = s.EndFrame,
-        AudioEnabled = s.AudioEnabled, AudioPath = s.AudioPath, VideoOffsetX = s.VideoOffsetX, VideoOffsetY = s.VideoOffsetY,
-        VideoScale = s.VideoScale, VideoPath = s.VideoPath, VideoEnabledRaw = s.VideoEnabledRaw,
-        ImageOffsetX = s.ImageOffsetX, ImageOffsetY = s.ImageOffsetY, ImageScale = s.ImageScale, ImagePath = s.ImagePath, ImageEnabled = s.ImageEnabled,
-        InformationShown = s.InformationShown, GridAndAxisShown = s.GridAndAxisShown, GroundShadowShown = s.GroundShadowShown,
-        PreferredFps = fps ?? s.PreferredFps, ScreenCaptureMode = s.ScreenCaptureMode, AccessoryIndexAfterModels = s.AccessoryIndexAfterModels,
-        GroundShadowBrightness = s.GroundShadowBrightness, TranslucentGroundShadowEnabled = s.TranslucentGroundShadowEnabled,
-        PhysicsSimulationMode = s.PhysicsSimulationMode, EdgeColorRgb = s.EdgeColorRgb, BlackBackgroundEnabled = blackBackgroundEnabled ?? s.BlackBackgroundEnabled,
-        CameraLookAtModelIndex = s.CameraLookAtModelIndex, CameraLookAtBoneIndex = s.CameraLookAtBoneIndex, UnknownMatrix = s.UnknownMatrix,
-        FollowingLookAtRaw = s.FollowingLookAtRaw, UnknownBooleanRaw = s.UnknownBooleanRaw,
-        PhysicsGroundEnabled = s.PhysicsGroundEnabled, CurrentFrameText = s.CurrentFrameText,
-        SelectionTrailerFlag = s.SelectionTrailerFlag, ModelSelections = s.ModelSelections,
     };
 }
