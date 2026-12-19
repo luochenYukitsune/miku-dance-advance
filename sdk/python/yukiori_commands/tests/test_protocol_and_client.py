@@ -6,12 +6,16 @@
 
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import hmac
 from pathlib import Path
 import queue
 import sys
 import threading
+import time
 import unittest
+import uuid
 from typing import Any
 
 _SDK_ROOT = Path(__file__).resolve().parents[2]
@@ -33,6 +37,7 @@ from yukiori_commands import (
     FRAME_TYPE_RESPONSE,
     LateResponseDecision,
     LateResponseGuard,
+    NamedPipeTransport,
     OP_COMMAND_RECEIPT,
     OP_COMMAND_SUBMIT,
     OP_EVENTS_REPLAY,
@@ -52,6 +57,10 @@ from yukiori_commands import (
     encode_ndjson_frame,
     validate_ndjson_line,
 )
+
+
+from yukiori_commands.client import EventSubscription
+from yukiori_commands.protocol import CommandEvent
 
 
 class _QueuePipeStream:
@@ -575,6 +584,656 @@ class ProtocolAndClientTests(unittest.TestCase):
         self.assertEqual(LateResponseDecision.ACCEPTED, guard.try_accept(ProjectRevision("doc-a", 3), allow_equal_revision=True))
         self.assertEqual(LateResponseDecision.REJECTED_DOCUMENT_MISMATCH, guard.try_accept(ProjectRevision("doc-b", 4)))
         self.assertEqual(LateResponseDecision.ACCEPTED, guard.try_accept(ProjectRevision("doc-a", 4)))
+
+    # ==================== Regression Tests for D-1, D-2, E-1..E-5 ====================
+
+    def test_named_pipe_transport_cancel_io_waits_for_get_overlapped_result_and_checks_wait_failed(self) -> None:
+        """D-1: CancelIoEx MUST be followed by GetOverlappedResult(..., True) on close or WAIT_FAILED."""
+        calls: list[tuple[str, Any]] = []
+
+        class _FakeKernel32:
+            def __init__(self, wait_return: int) -> None:
+                self.wait_return = wait_return
+
+            def ResetEvent(self, h: int) -> int:
+                calls.append(("ResetEvent", h))
+                return 1
+
+            def ReadFile(self, h: int, buf: Any, n: int, transferred: Any, ov: Any) -> int:
+                calls.append(("ReadFile", transferred))
+                ctypes.set_last_error(NamedPipeTransport._ERROR_IO_PENDING)
+                return 0
+
+            def WriteFile(self, h: int, buf: Any, n: int, written: Any, ov: Any) -> int:
+                calls.append(("WriteFile", written))
+                ctypes.set_last_error(NamedPipeTransport._ERROR_IO_PENDING)
+                return 0
+
+            def WaitForMultipleObjects(self, count: int, handles: Any, wait_all: int, timeout: int) -> int:
+                calls.append(("WaitForMultipleObjects", self.wait_return))
+                if self.wait_return == NamedPipeTransport._WAIT_FAILED:
+                    ctypes.set_last_error(6)  # ERROR_INVALID_HANDLE
+                return self.wait_return
+
+            def CancelIoEx(self, h: int, ov: Any) -> int:
+                calls.append(("CancelIoEx", h))
+                return 1
+
+            def GetOverlappedResult(self, h: int, ov: Any, out_bytes: Any, wait: bool) -> int:
+                calls.append(("GetOverlappedResult", bool(wait)))
+                ctypes.set_last_error(NamedPipeTransport._ERROR_OPERATION_ABORTED)
+                return 0
+
+            def SetEvent(self, h: int) -> int:
+                return 1
+
+            def CloseHandle(self, h: int) -> int:
+                return 1
+
+        def _make_fake_pipe(wait_return: int) -> NamedPipeTransport:
+            t = NamedPipeTransport.__new__(NamedPipeTransport)
+            t._kernel32 = _FakeKernel32(wait_return)  # type: ignore[assignment]
+            t._handle = 101
+            t._close_event = 201
+            t._read_event = 202
+            t._write_event = 203
+            t._state_lock = threading.Lock()
+            t._read_lock = threading.Lock()
+            t._write_lock = threading.Lock()
+            t._closed = False
+            return t
+
+        # 1. ReadFile interrupted by close_event (WAIT_OBJECT_0 + 1)
+        calls.clear()
+        t_read_close = _make_fake_pipe(NamedPipeTransport._WAIT_OBJECT_0 + 1)
+        self.assertEqual(b"", t_read_close._read_one_byte())
+        self.assertIn(("CancelIoEx", 101), calls)
+        self.assertIn(("GetOverlappedResult", True), calls)
+        self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+
+        # 2. ReadFile WAIT_FAILED -> cancels, waits GetOverlappedResult(..., True), raises transport error
+        calls.clear()
+        t_read_fail = _make_fake_pipe(NamedPipeTransport._WAIT_FAILED)
+        with self.assertRaises(YukioriTransportError):
+            t_read_fail._read_one_byte()
+        self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+
+        # 3. WriteFile interrupted by close_event (WAIT_OBJECT_0 + 1)
+        calls.clear()
+        t_write_close = _make_fake_pipe(NamedPipeTransport._WAIT_OBJECT_0 + 1)
+        with self.assertRaises(YukioriTransportError):
+            t_write_close.write_line(b'{"ok":true}')
+        self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+
+        # 4. WriteFile WAIT_FAILED -> cancels, waits GetOverlappedResult(..., True), raises transport error
+        calls.clear()
+        t_write_fail = _make_fake_pipe(NamedPipeTransport._WAIT_FAILED)
+        with self.assertRaises(YukioriTransportError):
+            t_write_fail.write_line(b'{"ok":true}')
+        self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+
+    def test_named_pipe_transport_concurrent_close_closes_handles_exactly_once_and_real_win32_pipe(self) -> None:
+        """D-2: Concurrent close() must touch/close each OS handle strictly once; also test real Win32 pipe."""
+        log_lock = threading.Lock()
+        set_events: list[int] = []
+        cancel_ios: list[int] = []
+        closed_handles: list[int] = []
+
+        class _TrackingKernel32:
+            def SetEvent(self, h: int) -> int:
+                with log_lock:
+                    set_events.append(h)
+                return 1
+
+            def CancelIoEx(self, h: int, ov: Any) -> int:
+                with log_lock:
+                    cancel_ios.append(h)
+                return 1
+
+            def CloseHandle(self, h: int) -> int:
+                with log_lock:
+                    closed_handles.append(h)
+                return 1
+
+        t = NamedPipeTransport.__new__(NamedPipeTransport)
+        t._kernel32 = _TrackingKernel32()  # type: ignore[assignment]
+        t._handle = 1001
+        t._close_event = 1002
+        t._read_event = 1003
+        t._write_event = 1004
+        t._state_lock = threading.Lock()
+        t._read_lock = threading.Lock()
+        t._write_lock = threading.Lock()
+        t._closed = False
+
+        barrier = threading.Barrier(8)
+        threads = [
+            threading.Thread(target=lambda: (barrier.wait(), t.close()))
+            for _ in range(8)
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=5.0)
+
+        self.assertEqual([1002], set_events)
+        self.assertEqual([1001], cancel_ios)
+        self.assertEqual([1001, 1002, 1003, 1004], sorted(closed_handles))
+
+        # Part 2: Real Win32 OVERLAPPED NamedPipe round-trip and close-during-blocking-read safety.
+        if sys.platform == "win32":
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateNamedPipeW.argtypes = [
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+                wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+            ]
+            k32.CreateNamedPipeW.restype = wintypes.HANDLE
+            k32.ConnectNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+            k32.ConnectNamedPipe.restype = wintypes.BOOL
+            k32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+            k32.ReadFile.restype = wintypes.BOOL
+            k32.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+            k32.WriteFile.restype = wintypes.BOOL
+            k32.DisconnectNamedPipe.argtypes = [wintypes.HANDLE]
+            k32.DisconnectNamedPipe.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+
+            pipe_name = f"yukiori-py-d1d2-{uuid.uuid4().hex}"
+            full_name = f"\\\\.\\pipe\\{pipe_name}"
+            server_h = k32.CreateNamedPipeW(full_name, 0x00000003, 0x00000000, 1, 4096, 4096, 0, None)
+            self.assertNotEqual(NamedPipeTransport._INVALID_HANDLE_VALUE, server_h)
+
+            server_ready = threading.Event()
+            server_done = threading.Event()
+            received_on_server: list[bytes] = []
+
+            def _pipe_server() -> None:
+                try:
+                    k32.ConnectNamedPipe(server_h, None)
+                    buf = ctypes.create_string_buffer(256)
+                    n = wintypes.DWORD(0)
+                    if k32.ReadFile(server_h, buf, 256, ctypes.byref(n), None):
+                        received_on_server.append(buf.raw[: n.value])
+                        reply = b'{"echo":true}\n'
+                        w = wintypes.DWORD(0)
+                        k32.WriteFile(server_h, reply, len(reply), ctypes.byref(w), None)
+                    server_ready.set()
+                    server_done.wait(timeout=5.0)
+                finally:
+                    k32.DisconnectNamedPipe(server_h)
+                    k32.CloseHandle(server_h)
+
+            srv_th = threading.Thread(target=_pipe_server, daemon=True)
+            srv_th.start()
+            pipe_client = NamedPipeTransport(pipe_name, connect_timeout_ms=3000)
+            try:
+                pipe_client.write_line(b'{"hello":1}')
+                line = pipe_client.read_line()
+                self.assertEqual(b'{"echo":true}', line)
+                self.assertTrue(server_ready.wait(timeout=3.0))
+                self.assertEqual([b'{"hello":1}\n'], received_on_server)
+
+                # Start blocking read on background thread, then close pipe_client from main thread.
+                read_result: list[bytes | None] = []
+                read_th = threading.Thread(target=lambda: read_result.append(pipe_client.read_line()), daemon=True)
+                read_th.start()
+                time.sleep(0.05)
+                pipe_client.close()
+                read_th.join(timeout=3.0)
+                self.assertFalse(read_th.is_alive())
+                self.assertEqual([None], read_result)
+            finally:
+                pipe_client.close()
+                server_done.set()
+                srv_th.join(timeout=3.0)
+
+    def test_read_loop_exit_clears_connection_state_and_generation_isolates_late_reader(self) -> None:
+        """E-1: _read_loop exit marks disconnected immediately and late old reader never corrupts new conn."""
+        # Part 1: Peer closes while idle -> is_connected becomes False and ping fails fast (not 30s timeout).
+        server = _InMemoryMockIpcServer(token="e1-token", granted_scopes=("scene.read",))
+        try:
+            with YukioriCommandClient(server.connect_client(), request_timeout=30.0) as client:
+                client.connect("e1-token")
+                self.assertTrue(client.is_connected)
+                server.close()
+
+                deadline = time.monotonic() + 3.0
+                while client.is_connected and time.monotonic() < deadline:
+                    time.sleep(0.01)
+
+                self.assertFalse(client.is_connected)
+                self.assertIsNone(client.session_info)
+
+                t0 = time.monotonic()
+                with self.assertRaises(YukioriTransportError) as ctx:
+                    client.ping()
+                elapsed = time.monotonic() - t0
+                self.assertEqual(ERROR_TRANSPORT_CLOSED, ctx.exception.code)
+                self.assertLess(elapsed, 2.0)
+        finally:
+            server.close()
+
+        # Part 2: Delayed exit of old _read_loop(conn_id=1) must not disturb active conn_id=2.
+        release_old_read = threading.Event()
+        old_read_entered = threading.Event()
+
+        class _DelayedExitTransport(Transport):
+            def read_line(self, max_bytes: int = 1024) -> bytes | None:
+                old_read_entered.set()
+                release_old_read.wait(timeout=5.0)
+                return None
+
+            def write_line(self, data: bytes, max_bytes: int = 1024) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        server2 = _InMemoryMockIpcServer(token="e1-gen", granted_scopes=("scene.read", "scene.write"))
+        try:
+            with YukioriCommandClient(transport_factory=server2.connect_client) as client2:
+                client2.connect("e1-gen")
+                with client2.subscribe_events() as sub2:
+                    # Spawn a synthetic stale reader belonging to an older conn_id=0 that exits now.
+                    stale_t = _DelayedExitTransport()
+                    stale_thread = threading.Thread(target=client2._read_loop, args=(stale_t, 999999), daemon=True)
+                    stale_thread.start()
+                    self.assertTrue(old_read_entered.wait(timeout=2.0))
+                    release_old_read.set()
+                    stale_thread.join(timeout=2.0)
+
+                    # Active connection & subscription remain completely healthy!
+                    self.assertTrue(client2.is_connected)
+                    ping = client2.ping()
+                    self.assertEqual("doc-py-1", ping.document_id)
+                    server2.push_raw_event_frame(
+                        {
+                            "type": FRAME_TYPE_EVENT,
+                            "subscriptionId": sub2.subscription_id,
+                            "kind": EVENT_KIND_EVENT,
+                            "event": {
+                                "sequence": 1,
+                                "commandId": "still-alive",
+                                "commandName": "scene.op",
+                                "documentId": "doc-py-1",
+                                "revision": 1,
+                                "mutationKind": "Apply",
+                                "payload": {},
+                                "occurredAtUtc": "2026-12-19T00:00:00Z",
+                            },
+                        }
+                    )
+                    note = sub2.get(timeout=2.0)
+                    self.assertIsNotNone(note)
+                    self.assertEqual(1, note.event.sequence)  # type: ignore[union-attr]
+        finally:
+            server2.close()
+
+    def test_concurrent_reconnect_epoch_guard_connect_cleanup_and_non_transport_retryable_does_not_reconnect(self) -> None:
+        """E-2: Concurrent reconnect shares single new conn; bad handshake cleans up; non-transport retryable preserves conn."""
+        # Part 1: Handshake failure closes created transport and leaves client disconnected; retry connect works.
+        created_transports: list[StreamTransport] = []
+        server = _InMemoryMockIpcServer(token="e2-secret", granted_scopes=("scene.write",))
+        try:
+            def _factory() -> StreamTransport:
+                t = server.connect_client()
+                created_transports.append(t)
+                return t
+
+            with YukioriCommandClient(transport_factory=_factory, max_idempotent_retry_attempts=2) as client:
+                with self.assertRaises(YukioriCommandError) as bad_auth:
+                    client.connect("wrong-secret")
+                self.assertEqual(ERROR_UNAUTHORIZED, bad_auth.exception.code)
+                self.assertFalse(client.is_connected)
+                self.assertTrue(created_transports[0]._closed)
+
+                # Second connect succeeds cleanly with no leaked reader thread.
+                info = client.connect("e2-secret")
+                self.assertTrue(client.is_connected)
+                self.assertEqual("py-test-caller", info.caller_id)
+        finally:
+            server.close()
+
+        # Part 2: Wire-level retryable non-transport YukioriCommandError does NOT tear down healthy connection.
+        c_t, s_t = _create_in_memory_pair()
+        factory_count = 0
+
+        def _server_non_transport_retryable() -> None:
+            try:
+                # hello
+                req = decode_ndjson_frame(s_t.read_line() or b"")
+                _InMemoryMockIpcServer._send_ok(
+                    s_t,
+                    req["id"],
+                    {
+                        "sessionId": "s-e2",
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "callerId": "c-e2",
+                        "grantedScopes": ["scene.write"],
+                        "documentId": "doc-e2",
+                        "revision": 0,
+                        "latestEventSequence": 0,
+                    },
+                )
+                # submit -> wire error with retryable=True (non-transport business error)
+                req2 = decode_ndjson_frame(s_t.read_line() or b"")
+                frame = {
+                    "type": FRAME_TYPE_RESPONSE,
+                    "id": req2["id"],
+                    "ok": False,
+                    "error": {"code": ERROR_REVISION_CONFLICT, "message": "Busy", "retryable": True},
+                }
+                s_t.write_line(encode_ndjson_frame(frame))
+                # ping -> proves connection stayed open and healthy!
+                req3 = decode_ndjson_frame(s_t.read_line() or b"")
+                _InMemoryMockIpcServer._send_ok(
+                    s_t,
+                    req3["id"],
+                    {"serverTimeUtc": "2026-12-19T00:00:00Z", "documentId": "doc-e2", "revision": 0, "latestEventSequence": 0},
+                )
+            except Exception:
+                pass
+
+        th = threading.Thread(target=_server_non_transport_retryable, daemon=True)
+        th.start()
+
+        def _single_factory() -> Transport:
+            nonlocal factory_count
+            factory_count += 1
+            return c_t
+
+        with YukioriCommandClient(transport_factory=_single_factory, max_idempotent_retry_attempts=2) as client_nt:
+            client_nt.connect("tok")
+            with self.assertRaises(YukioriCommandError) as ctx_nt:
+                client_nt.submit("scene.op", {})
+            self.assertEqual(ERROR_REVISION_CONFLICT, ctx_nt.exception.code)
+            self.assertTrue(client_nt.is_connected)
+            self.assertEqual(1, factory_count)
+            self.assertEqual("doc-e2", client_nt.ping().document_id)
+        th.join(timeout=2.0)
+        s_t.close()
+
+        # Part 3: Concurrent reconnect epoch guard + transient reconnect failure within retry budget.
+        srv3 = _InMemoryMockIpcServer(token="e2-conc", granted_scopes=("scene.write",), drop_on_first_submit=False)
+        factory_calls = 0
+        fail_once_on_reconnect = True
+        first_server_transports: list[StreamTransport] = []
+
+        class _DropAfterTwoServer:
+            def __init__(self) -> None:
+                self.session_idx = 0
+
+            def connect(self) -> StreamTransport:
+                nonlocal factory_calls, fail_once_on_reconnect
+                factory_calls += 1
+                if factory_calls == 2 and fail_once_on_reconnect:
+                    fail_once_on_reconnect = False
+                    raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Transient reconnect refusal", retryable=True)
+                t = srv3.connect_client()
+                if factory_calls == 1:
+                    first_server_transports.append(t)
+                return t
+
+        wrapper = _DropAfterTwoServer()
+        try:
+            with YukioriCommandClient(transport_factory=wrapper.connect, max_idempotent_retry_attempts=3) as client3:
+                client3.connect("e2-conc")
+                # Force disconnect on connection #1 before launching 2 concurrent submits.
+                first_server_transports[0].close()
+                deadline = time.monotonic() + 2.0
+                while client3.is_connected and time.monotonic() < deadline:
+                    time.sleep(0.01)
+
+                results: list[Any] = []
+                errors: list[Exception] = []
+                b = threading.Barrier(2)
+
+                def _worker(idx: int) -> None:
+                    try:
+                        b.wait()
+                        results.append(client3.submit("scene.conc", {"idx": idx}, command_id=f"e2-conc-{idx}"))
+                    except Exception as exc:
+                        errors.append(exc)
+
+                t1 = threading.Thread(target=_worker, args=(1,))
+                t2 = threading.Thread(target=_worker, args=(2,))
+                t1.start()
+                t2.start()
+                t1.join(timeout=5.0)
+                t2.join(timeout=5.0)
+
+                self.assertEqual([], errors)
+                self.assertEqual(2, len(results))
+                self.assertTrue(all(r.succeeded for r in results))
+                # 1 initial + 1 transient failed reconnect + 1 shared successful reconnect = 3 (no extra storm!).
+                self.assertEqual(3, factory_calls)
+        finally:
+            srv3.close()
+
+    def test_event_subscription_full_queue_concurrent_push_and_complete_never_hangs_consumer(self) -> None:
+        """E-3: Full queue (capacity=1) under concurrent _push_event/_complete always delivers None sentinel."""
+        class _DummyClient:
+            def _unsubscribe_internal(self, sub_id: str) -> None:
+                pass
+
+        for round_idx in range(15):
+            sub = EventSubscription(
+                _DummyClient(),  # type: ignore[arg-type]
+                f"sub-e3-{round_idx}",
+                False,
+                0,
+                0,
+                (),
+                filter_late_revisions=False,
+                buffer_capacity=1,
+            )
+            stop_push = threading.Event()
+
+            def _flood() -> None:
+                seq = 1
+                while not stop_push.is_set() and seq <= 500:
+                    sub._push_event(
+                        CommandEvent(
+                            sequence=seq,
+                            command_id=f"c-{seq}",
+                            command_name="scene.op",
+                            document_id="doc-e3",
+                            revision=seq,
+                            mutation_kind="Apply",
+                            payload={},
+                            occurred_at_utc="2026-12-19T00:00:00Z",
+                        )
+                    )
+                    seq += 1
+
+            consumed = threading.Event()
+
+            def _consume() -> None:
+                for _ in sub:
+                    pass
+                consumed.set()
+
+            p_th = threading.Thread(target=_flood, daemon=True)
+            c_th = threading.Thread(target=_consume, daemon=True)
+            p_th.start()
+            c_th.start()
+            time.sleep(0.002)
+            sub._complete()
+            stop_push.set()
+            p_th.join(timeout=2.0)
+            c_th.join(timeout=2.0)
+            self.assertTrue(consumed.is_set(), f"Consumer hung on round {round_idx}")
+            # Subsequent get() after close must return None immediately without blocking.
+            self.assertIsNone(sub.get(timeout=0.5))
+
+    def test_subscribe_events_receives_immediate_first_event_and_resync_without_race_loss(self) -> None:
+        """E-4: Immediate live event and resync_required written back-to-back after subscribe response are never lost."""
+        for round_idx in range(10):
+            client_t, server_t = _create_in_memory_pair()
+            sub_id = f"sub-e4-{round_idx}"
+
+            def _burst_server() -> None:
+                try:
+                    req = decode_ndjson_frame(server_t.read_line() or b"")
+                    _InMemoryMockIpcServer._send_ok(
+                        server_t,
+                        req["id"],
+                        {
+                            "sessionId": f"s-e4-{round_idx}",
+                            "protocolVersion": PROTOCOL_VERSION,
+                            "callerId": "c-e4",
+                            "grantedScopes": ["scene.read"],
+                            "documentId": "doc-e4",
+                            "revision": 0,
+                            "latestEventSequence": 0,
+                        },
+                    )
+                    sub_req = decode_ndjson_frame(server_t.read_line() or b"")
+                    _InMemoryMockIpcServer._send_ok(
+                        server_t,
+                        sub_req["id"],
+                        {
+                            "subscriptionId": sub_id,
+                            "snapshotResyncRequired": False,
+                            "latestSequence": 0,
+                            "oldestRetainedSequence": 0,
+                            "replayedEvents": [],
+                        },
+                    )
+                    # Push first live event + resync_required immediately with zero delay.
+                    server_t.write_line(
+                        encode_ndjson_frame(
+                            {
+                                "type": FRAME_TYPE_EVENT,
+                                "subscriptionId": sub_id,
+                                "kind": EVENT_KIND_EVENT,
+                                "event": {
+                                    "sequence": 1,
+                                    "commandId": "c-first",
+                                    "commandName": "scene.op",
+                                    "documentId": "doc-e4",
+                                    "revision": 1,
+                                    "mutationKind": "Apply",
+                                    "payload": {},
+                                    "occurredAtUtc": "2026-12-19T00:00:00Z",
+                                },
+                            }
+                        )
+                    )
+                    server_t.write_line(
+                        encode_ndjson_frame(
+                            {
+                                "type": FRAME_TYPE_EVENT,
+                                "subscriptionId": sub_id,
+                                "kind": EVENT_KIND_RESYNC_REQUIRED,
+                                "resyncReason": "Immediate overflow",
+                                "latestSequence": 2,
+                                "oldestRetainedSequence": 2,
+                            }
+                        )
+                    )
+                    # Handle subsequent unsubscribe request cleanly so sub.close() returns immediately.
+                    unsub_line = server_t.read_line()
+                    if unsub_line is not None:
+                        unsub_req = decode_ndjson_frame(unsub_line)
+                        _InMemoryMockIpcServer._send_ok(
+                            server_t,
+                            unsub_req["id"],
+                            {"subscriptionId": sub_id, "removed": True},
+                        )
+                except Exception:
+                    pass
+
+            th = threading.Thread(target=_burst_server, daemon=True)
+            th.start()
+            try:
+                with YukioriCommandClient(client_t) as client:
+                    client.connect("tok")
+                    with client.subscribe_events() as sub:
+                        n1 = sub.get(timeout=2.0)
+                        n2 = sub.get(timeout=2.0)
+                        self.assertIsNotNone(n1)
+                        self.assertFalse(n1.is_resync_required)  # type: ignore[union-attr]
+                        self.assertEqual(1, n1.event.sequence)  # type: ignore[union-attr]
+                        self.assertIsNotNone(n2)
+                        self.assertTrue(n2.is_resync_required)  # type: ignore[union-attr]
+                        self.assertEqual(2, n2.latest_sequence)  # type: ignore[union-attr]
+            finally:
+                server_t.close()
+                th.join(timeout=2.0)
+
+    def test_submit_late_old_document_receipt_does_not_rollback_revision_guard(self) -> None:
+        """E-5: A late receipt carrying an older document_id must NOT reset client.revision_guard."""
+        client_t, server_t = _create_in_memory_pair()
+
+        def _doc_switch_server() -> None:
+            try:
+                req = decode_ndjson_frame(server_t.read_line() or b"")
+                _InMemoryMockIpcServer._send_ok(
+                    server_t,
+                    req["id"],
+                    {
+                        "sessionId": "s-e5",
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "callerId": "c-e5",
+                        "grantedScopes": ["scene.write"],
+                        "documentId": "doc-A",
+                        "revision": 5,
+                        "latestEventSequence": 0,
+                    },
+                )
+                # 1. Explicit scene.new -> switches document to doc-B@0
+                req_new = decode_ndjson_frame(server_t.read_line() or b"")
+                _InMemoryMockIpcServer._send_ok(
+                    server_t,
+                    req_new["id"],
+                    {
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "commandId": req_new["body"]["commandId"],
+                        "succeeded": True,
+                        "documentId": "doc-B",
+                        "revision": 0,
+                        "replayedFromLedger": False,
+                        "completedAtUtc": "2026-12-19T00:00:00Z",
+                    },
+                )
+                # 2. Late/stale receipt from non-scene.new command returning old doc-A@5
+                req_late = decode_ndjson_frame(server_t.read_line() or b"")
+                _InMemoryMockIpcServer._send_ok(
+                    server_t,
+                    req_late["id"],
+                    {
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "commandId": req_late["body"]["commandId"],
+                        "succeeded": True,
+                        "documentId": "doc-A",
+                        "revision": 5,
+                        "replayedFromLedger": False,
+                        "completedAtUtc": "2026-12-19T00:00:00Z",
+                    },
+                )
+            except Exception:
+                pass
+
+        th = threading.Thread(target=_doc_switch_server, daemon=True)
+        th.start()
+        try:
+            with YukioriCommandClient(client_t) as client:
+                client.connect("tok")
+                self.assertEqual(ProjectRevision("doc-A", 5), client.revision_guard.last_applied)
+
+                r_new = client.new_scene()
+                self.assertTrue(r_new.succeeded)
+                self.assertEqual(ProjectRevision("doc-B", 0), client.revision_guard.last_applied)
+
+                # Late old-document receipt must NOT roll revision_guard back to doc-A@5!
+                r_late = client.submit("scene.settings.update", {"width": 1280})
+                self.assertTrue(r_late.succeeded)
+                self.assertEqual(ProjectRevision("doc-B", 0), client.revision_guard.last_applied)
+        finally:
+            server_t.close()
+            th.join(timeout=2.0)
 
 
 if __name__ == "__main__":

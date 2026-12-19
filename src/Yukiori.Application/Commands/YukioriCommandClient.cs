@@ -131,13 +131,18 @@ public sealed class YukioriCommandClient : IAsyncDisposable
     private readonly Func<CancellationToken, ValueTask<ICommandTransportChannel>>? _channelFactory;
     private readonly YukioriCommandClientOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly Lock _stateLock = new();
+    private readonly Lock _revisionGuardLock = new();
     private readonly SemaphoreSlim _reconnectLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<CommandWireResponseFrame>> _pendingRequests = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly ConcurrentDictionary<string, PendingRequest> _pendingRequests = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, YukioriEventSubscription> _subscriptions = new(StringComparer.Ordinal);
-    private ICommandTransportChannel? _channel;
-    private CancellationTokenSource? _readCts;
-    private Task? _readLoopTask;
+    private ICommandTransportChannel? _injectedChannel;
+    private ConnectionState? _connection;
+    private YukioriSessionInfo? _sessionInfo;
     private string? _sessionToken;
+    private Task? _disposeTask;
+    private long _connectionEpoch;
     private long _nextRequestId;
     private int _disposed;
 
@@ -145,7 +150,7 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         ICommandTransportChannel channel,
         YukioriCommandClientOptions? options = null)
     {
-        _channel = channel ?? throw new ArgumentNullException(nameof(channel));
+        _injectedChannel = channel ?? throw new ArgumentNullException(nameof(channel));
         _options = options ?? new YukioriCommandClientOptions();
         _options.Validate();
         _timeProvider = _options.TimeProvider ?? TimeProvider.System;
@@ -163,9 +168,22 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         RevisionGuard = new LateResponseGuard();
     }
 
-    public YukioriSessionInfo? SessionInfo { get; private set; }
+    public YukioriSessionInfo? SessionInfo => Volatile.Read(ref _sessionInfo);
     public LateResponseGuard RevisionGuard { get; }
-    public bool IsConnected => SessionInfo is not null && Volatile.Read(ref _disposed) == 0 && _channel is not null;
+
+    public bool IsConnected
+    {
+        get
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return false;
+
+            lock (_stateLock)
+            {
+                return _connection is { IsClosed: false } && _sessionInfo is not null;
+            }
+        }
+    }
 
     /// <summary>
     /// Connects over the underlying transport (when constructed with a channel factory) and performs
@@ -177,8 +195,22 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(token))
             throw new ArgumentException("Session authentication token must not be empty or whitespace.", nameof(token));
 
-        _sessionToken = token;
-        return await ConnectAndHandshakeCoreAsync(token, cancellationToken).ConfigureAwait(false);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        await WaitReconnectLockAsync(linkedCts.Token, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            lock (_stateLock)
+            {
+                _sessionToken = token;
+            }
+
+            return await ConnectAndHandshakeCoreLockedAsync(token, linkedCts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _reconnectLock.Release();
+        }
     }
 
     /// <summary>
@@ -233,23 +265,52 @@ public sealed class YukioriCommandClient : IAsyncDisposable
 
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
+            long attemptEpoch = Interlocked.Read(ref _connectionEpoch);
             try
             {
-                EnsureAuthenticated();
-                CommandWireResponseFrame response = await SendRequestAsync(CommandWireOps.CommandSubmit, body, cancellationToken)
-                    .ConfigureAwait(false);
+                ConnectionState conn = EnsureAuthenticatedConnection();
+                attemptEpoch = conn.Epoch;
+                CommandWireResponseFrame response = await SendRequestOnConnectionAsync(
+                    conn,
+                    CommandWireOps.CommandSubmit,
+                    body,
+                    cancellationToken).ConfigureAwait(false);
                 CommandWireReceiptDto dto = ExtractBody<CommandWireReceiptDto>(response);
                 CommandResultEnvelope result = dto.ToEnvelope();
 
                 if (result.Succeeded && result.Revision is { } updated)
-                    UpdateClientRevisionGuard(updated, isSwitchDocument: IsDifferentDocument(updated.DocumentId));
+                {
+                    UpdateClientRevisionGuard(
+                        updated,
+                        isSwitchDocument: string.Equals(commandName, "scene.new", StringComparison.Ordinal));
+                }
 
                 return result;
             }
-            catch (YukioriCommandClientException ex) when (ex.Retryable && _channelFactory is not null && attempt + 1 < maxAttempts && !cancellationToken.IsCancellationRequested)
+            catch (YukioriCommandClientException ex) when (
+                IsTransportReconnectError(ex) &&
+                _channelFactory is not null &&
+                attempt + 1 < maxAttempts &&
+                !cancellationToken.IsCancellationRequested)
             {
                 lastError = ex;
-                await ReconnectAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await ReconnectAsync(attemptEpoch, cancellationToken).ConfigureAwait(false);
+                }
+                catch (YukioriCommandClientException reconnectEx) when (reconnectEx.Retryable && Volatile.Read(ref _disposed) == 0)
+                {
+                    lastError = reconnectEx;
+                }
+                catch (Exception reconnectEx) when (reconnectEx is IOException or ObjectDisposedException && Volatile.Read(ref _disposed) == 0)
+                {
+                    lastError = new YukioriCommandClientException(
+                        CommandWireErrorCodes.TransportClosed,
+                        "Failed to reconnect IPC transport.",
+                        retryable: true,
+                        details: reconnectEx.Message,
+                        innerException: reconnectEx);
+                }
             }
         }
 
@@ -262,8 +323,9 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(commandId))
             throw new ArgumentException("CommandId must not be empty or whitespace.", nameof(commandId));
 
-        EnsureAuthenticated();
-        CommandWireResponseFrame response = await SendRequestAsync(
+        ConnectionState conn = EnsureAuthenticatedConnection();
+        CommandWireResponseFrame response = await SendRequestOnConnectionAsync(
+            conn,
             CommandWireOps.CommandReceipt,
             new CommandWireReceiptRequest(commandId),
             cancellationToken).ConfigureAwait(false);
@@ -286,8 +348,9 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         if (lastSeenSequence < 0)
             throw new ArgumentOutOfRangeException(nameof(lastSeenSequence), lastSeenSequence, "LastSeenSequence cannot be negative.");
 
-        EnsureAuthenticated();
-        CommandWireResponseFrame response = await SendRequestAsync(
+        ConnectionState conn = EnsureAuthenticatedConnection();
+        CommandWireResponseFrame response = await SendRequestOnConnectionAsync(
+            conn,
             CommandWireOps.EventsReplay,
             new CommandWireReplayRequest(lastSeenSequence, maxCount),
             cancellationToken).ConfigureAwait(false);
@@ -321,37 +384,65 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         if (lastSeenSequence.HasValue && lastSeenSequence.Value < 0)
             throw new ArgumentOutOfRangeException(nameof(lastSeenSequence), lastSeenSequence, "LastSeenSequence cannot be negative.");
 
-        EnsureAuthenticated();
-        CommandWireResponseFrame response = await SendRequestAsync(
-            CommandWireOps.EventsSubscribe,
-            new CommandWireSubscribeRequest(lastSeenSequence),
-            cancellationToken).ConfigureAwait(false);
+        ConnectionState conn = EnsureAuthenticatedConnection();
+        YukioriEventSubscription? createdSubscription = null;
 
-        CommandWireSubscribeResponse dto = ExtractBody<CommandWireSubscribeResponse>(response);
-        CommandEvent[] replayed = new CommandEvent[dto.ReplayedEvents.Count];
-        for (int i = 0; i < dto.ReplayedEvents.Count; i++)
-            replayed[i] = dto.ReplayedEvents[i].ToEvent();
+        try
+        {
+            _ = await SendRequestOnConnectionAsync(
+                conn,
+                CommandWireOps.EventsSubscribe,
+                new CommandWireSubscribeRequest(lastSeenSequence),
+                cancellationToken,
+                onResponseSync: (resp, connEpoch) =>
+                {
+                    if (!resp.Ok)
+                        return;
 
-        var subscription = new YukioriEventSubscription(
-            this,
-            dto.SubscriptionId,
-            dto.SnapshotResyncRequired,
-            dto.LatestSequence,
-            dto.OldestRetainedSequence,
-            replayed,
-            filterLateRevisions,
-            _options.ClientEventBufferCapacity);
+                    CommandWireSubscribeResponse dto = ExtractBody<CommandWireSubscribeResponse>(resp);
+                    CommandEvent[] replayed = new CommandEvent[dto.ReplayedEvents.Count];
+                    for (int i = 0; i < dto.ReplayedEvents.Count; i++)
+                        replayed[i] = dto.ReplayedEvents[i].ToEvent();
 
-        _subscriptions[dto.SubscriptionId] = subscription;
-        return subscription;
+                    var subscription = new YukioriEventSubscription(
+                        this,
+                        dto.SubscriptionId,
+                        dto.SnapshotResyncRequired,
+                        dto.LatestSequence,
+                        dto.OldestRetainedSequence,
+                        replayed,
+                        filterLateRevisions,
+                        _options.ClientEventBufferCapacity,
+                        connEpoch);
+
+                    // Register synchronously on the read-loop thread BEFORE ReadLoopAsync reads
+                    // the next frame so immediate live event or resync_required pushes are never lost.
+                    _subscriptions[dto.SubscriptionId] = subscription;
+                    Volatile.Write(ref createdSubscription, subscription);
+                }).ConfigureAwait(false);
+        }
+        catch
+        {
+            YukioriEventSubscription? orphan = Volatile.Read(ref createdSubscription);
+            if (orphan is not null)
+                await orphan.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        YukioriEventSubscription? registered = Volatile.Read(ref createdSubscription);
+        if (registered is null)
+            throw new YukioriCommandClientException(CommandWireErrorCodes.ProtocolError, "Server response did not register an event subscription.");
+
+        return registered;
     }
 
     public async Task<CommandPingResponse> PingAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        EnsureAuthenticated();
+        ConnectionState conn = EnsureAuthenticatedConnection();
 
-        CommandWireResponseFrame response = await SendRequestAsync(
+        CommandWireResponseFrame response = await SendRequestOnConnectionAsync(
+            conn,
             CommandWireOps.Ping,
             new { },
             cancellationToken).ConfigureAwait(false);
@@ -365,12 +456,21 @@ public sealed class YukioriCommandClient : IAsyncDisposable
     internal async ValueTask UnsubscribeInternalAsync(string subscriptionId, CancellationToken cancellationToken = default)
     {
         _subscriptions.TryRemove(subscriptionId, out _);
-        if (Volatile.Read(ref _disposed) != 0 || _channel is null || SessionInfo is null)
+        if (Volatile.Read(ref _disposed) != 0)
             return;
+
+        ConnectionState? conn;
+        lock (_stateLock)
+        {
+            conn = _connection;
+            if (conn is null || conn.IsClosed || _sessionInfo is null)
+                return;
+        }
 
         try
         {
-            _ = await SendRequestAsync(
+            _ = await SendRequestOnConnectionAsync(
+                conn,
                 CommandWireOps.EventsUnsubscribe,
                 new CommandWireUnsubscribeRequest(subscriptionId),
                 cancellationToken).ConfigureAwait(false);
@@ -381,67 +481,218 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
-
-        await TearDownConnectionAsync(
-            new YukioriCommandClientException(CommandWireErrorCodes.TransportClosed, "Client was disposed.", retryable: false))
-            .ConfigureAwait(false);
-        _reconnectLock.Dispose();
-    }
-
-    private async Task<YukioriSessionInfo> ConnectAndHandshakeCoreAsync(string token, CancellationToken cancellationToken)
-    {
-        if (_channel is null)
+        Task disposeTask;
+        lock (_stateLock)
         {
-            if (_channelFactory is null)
-                throw new InvalidOperationException("No transport channel or channel factory is configured.");
-
-            _channel = await _channelFactory(cancellationToken).ConfigureAwait(false);
+            if (_disposeTask is not null)
+            {
+                disposeTask = _disposeTask;
+            }
+            else
+            {
+                Interlocked.Exchange(ref _disposed, 1);
+                _disposeTask = DisposeCoreAsync();
+                disposeTask = _disposeTask;
+            }
         }
 
-        _readCts = new CancellationTokenSource();
-        _readLoopTask = Task.Run(() => ReadLoopAsync(_channel, _readCts.Token), CancellationToken.None);
-
-        CommandWireResponseFrame response = await SendRequestAsync(
-            CommandWireOps.Hello,
-            new CommandWireHelloRequest(token, _options.ClientName, _options.ClientVersion),
-            cancellationToken).ConfigureAwait(false);
-
-        CommandWireHelloResponse hello = ExtractBody<CommandWireHelloResponse>(response);
-        CommandProtocolVersion version = CommandProtocolVersion.TryParse(hello.ProtocolVersion, out CommandProtocolVersion parsed)
-            ? parsed
-            : CommandProtocolVersion.V1;
-        var sessionInfo = new YukioriSessionInfo(
-            hello.SessionId,
-            version,
-            hello.CallerId,
-            CommandScopeSet.From(hello.GrantedScopes),
-            hello.DocumentId,
-            hello.Revision,
-            hello.LatestEventSequence);
-
-        SessionInfo = sessionInfo;
-        RevisionGuard.ResetForDocument(sessionInfo.DocumentId, sessionInfo.Revision);
-        return sessionInfo;
+        return new ValueTask(disposeTask);
     }
 
-    private async Task ReconnectAsync(CancellationToken cancellationToken)
+    private async Task DisposeCoreAsync()
     {
-        await _reconnectLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _disposeCts.CancelAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Ignore cancellation race.
+        }
+
+        // Coordinate with any in-flight ConnectAsync/ReconnectAsync so late factory channels
+        // or handshake tasks cannot outlive DisposeAsync or trigger ObjectDisposedException on _reconnectLock.
+        await _reconnectLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            ConnectionState? current;
+            lock (_stateLock)
+            {
+                current = _connection;
+                _sessionToken = null;
+            }
+
+            await TearDownConnectionCoreAsync(
+                current,
+                new YukioriCommandClientException(CommandWireErrorCodes.TransportClosed, "Client was disposed.", retryable: false),
+                disposeInjectedChannel: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            _reconnectLock.Release();
+        }
+
+        _disposeCts.Dispose();
+    }
+
+    private async Task WaitReconnectLockAsync(CancellationToken linkedCt, CancellationToken callerCt)
+    {
+        try
+        {
+            await _reconnectLock.WaitAsync(linkedCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0 && !callerCt.IsCancellationRequested)
+        {
+            throw new ObjectDisposedException(nameof(YukioriCommandClient));
+        }
+    }
+
+    private async Task<YukioriSessionInfo> ConnectAndHandshakeCoreLockedAsync(string token, CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        ConnectionState? previous;
+        lock (_stateLock)
+        {
+            previous = _connection;
+        }
+
+        if (previous is not null)
+        {
+            await TearDownConnectionCoreAsync(
+                previous,
+                new YukioriCommandClientException(CommandWireErrorCodes.TransportClosed, "Replacing previous IPC connection.", retryable: true),
+                disposeInjectedChannel: false).ConfigureAwait(false);
+        }
+
+        ICommandTransportChannel channel;
+        bool ownsCreatedChannel = false;
+        if (_channelFactory is not null)
+        {
+            try
+            {
+                channel = await _channelFactory(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0)
+            {
+                throw new ObjectDisposedException(nameof(YukioriCommandClient));
+            }
+
+            ownsCreatedChannel = true;
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                try
+                {
+                    await channel.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore teardown race.
+                }
+
+                throw new ObjectDisposedException(nameof(YukioriCommandClient));
+            }
+        }
+        else
+        {
+            channel = _injectedChannel ?? throw new InvalidOperationException("No transport channel or channel factory is configured.");
+        }
+
+        var conn = new ConnectionState(Interlocked.Increment(ref _connectionEpoch), channel);
+        lock (_stateLock)
+        {
+            _connection = conn;
+            _sessionInfo = null;
+        }
+
+        conn.ReadLoopTask = Task.Run(() => ReadLoopAsync(conn), CancellationToken.None);
+
+        try
+        {
+            CommandWireResponseFrame response = await SendRequestOnConnectionAsync(
+                conn,
+                CommandWireOps.Hello,
+                new CommandWireHelloRequest(token, _options.ClientName, _options.ClientVersion),
+                cancellationToken).ConfigureAwait(false);
+
+            CommandWireHelloResponse hello = ExtractBody<CommandWireHelloResponse>(response);
+            CommandProtocolVersion version = CommandProtocolVersion.TryParse(hello.ProtocolVersion, out CommandProtocolVersion parsed)
+                ? parsed
+                : CommandProtocolVersion.V1;
+            var sessionInfo = new YukioriSessionInfo(
+                hello.SessionId,
+                version,
+                hello.CallerId,
+                CommandScopeSet.From(hello.GrantedScopes),
+                hello.DocumentId,
+                hello.Revision,
+                hello.LatestEventSequence);
+
+            lock (_stateLock)
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                if (!ReferenceEquals(_connection, conn) || conn.IsClosed)
+                {
+                    throw conn.ClosedReason ?? new YukioriCommandClientException(
+                        CommandWireErrorCodes.TransportClosed,
+                        "IPC transport closed during handshake.",
+                        retryable: true);
+                }
+
+                _sessionInfo = sessionInfo;
+            }
+
+            lock (_revisionGuardLock)
+            {
+                RevisionGuard.ResetForDocument(sessionInfo.DocumentId, sessionInfo.Revision);
+            }
+
+            return sessionInfo;
+        }
+        catch (Exception ex)
+        {
+            await TearDownConnectionCoreAsync(
+                conn,
+                ex,
+                disposeInjectedChannel: ownsCreatedChannel).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task ReconnectAsync(long failedEpoch, CancellationToken cancellationToken)
+    {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        await WaitReconnectLockAsync(linkedCts.Token, cancellationToken).ConfigureAwait(false);
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            if (_channelFactory is null || string.IsNullOrEmpty(_sessionToken))
-                throw new YukioriCommandClientException(CommandWireErrorCodes.TransportClosed, "Client cannot reconnect without a channel factory and token.");
 
-            await TearDownConnectionAsync(
-                new YukioriCommandClientException(CommandWireErrorCodes.TransportClosed, "Reconnecting transport channel.", retryable: true))
-                .ConfigureAwait(false);
+            string? token;
+            lock (_stateLock)
+            {
+                if (_channelFactory is null || string.IsNullOrEmpty(_sessionToken))
+                {
+                    throw new YukioriCommandClientException(
+                        CommandWireErrorCodes.TransportClosed,
+                        "Client cannot reconnect without a channel factory and token.",
+                        retryable: false);
+                }
 
-            await ConnectAndHandshakeCoreAsync(_sessionToken, cancellationToken).ConfigureAwait(false);
+                // Epoch guard: if another concurrent caller already established a newer healthy connection,
+                // reuse it instead of tearing it down.
+                if (_connection is { IsClosed: false } current &&
+                    current.Epoch > failedEpoch &&
+                    _sessionInfo is not null)
+                {
+                    return;
+                }
+
+                token = _sessionToken;
+            }
+
+            await ConnectAndHandshakeCoreLockedAsync(token, linkedCts.Token).ConfigureAwait(false);
         }
         finally
         {
@@ -449,73 +700,137 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         }
     }
 
-    private async Task TearDownConnectionAsync(Exception reason)
+    private async Task TearDownConnectionCoreAsync(
+        ConnectionState? target,
+        Exception reason,
+        bool disposeInjectedChannel)
     {
-        SessionInfo = null;
+        ConnectionState? conn;
+        ICommandTransportChannel? extraInjectedToDispose = null;
 
-        CancellationTokenSource? readCts = Interlocked.Exchange(ref _readCts, null);
-        Task? readLoop = Interlocked.Exchange(ref _readLoopTask, null);
-        ICommandTransportChannel? channel = Interlocked.Exchange(ref _channel, null);
-
-        if (readCts is not null)
+        lock (_stateLock)
         {
+            conn = target ?? _connection;
+            if (conn is not null && ReferenceEquals(_connection, conn))
+            {
+                _connection = null;
+                _sessionInfo = null;
+            }
+            else if (target is null)
+            {
+                _sessionInfo = null;
+            }
+
+            if (disposeInjectedChannel && _injectedChannel is not null)
+            {
+                if (conn is null || !ReferenceEquals(_injectedChannel, conn.Channel))
+                    extraInjectedToDispose = _injectedChannel;
+                _injectedChannel = null;
+            }
+        }
+
+        if (conn is not null)
+        {
+            conn.TryMarkClosed(reason);
+
             try
             {
-                await readCts.CancelAsync().ConfigureAwait(false);
+                await conn.ReadCts.CancelAsync().ConfigureAwait(false);
             }
             catch
             {
                 // Ignore race.
             }
+
+            if (_channelFactory is not null || disposeInjectedChannel)
+            {
+                try
+                {
+                    await conn.Channel.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore teardown error.
+                }
+            }
+
+            if (conn.ReadLoopTask is not null)
+            {
+                try
+                {
+                    await conn.ReadLoopTask.ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Read loop handles errors internally.
+                }
+            }
+
+            conn.ReadCts.Dispose();
+            FailPendingRequestsForEpoch(conn.Epoch, reason);
+            CompleteSubscriptionsForEpoch(conn.Epoch);
         }
 
-        if (channel is not null)
+        if (extraInjectedToDispose is not null)
         {
             try
             {
-                await channel.DisposeAsync().ConfigureAwait(false);
+                await extraInjectedToDispose.DisposeAsync().ConfigureAwait(false);
             }
             catch
             {
                 // Ignore teardown error.
             }
         }
+    }
 
-        if (readLoop is not null)
+    private ConnectionState EnsureAuthenticatedConnection()
+    {
+        lock (_stateLock)
         {
-            try
+            if (_connection is { IsClosed: false } conn && _sessionInfo is not null)
+                return conn;
+
+            if (_sessionToken is null)
             {
-                await readLoop.ConfigureAwait(false);
-            }
-            catch
-            {
-                // Read loop handles errors internally.
+                throw new YukioriCommandClientException(
+                    CommandWireErrorCodes.HandshakeRequired,
+                    "Client must call ConnectAsync before sending requests.");
             }
         }
 
-        readCts?.Dispose();
-        FailAllPendingRequests(reason);
-        CompleteAllSubscriptions();
+        throw new YukioriCommandClientException(
+            CommandWireErrorCodes.TransportClosed,
+            "IPC transport channel is disconnected.",
+            retryable: true);
     }
 
-    private void EnsureAuthenticated()
-    {
-        if (SessionInfo is null || _channel is null)
-            throw new YukioriCommandClientException(CommandWireErrorCodes.HandshakeRequired, "Client must call ConnectAsync before sending requests.");
-    }
+    private static bool IsTransportReconnectError(YukioriCommandClientException ex) =>
+        ex.Retryable &&
+        (string.Equals(ex.ErrorCode, CommandWireErrorCodes.TransportClosed, StringComparison.Ordinal) ||
+         string.Equals(ex.ErrorCode, CommandWireErrorCodes.ServerShuttingDown, StringComparison.Ordinal));
 
-    private async Task<CommandWireResponseFrame> SendRequestAsync<TBody>(
+    private async Task<CommandWireResponseFrame> SendRequestOnConnectionAsync<TBody>(
+        ConnectionState conn,
         string op,
         TBody body,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<CommandWireResponseFrame, long>? onResponseSync = null)
     {
-        ICommandTransportChannel? channel = _channel;
-        if (channel is null)
-            throw new YukioriCommandClientException(CommandWireErrorCodes.TransportClosed, "Transport channel is not connected.", retryable: true);
+        if (conn.ClosedReason is { } closedBefore)
+            throw closedBefore;
 
         string requestId = "req-" + Interlocked.Increment(ref _nextRequestId).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var tcs = new TaskCompletionSource<CommandWireResponseFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingRequests[requestId] = tcs;
+        _pendingRequests[requestId] = new PendingRequest(tcs, conn.Epoch, onResponseSync);
+
+        // Double-check AFTER publishing to _pendingRequests so a concurrent ReadLoopAsync exit
+        // cannot strand this request waiting until RequestTimeout.
+        if (conn.ClosedReason is { } closedAfter)
+        {
+            _pendingRequests.TryRemove(requestId, out _);
+            throw closedAfter;
+        }
 
         try
         {
@@ -530,7 +845,7 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             byte[] bytes = CommandNdjsonFraming.SerializeFrame(frame, _options.MaxFrameBytes);
             try
             {
-                await channel.WriteFrameAsync(bytes, _options.MaxFrameBytes, cancellationToken).ConfigureAwait(false);
+                await conn.Channel.WriteFrameAsync(bytes, _options.MaxFrameBytes, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException)
             {
@@ -548,6 +863,10 @@ public sealed class YukioriCommandClient : IAsyncDisposable
 
             if (winner == timeoutTask)
             {
+                _pendingRequests.TryRemove(requestId, out _);
+                if (tcs.Task.IsFaulted)
+                    _ = tcs.Task.Exception;
+
                 cancellationToken.ThrowIfCancellationRequested();
                 throw new YukioriCommandClientException(
                     CommandWireErrorCodes.Timeout,
@@ -556,6 +875,15 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             }
 
             await timeoutCts.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await timeoutTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when response arrives before timeout.
+            }
+
             CommandWireResponseFrame response = await tcs.Task.ConfigureAwait(false);
             if (!response.Ok)
             {
@@ -572,7 +900,7 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         }
     }
 
-    private async Task ReadLoopAsync(ICommandTransportChannel channel, CancellationToken ct)
+    private async Task ReadLoopAsync(ConnectionState conn)
     {
         Exception terminationReason = new YukioriCommandClientException(
             CommandWireErrorCodes.TransportClosed,
@@ -581,9 +909,9 @@ public sealed class YukioriCommandClient : IAsyncDisposable
 
         try
         {
-            while (!ct.IsCancellationRequested)
+            while (!conn.ReadCts.IsCancellationRequested)
             {
-                CommandNdjsonReadResult result = await channel.ReadFrameAsync(_options.MaxFrameBytes, ct).ConfigureAwait(false);
+                CommandNdjsonReadResult result = await conn.Channel.ReadFrameAsync(_options.MaxFrameBytes, conn.ReadCts.Token).ConfigureAwait(false);
                 if (result.Status == CommandNdjsonReadStatus.EndOfStream)
                     break;
 
@@ -598,7 +926,7 @@ public sealed class YukioriCommandClient : IAsyncDisposable
                     break;
                 }
 
-                DispatchIncomingFrame(result.Utf8Payload!);
+                DispatchIncomingFrame(result.Utf8Payload!, conn);
             }
         }
         catch (OperationCanceledException)
@@ -628,12 +956,26 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         }
         finally
         {
-            FailAllPendingRequests(terminationReason);
-            CompleteAllSubscriptions();
+            // 1. Mark connection closed FIRST so concurrent SendRequest double-checks fail fast.
+            conn.TryMarkClosed(terminationReason);
+
+            // 2. Clear active client connection & session state only if this connection is still active.
+            lock (_stateLock)
+            {
+                if (ReferenceEquals(_connection, conn))
+                {
+                    _connection = null;
+                    _sessionInfo = null;
+                }
+            }
+
+            // 3. Fail pending requests and complete subscriptions scoped strictly to this connection epoch.
+            FailPendingRequestsForEpoch(conn.Epoch, terminationReason);
+            CompleteSubscriptionsForEpoch(conn.Epoch);
         }
     }
 
-    private void DispatchIncomingFrame(byte[] utf8Payload)
+    private void DispatchIncomingFrame(byte[] utf8Payload, ConnectionState conn)
     {
         using JsonDocument doc = JsonDocument.Parse(utf8Payload, new JsonDocumentOptions
         {
@@ -657,14 +999,27 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             if (response is null)
                 return;
 
-            if (!string.IsNullOrEmpty(response.Id) && _pendingRequests.TryRemove(response.Id, out TaskCompletionSource<CommandWireResponseFrame>? tcs))
+            if (!string.IsNullOrEmpty(response.Id) && _pendingRequests.TryRemove(response.Id, out PendingRequest? pending))
             {
-                tcs.TrySetResult(response);
+                if (pending.OnResponseSync is not null)
+                {
+                    try
+                    {
+                        pending.OnResponseSync(response, conn.Epoch);
+                    }
+                    catch (Exception ex)
+                    {
+                        pending.Tcs.TrySetException(ex);
+                        return;
+                    }
+                }
+
+                pending.Tcs.TrySetResult(response);
             }
             else if (string.IsNullOrEmpty(response.Id) && !response.Ok && response.Error is not null)
             {
                 // Uncorrelated transport-level error frame (e.g. HandshakeTimeout or FrameTooLarge).
-                FailAllPendingRequests(YukioriCommandClientException.FromWireError(response.Error));
+                FailPendingRequestsForEpoch(conn.Epoch, YukioriCommandClientException.FromWireError(response.Error));
             }
         }
         else if (string.Equals(type, CommandWireFrameTypes.Event, StringComparison.Ordinal))
@@ -694,34 +1049,31 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         }
     }
 
-    private bool IsDifferentDocument(string documentId)
-    {
-        ProjectRevision? current = RevisionGuard.LastApplied;
-        return current.HasValue && !string.Equals(current.Value.DocumentId, documentId, StringComparison.Ordinal);
-    }
-
     private void UpdateClientRevisionGuard(ProjectRevision revision, bool isSwitchDocument)
     {
-        if (isSwitchDocument)
-            RevisionGuard.ResetForDocument(revision.DocumentId, revision.Revision);
-        else
-            _ = RevisionGuard.TryAccept(revision, allowEqualRevision: true);
-    }
-
-    private void FailAllPendingRequests(Exception exception)
-    {
-        foreach (string key in _pendingRequests.Keys.ToArray())
+        lock (_revisionGuardLock)
         {
-            if (_pendingRequests.TryRemove(key, out TaskCompletionSource<CommandWireResponseFrame>? tcs))
-                tcs.TrySetException(exception);
+            if (isSwitchDocument || !RevisionGuard.LastApplied.HasValue)
+                RevisionGuard.ResetForDocument(revision.DocumentId, revision.Revision);
+            else
+                _ = RevisionGuard.TryAccept(revision, allowEqualRevision: true);
         }
     }
 
-    private void CompleteAllSubscriptions()
+    private void FailPendingRequestsForEpoch(long epoch, Exception exception)
     {
-        foreach (string key in _subscriptions.Keys.ToArray())
+        foreach (KeyValuePair<string, PendingRequest> entry in _pendingRequests)
         {
-            if (_subscriptions.TryRemove(key, out YukioriEventSubscription? sub))
+            if (entry.Value.ConnectionEpoch == epoch && _pendingRequests.TryRemove(entry.Key, out PendingRequest? pending))
+                pending.Tcs.TrySetException(exception);
+        }
+    }
+
+    private void CompleteSubscriptionsForEpoch(long epoch)
+    {
+        foreach (KeyValuePair<string, YukioriEventSubscription> entry in _subscriptions)
+        {
+            if (entry.Value.ConnectionEpoch == epoch && _subscriptions.TryRemove(entry.Key, out YukioriEventSubscription? sub))
                 sub.CompleteChannel();
         }
     }
@@ -736,6 +1088,38 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             throw new YukioriCommandClientException(CommandWireErrorCodes.ProtocolError, $"Server response body could not be parsed as {typeof(T).Name}.");
 
         return parsed;
+    }
+
+    private sealed class ConnectionState
+    {
+        private Exception? _closedReason;
+
+        public ConnectionState(long epoch, ICommandTransportChannel channel)
+        {
+            Epoch = epoch;
+            Channel = channel;
+            ReadCts = new CancellationTokenSource();
+        }
+
+        public long Epoch { get; }
+        public ICommandTransportChannel Channel { get; }
+        public CancellationTokenSource ReadCts { get; }
+        public Task? ReadLoopTask { get; set; }
+        public Exception? ClosedReason => Volatile.Read(ref _closedReason);
+        public bool IsClosed => Volatile.Read(ref _closedReason) is not null;
+
+        public bool TryMarkClosed(Exception reason) =>
+            Interlocked.CompareExchange(ref _closedReason, reason, null) is null;
+    }
+
+    private sealed class PendingRequest(
+        TaskCompletionSource<CommandWireResponseFrame> tcs,
+        long connectionEpoch,
+        Action<CommandWireResponseFrame, long>? onResponseSync)
+    {
+        public TaskCompletionSource<CommandWireResponseFrame> Tcs { get; } = tcs;
+        public long ConnectionEpoch { get; } = connectionEpoch;
+        public Action<CommandWireResponseFrame, long>? OnResponseSync { get; } = onResponseSync;
     }
 }
 
@@ -762,7 +1146,8 @@ public sealed class YukioriEventSubscription : IAsyncDisposable
         long oldestRetainedSequence,
         IReadOnlyList<CommandEvent> replayedEvents,
         bool filterLateRevisions,
-        int bufferCapacity)
+        int bufferCapacity,
+        long connectionEpoch = 0)
     {
         _client = client;
         SubscriptionId = subscriptionId;
@@ -770,6 +1155,7 @@ public sealed class YukioriEventSubscription : IAsyncDisposable
         LatestSequence = latestSequence;
         OldestRetainedSequence = oldestRetainedSequence;
         ReplayedEvents = replayedEvents;
+        ConnectionEpoch = connectionEpoch;
         _filterLateRevisions = filterLateRevisions;
         _channel = Channel.CreateBounded<YukioriEventNotification>(new BoundedChannelOptions(bufferCapacity)
         {
@@ -796,6 +1182,7 @@ public sealed class YukioriEventSubscription : IAsyncDisposable
     public long OldestRetainedSequence { get; }
     public IReadOnlyList<CommandEvent> ReplayedEvents { get; }
     public long DroppedLateOrDuplicateCount => Interlocked.Read(ref _droppedLateOrDuplicateCount);
+    internal long ConnectionEpoch { get; }
 
     internal void PushEvent(CommandEvent evt)
     {

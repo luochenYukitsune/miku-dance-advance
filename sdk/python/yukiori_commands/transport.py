@@ -234,6 +234,7 @@ class NamedPipeTransport(Transport):
     _ERROR_OPERATION_ABORTED = 995
     _WAIT_OBJECT_0 = 0x00000000
     _WAIT_TIMEOUT = 0x00000102
+    _WAIT_FAILED = 0xFFFFFFFF
     _INFINITE = 0xFFFFFFFF
 
     def __init__(self, pipe_name: str, *, connect_timeout_ms: int = 5000) -> None:
@@ -250,15 +251,24 @@ class NamedPipeTransport(Transport):
         self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._configure_win32_signatures()
 
-        full_name = f"\\\\.\\pipe\\{pipe_name}"
-        handle = self._open_pipe_with_wait(full_name, connect_timeout_ms)
-        self._handle: int | None = handle
-        self._close_event: int | None = self._create_event(manual_reset=True)
-        self._read_event: int | None = self._create_event(manual_reset=True)
-        self._write_event: int | None = self._create_event(manual_reset=True)
+        self._handle: int | None = None
+        self._close_event: int | None = None
+        self._read_event: int | None = None
+        self._write_event: int | None = None
+        self._state_lock = threading.Lock()
         self._read_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._closed = False
+
+        full_name = f"\\\\.\\pipe\\{pipe_name}"
+        try:
+            self._handle = self._open_pipe_with_wait(full_name, connect_timeout_ms)
+            self._close_event = self._create_event(manual_reset=True)
+            self._read_event = self._create_event(manual_reset=True)
+            self._write_event = self._create_event(manual_reset=True)
+        except Exception:
+            self.close()
+            raise
 
     def _configure_win32_signatures(self) -> None:
         k32 = self._kernel32
@@ -368,18 +378,32 @@ class NamedPipeTransport(Transport):
         )
 
     def _read_one_byte(self) -> bytes:
-        if self._closed or self._handle is None or self._read_event is None or self._close_event is None:
-            return b""
+        with self._state_lock:
+            if self._closed or self._handle is None or self._read_event is None or self._close_event is None:
+                return b""
+            handle = self._handle
+            read_event = self._read_event
+            close_event = self._close_event
 
         k32 = self._kernel32
-        k32.ResetEvent(self._read_event)
+        k32.ResetEvent(read_event)
         ov = _OVERLAPPED()
-        ov.hEvent = self._read_event
+        ov.hEvent = read_event
         buf = (ctypes.c_ubyte * 1)()
         transferred = wintypes.DWORD(0)
 
-        ok = k32.ReadFile(self._handle, buf, 1, ctypes.byref(transferred), ctypes.byref(ov))
-        if not ok:
+        ok = k32.ReadFile(handle, buf, 1, None, ctypes.byref(ov))
+        if ok:
+            if not k32.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(transferred), False):
+                err = ctypes.get_last_error()
+                if err in (self._ERROR_BROKEN_PIPE, self._ERROR_PIPE_NOT_CONNECTED, self._ERROR_OPERATION_ABORTED):
+                    return b""
+                raise YukioriTransportError(
+                    ERROR_TRANSPORT_CLOSED,
+                    f"NamedPipe GetOverlappedResult(read) failed (Win32 error {err}).",
+                    retryable=True,
+                )
+        else:
             err = ctypes.get_last_error()
             if err in (self._ERROR_BROKEN_PIPE, self._ERROR_PIPE_NOT_CONNECTED, self._ERROR_OPERATION_ABORTED):
                 return b""
@@ -390,13 +414,23 @@ class NamedPipeTransport(Transport):
                     retryable=True,
                 )
 
-            handles = (wintypes.HANDLE * 2)(self._read_event, self._close_event)
+            handles = (wintypes.HANDLE * 2)(read_event, close_event)
             wait_res = k32.WaitForMultipleObjects(2, handles, False, self._INFINITE)
-            if wait_res == self._WAIT_OBJECT_0 + 1:
-                k32.CancelIoEx(self._handle, ctypes.byref(ov))
+            if wait_res != self._WAIT_OBJECT_0:
+                wait_err = ctypes.get_last_error() if wait_res == self._WAIT_FAILED else 0
+                k32.CancelIoEx(handle, ctypes.byref(ov))
+                # Must wait synchronously for the kernel to complete IRP cancellation so `ov`
+                # and `buf` are no longer referenced by kernel I/O before returning or closing handles.
+                k32.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(transferred), True)
+                if wait_res == self._WAIT_FAILED:
+                    raise YukioriTransportError(
+                        ERROR_TRANSPORT_CLOSED,
+                        f"NamedPipe WaitForMultipleObjects(read) failed (Win32 error {wait_err}).",
+                        retryable=True,
+                    )
                 return b""
 
-            if not k32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(transferred), True):
+            if not k32.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(transferred), True):
                 err = ctypes.get_last_error()
                 if err in (self._ERROR_BROKEN_PIPE, self._ERROR_PIPE_NOT_CONNECTED, self._ERROR_OPERATION_ABORTED):
                     return b""
@@ -411,19 +445,25 @@ class NamedPipeTransport(Transport):
         return bytes((buf[0],))
 
     def read_line(self, max_bytes: int = DEFAULT_MAX_FRAME_BYTES) -> bytes | None:
-        if self._closed:
-            return None
-        with self._read_lock:
+        with self._state_lock:
             if self._closed:
                 return None
+        with self._read_lock:
+            with self._state_lock:
+                if self._closed:
+                    return None
             return _read_bounded_line_from_reader(self._read_one_byte, max_bytes)
 
     def write_line(self, data: bytes, max_bytes: int = DEFAULT_MAX_FRAME_BYTES) -> None:
         validated = validate_ndjson_line(data, max_frame_bytes=max_bytes)
         payload = validated + b"\n"
         with self._write_lock:
-            if self._closed or self._handle is None or self._write_event is None or self._close_event is None:
-                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "NamedPipeTransport is closed.", retryable=True)
+            with self._state_lock:
+                if self._closed or self._handle is None or self._write_event is None or self._close_event is None:
+                    raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "NamedPipeTransport is closed.", retryable=True)
+                handle = self._handle
+                write_event = self._write_event
+                close_event = self._close_event
 
             k32 = self._kernel32
             view = memoryview(payload)
@@ -431,15 +471,23 @@ class NamedPipeTransport(Transport):
             total = len(payload)
 
             while offset < total:
-                k32.ResetEvent(self._write_event)
+                k32.ResetEvent(write_event)
                 ov = _OVERLAPPED()
-                ov.hEvent = self._write_event
+                ov.hEvent = write_event
                 chunk = bytes(view[offset:])
                 raw = ctypes.create_string_buffer(chunk, len(chunk))
                 written = wintypes.DWORD(0)
 
-                ok = k32.WriteFile(self._handle, raw, len(chunk), ctypes.byref(written), ctypes.byref(ov))
-                if not ok:
+                ok = k32.WriteFile(handle, raw, len(chunk), None, ctypes.byref(ov))
+                if ok:
+                    if not k32.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(written), False):
+                        err = ctypes.get_last_error()
+                        raise YukioriTransportError(
+                            ERROR_TRANSPORT_CLOSED,
+                            f"NamedPipe GetOverlappedResult(write) failed (Win32 error {err}).",
+                            retryable=True,
+                        )
+                else:
                     err = ctypes.get_last_error()
                     if err != self._ERROR_IO_PENDING:
                         raise YukioriTransportError(
@@ -447,12 +495,26 @@ class NamedPipeTransport(Transport):
                             f"NamedPipe WriteFile failed (Win32 error {err}).",
                             retryable=True,
                         )
-                    handles = (wintypes.HANDLE * 2)(self._write_event, self._close_event)
+                    handles = (wintypes.HANDLE * 2)(write_event, close_event)
                     wait_res = k32.WaitForMultipleObjects(2, handles, False, self._INFINITE)
-                    if wait_res == self._WAIT_OBJECT_0 + 1:
-                        k32.CancelIoEx(self._handle, ctypes.byref(ov))
-                        raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "NamedPipeTransport closed during write.", retryable=True)
-                    if not k32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(written), True):
+                    if wait_res != self._WAIT_OBJECT_0:
+                        wait_err = ctypes.get_last_error() if wait_res == self._WAIT_FAILED else 0
+                        k32.CancelIoEx(handle, ctypes.byref(ov))
+                        # Must wait synchronously for the kernel to complete IRP cancellation so `ov`
+                        # and `raw` are no longer referenced by kernel I/O before raising or closing handles.
+                        k32.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(written), True)
+                        if wait_res == self._WAIT_FAILED:
+                            raise YukioriTransportError(
+                                ERROR_TRANSPORT_CLOSED,
+                                f"NamedPipe WaitForMultipleObjects(write) failed (Win32 error {wait_err}).",
+                                retryable=True,
+                            )
+                        raise YukioriTransportError(
+                            ERROR_TRANSPORT_CLOSED,
+                            "NamedPipeTransport closed during write.",
+                            retryable=True,
+                        )
+                    if not k32.GetOverlappedResult(handle, ctypes.byref(ov), ctypes.byref(written), True):
                         err = ctypes.get_last_error()
                         raise YukioriTransportError(
                             ERROR_TRANSPORT_CLOSED,
@@ -465,20 +527,35 @@ class NamedPipeTransport(Transport):
                 offset += written.value
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        k32 = self._kernel32
-        if self._close_event is not None:
-            k32.SetEvent(self._close_event)
-        if self._handle is not None:
-            k32.CancelIoEx(self._handle, None)
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            close_event = self._close_event
+            handle = self._handle
 
-        # Wait briefly for any active read/write calls to exit before closing OS handles.
+        k32 = self._kernel32
+        if close_event is not None:
+            k32.SetEvent(close_event)
+        if handle is not None:
+            k32.CancelIoEx(handle, None)
+
+        # Wait for any active read/write calls to finish cancelling and release their locks
+        # before closing OS handles, preventing native UAF or handle-reuse races.
         with self._read_lock:
             with self._write_lock:
-                for attr in ("_handle", "_read_event", "_write_event", "_close_event"):
-                    h = getattr(self, attr)
+                with self._state_lock:
+                    handles_to_close = (
+                        self._handle,
+                        self._read_event,
+                        self._write_event,
+                        self._close_event,
+                    )
+                    self._handle = None
+                    self._read_event = None
+                    self._write_event = None
+                    self._close_event = None
+
+                for h in handles_to_close:
                     if h is not None:
-                        setattr(self, attr, None)
                         k32.CloseHandle(h)

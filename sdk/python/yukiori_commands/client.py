@@ -56,7 +56,13 @@ from .transport import Transport
 
 
 class _PendingRequest:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        conn_id: int,
+        on_response_sync: Callable[[dict[str, Any], int], None] | None = None,
+    ) -> None:
+        self.conn_id = conn_id
+        self.on_response_sync = on_response_sync
         self.event = threading.Event()
         self.response: dict[str, Any] | None = None
         self.error: Exception | None = None
@@ -84,8 +90,10 @@ class EventSubscription:
         *,
         filter_late_revisions: bool = True,
         buffer_capacity: int = 128,
+        conn_id: int = 0,
     ) -> None:
         self._client = client
+        self._conn_id = conn_id
         self.subscription_id = subscription_id
         self.snapshot_resync_required = snapshot_resync_required
         self.latest_sequence = latest_sequence
@@ -98,6 +106,7 @@ class EventSubscription:
         self._dropped_late_or_duplicate_count = 0
         self._lock = threading.Lock()
         self._closed = False
+        self._sentinel_seen = False
 
         for evt in replayed_events:
             if evt.sequence > self._last_accepted_sequence:
@@ -112,7 +121,8 @@ class EventSubscription:
         with self._lock:
             return self._dropped_late_or_duplicate_count
 
-    def _enqueue_item(self, item: EventNotification | None) -> None:
+    def _enqueue_item_locked(self, item: EventNotification | None) -> None:
+        """Enqueues an item while holding ``self._lock`` so sentinel ordering cannot race."""
         try:
             self._queue.put_nowait(item)
         except queue.Full:
@@ -120,16 +130,13 @@ class EventSubscription:
                 self._queue.get_nowait()
             except queue.Empty:
                 pass
-            try:
-                self._queue.put_nowait(item)
-            except queue.Full:
-                pass
+            self._queue.put_nowait(item)
 
     def _push_event(self, evt: CommandEvent) -> None:
-        if self._closed:
-            return
-        if self._filter_late_revisions:
-            with self._lock:
+        with self._lock:
+            if self._closed:
+                return
+            if self._filter_late_revisions:
                 if evt.sequence <= self._last_accepted_sequence:
                     self._dropped_late_or_duplicate_count += 1
                     return
@@ -145,7 +152,9 @@ class EventSubscription:
                         return
                 self._last_accepted_sequence = evt.sequence
 
-        self._enqueue_item(EventNotification(subscription_id=self.subscription_id, is_resync_required=False, event=evt))
+            self._enqueue_item_locked(
+                EventNotification(subscription_id=self.subscription_id, is_resync_required=False, event=evt)
+            )
 
     def _push_resync(
         self,
@@ -153,45 +162,57 @@ class EventSubscription:
         latest_sequence: int | None,
         oldest_retained_sequence: int | None,
     ) -> None:
-        if self._closed:
-            return
-        self._enqueue_item(
-            EventNotification(
-                subscription_id=self.subscription_id,
-                is_resync_required=True,
-                event=None,
-                resync_reason=reason,
-                latest_sequence=latest_sequence,
-                oldest_retained_sequence=oldest_retained_sequence,
+        with self._lock:
+            if self._closed:
+                return
+            self._enqueue_item_locked(
+                EventNotification(
+                    subscription_id=self.subscription_id,
+                    is_resync_required=True,
+                    event=None,
+                    resync_reason=reason,
+                    latest_sequence=latest_sequence,
+                    oldest_retained_sequence=oldest_retained_sequence,
+                )
             )
-        )
 
-    def _complete(self) -> None:
-        self._closed = True
-        self._enqueue_item(None)
+    def _complete(self) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            self._closed = True
+            self._enqueue_item_locked(None)
+            return True
 
     def get(self, timeout: float | None = None) -> EventNotification | None:
         """Blocks until the next live notification arrives, or returns None once the subscription closes."""
+        with self._lock:
+            if self._sentinel_seen:
+                return None
         try:
-            return self._queue.get(timeout=timeout)
+            item = self._queue.get(timeout=timeout)
         except queue.Empty as exc:
             raise YukioriTransportError(
                 ERROR_TIMEOUT,
                 "Timed out waiting for next event notification.",
                 retryable=True,
             ) from exc
+        if item is None:
+            with self._lock:
+                self._sentinel_seen = True
+            return None
+        return item
 
     def __iter__(self) -> Iterator[EventNotification]:
         while True:
-            item = self._queue.get()
+            item = self.get(timeout=None)
             if item is None:
                 return
             yield item
 
     def close(self) -> None:
-        if self._closed:
+        if not self._complete():
             return
-        self._complete()
         self._client._unsubscribe_internal(self.subscription_id)
 
     def __enter__(self) -> EventSubscription:
@@ -232,7 +253,8 @@ class YukioriCommandClient:
         if max_idempotent_retry_attempts < 0:
             raise ValueError("max_idempotent_retry_attempts cannot be negative.")
 
-        self._transport: Transport | None = transport
+        self._injected_transport: Transport | None = transport
+        self._transport: Transport | None = None
         self._transport_factory = transport_factory
         self._client_name = client_name
         self._client_version = client_version
@@ -243,31 +265,51 @@ class YukioriCommandClient:
 
         self._state_lock = threading.Lock()
         self._reconnect_lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._revision_lock = threading.Lock()
         self._pending: dict[str, _PendingRequest] = {}
         self._subscriptions: dict[str, EventSubscription] = {}
         self._reader_thread: threading.Thread | None = None
+        self._connection_id = 0
+        self._active_conn_id = 0
+        self._last_disconnect_error: Exception | None = None
         self._next_request_id = 0
         self._session_token: str | None = None
         self._session_info: SessionInfo | None = None
         self._closed = False
         self.revision_guard = LateResponseGuard()
 
+    def __repr__(self) -> str:
+        return (
+            f"YukioriCommandClient(client_name={self._client_name!r}, "
+            f"connected={self.is_connected}, token=[REDACTED])"
+        )
+
     @property
     def session_info(self) -> SessionInfo | None:
-        return self._session_info
+        with self._state_lock:
+            return self._session_info
 
     @property
     def is_connected(self) -> bool:
-        return not self._closed and self._session_info is not None and self._transport is not None
+        with self._state_lock:
+            return (
+                not self._closed
+                and self._active_conn_id != 0
+                and self._transport is not None
+                and self._session_info is not None
+            )
 
     def connect(self, token: str) -> SessionInfo:
         """Connects the underlying transport (if using a factory) and completes ``hello`` handshake."""
-        if self._closed:
-            raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is already closed.")
         if not token or not token.strip():
             raise ValueError("Session authentication token must not be empty.")
-        self._session_token = token
-        return self._connect_and_handshake(token)
+        with self._reconnect_lock:
+            with self._state_lock:
+                if self._closed:
+                    raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is already closed.", retryable=False)
+                self._session_token = token
+            return self._connect_and_handshake_locked(token)
 
     def submit(
         self,
@@ -280,8 +322,9 @@ class YukioriCommandClient:
         requested_scopes: Sequence[str] | None = None,
     ) -> CommandReceipt:
         """Submits a command envelope with automatic UUID generation and optional idempotent retry."""
-        if self._closed:
-            raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is closed.")
+        with self._state_lock:
+            if self._closed:
+                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is closed.", retryable=False)
         if not command_name or not command_name.strip():
             raise ValueError("command_name must not be empty.")
 
@@ -302,20 +345,34 @@ class YukioriCommandClient:
         last_error: Exception | None = None
 
         for attempt in range(max_attempts):
+            with self._state_lock:
+                attempt_conn_id = self._active_conn_id or self._connection_id
             try:
                 self._ensure_authenticated()
+                with self._state_lock:
+                    attempt_conn_id = self._active_conn_id or self._connection_id
                 resp = self._send_request(OP_COMMAND_SUBMIT, body)
                 receipt = _parse_receipt(resp)
                 if receipt.succeeded and receipt.document_id is not None and receipt.revision is not None:
                     self._update_revision_guard(
                         ProjectRevision(receipt.document_id, receipt.revision),
-                        is_switch_document=self._is_different_document(receipt.document_id),
+                        is_switch_document=(command_name == "scene.new"),
                     )
                 return receipt
-            except YukioriCommandError as exc:
-                if exc.retryable and self._transport_factory is not None and attempt + 1 < max_attempts:
+            except YukioriTransportError as exc:
+                if (
+                    exc.retryable
+                    and exc.code == ERROR_TRANSPORT_CLOSED
+                    and self._transport_factory is not None
+                    and attempt + 1 < max_attempts
+                ):
                     last_error = exc
-                    self._reconnect()
+                    try:
+                        self._reconnect(attempt_conn_id)
+                    except YukioriTransportError as reconnect_exc:
+                        last_error = reconnect_exc
+                        if not reconnect_exc.retryable:
+                            raise
                     continue
                 raise
 
@@ -373,22 +430,53 @@ class YukioriCommandClient:
         body: dict[str, Any] = {}
         if last_seen_sequence is not None:
             body["lastSeenSequence"] = last_seen_sequence
-        resp = self._send_request(OP_EVENTS_SUBSCRIBE, body)
-        sub_id = str(resp["subscriptionId"])
-        replayed = tuple(_parse_event(e) for e in resp.get("replayedEvents", ()))
-        sub = EventSubscription(
-            self,
-            sub_id,
-            bool(resp["snapshotResyncRequired"]),
-            int(resp["latestSequence"]),
-            int(resp["oldestRetainedSequence"]),
-            replayed,
-            filter_late_revisions=filter_late_revisions,
-            buffer_capacity=self._event_buffer_capacity,
-        )
-        with self._state_lock:
-            self._subscriptions[sub_id] = sub
-        return sub
+
+        created_sub: list[EventSubscription] = []
+
+        def _register_subscription_sync(frame: dict[str, Any], conn_id: int) -> None:
+            if not frame.get("ok", False):
+                return
+            resp_body = frame.get("body")
+            if not isinstance(resp_body, dict):
+                raise YukioriProtocolError(
+                    ERROR_PROTOCOL_ERROR,
+                    "IPC response for 'events.subscribe' did not contain an object body.",
+                )
+            sub_id = str(resp_body["subscriptionId"])
+            replayed = tuple(_parse_event(e) for e in resp_body.get("replayedEvents", ()))
+            sub = EventSubscription(
+                self,
+                sub_id,
+                bool(resp_body["snapshotResyncRequired"]),
+                int(resp_body["latestSequence"]),
+                int(resp_body["oldestRetainedSequence"]),
+                replayed,
+                filter_late_revisions=filter_late_revisions,
+                buffer_capacity=self._event_buffer_capacity,
+                conn_id=conn_id,
+            )
+            # Register synchronously on the reader thread BEFORE reading the next frame
+            # so immediate live event or resync_required pushes are never lost.
+            with self._state_lock:
+                if self._active_conn_id == conn_id and not self._closed:
+                    self._subscriptions[sub_id] = sub
+                else:
+                    sub._complete()
+            created_sub.append(sub)
+
+        try:
+            _ = self._send_request(OP_EVENTS_SUBSCRIBE, body, on_response_sync=_register_subscription_sync)
+        except Exception:
+            if created_sub:
+                created_sub[0].close()
+            raise
+
+        if not created_sub:
+            raise YukioriProtocolError(
+                ERROR_PROTOCOL_ERROR,
+                "IPC response for 'events.subscribe' did not register a subscription.",
+            )
+        return created_sub[0]
 
     def ping(self) -> PingResponse:
         self._ensure_authenticated()
@@ -891,12 +979,36 @@ class YukioriCommandClient:
     # ==================== Lifecycle & Transport Plumbing ====================
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        self._teardown_connection(
-            YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client was closed.", retryable=False)
-        )
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._session_token = None
+            active_transport = self._transport
+            injected_transport = self._injected_transport
+
+        # Unblock any in-flight read or handshake immediately before acquiring _reconnect_lock.
+        for t in (active_transport, injected_transport):
+            if t is not None:
+                try:
+                    t.close()
+                except Exception:
+                    pass
+
+        with self._reconnect_lock:
+            self._teardown_connection_locked(
+                YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client was closed.", retryable=False),
+                target_conn_id=None,
+                close_transport=True,
+            )
+            with self._state_lock:
+                extra = self._injected_transport
+                self._injected_transport = None
+            if extra is not None:
+                try:
+                    extra.close()
+                except Exception:
+                    pass
 
     def __enter__(self) -> YukioriCommandClient:
         return self
@@ -904,59 +1016,155 @@ class YukioriCommandClient:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
-    def _connect_and_handshake(self, token: str) -> SessionInfo:
-        if self._transport is None:
-            if self._transport_factory is None:
-                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "No transport or transport_factory configured.")
-            self._transport = self._transport_factory()
+    def _connect_and_handshake_locked(self, token: str) -> SessionInfo:
+        with self._state_lock:
+            if self._closed:
+                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is already closed.", retryable=False)
+            has_existing = self._active_conn_id != 0 or self._transport is not None
 
-        transport = self._transport
-        self._reader_thread = threading.Thread(
-            target=self._read_loop,
-            args=(transport,),
-            name="yukiori-ipc-reader",
-            daemon=True,
-        )
-        self._reader_thread.start()
-
-        resp = self._send_request(
-            OP_HELLO,
-            {
-                "token": token,
-                "clientName": self._client_name,
-                "clientVersion": self._client_version,
-            },
-        )
-        info = SessionInfo(
-            session_id=str(resp["sessionId"]),
-            protocol_version=str(resp["protocolVersion"]),
-            caller_id=str(resp["callerId"]),
-            granted_scopes=tuple(str(s) for s in resp.get("grantedScopes", ())),
-            document_id=str(resp["documentId"]),
-            revision=int(resp["revision"]),
-            latest_event_sequence=int(resp["latestEventSequence"]),
-        )
-        self._session_info = info
-        self.revision_guard.reset_for_document(info.document_id, info.revision)
-        return info
-
-    def _reconnect(self) -> None:
-        with self._reconnect_lock:
-            if self._closed or self._transport_factory is None or not self._session_token:
-                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Cannot reconnect without a transport_factory and token.")
-            self._teardown_connection(
-                YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Reconnecting IPC transport.", retryable=True)
+        if has_existing:
+            self._teardown_connection_locked(
+                YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Replacing previous IPC connection.", retryable=True),
+                target_conn_id=None,
+                close_transport=(self._transport_factory is not None),
             )
-            self._connect_and_handshake(self._session_token)
 
-    def _teardown_connection(self, reason: Exception) -> None:
-        self._session_info = None
-        transport = self._transport
-        self._transport = None
-        reader = self._reader_thread
-        self._reader_thread = None
+        owns_created_transport = False
+        if self._transport_factory is not None:
+            transport = self._transport_factory()
+            owns_created_transport = True
+        else:
+            if self._injected_transport is None:
+                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "No transport or transport_factory configured.", retryable=False)
+            transport = self._injected_transport
 
-        if transport is not None:
+        with self._state_lock:
+            if self._closed:
+                should_close = True
+            else:
+                should_close = False
+                self._connection_id += 1
+                conn_id = self._connection_id
+                self._active_conn_id = conn_id
+                self._transport = transport
+                self._session_info = None
+                self._last_disconnect_error = None
+                reader = threading.Thread(
+                    target=self._read_loop,
+                    args=(transport, conn_id),
+                    name=f"yukiori-ipc-reader-{conn_id}",
+                    daemon=True,
+                )
+                self._reader_thread = reader
+
+        if should_close:
+            try:
+                transport.close()
+            except Exception:
+                pass
+            raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client was closed during connect.", retryable=False)
+
+        reader.start()
+
+        try:
+            resp = self._send_request(
+                OP_HELLO,
+                {
+                    "token": token,
+                    "clientName": self._client_name,
+                    "clientVersion": self._client_version,
+                },
+                expected_conn_id=conn_id,
+                allow_unauthenticated=True,
+            )
+            info = SessionInfo(
+                session_id=str(resp["sessionId"]),
+                protocol_version=str(resp["protocolVersion"]),
+                caller_id=str(resp["callerId"]),
+                granted_scopes=tuple(str(s) for s in resp.get("grantedScopes", ())),
+                document_id=str(resp["documentId"]),
+                revision=int(resp["revision"]),
+                latest_event_sequence=int(resp["latestEventSequence"]),
+            )
+            with self._state_lock:
+                if self._closed or self._active_conn_id != conn_id:
+                    raise YukioriTransportError(
+                        ERROR_TRANSPORT_CLOSED,
+                        "IPC transport closed during handshake.",
+                        retryable=True,
+                    )
+                self._session_info = info
+            with self._revision_lock:
+                self.revision_guard.reset_for_document(info.document_id, info.revision)
+            return info
+        except Exception as exc:
+            self._teardown_connection_locked(
+                exc,
+                target_conn_id=conn_id,
+                close_transport=owns_created_transport or True,
+            )
+            raise
+
+    def _reconnect(self, failed_conn_id: int) -> None:
+        with self._reconnect_lock:
+            with self._state_lock:
+                if self._closed or self._transport_factory is None or not self._session_token:
+                    raise YukioriTransportError(
+                        ERROR_TRANSPORT_CLOSED,
+                        "Cannot reconnect without a transport_factory and token.",
+                        retryable=False,
+                    )
+                # Generation guard: if another concurrent thread already established a newer
+                # healthy connection, reuse it instead of tearing it down.
+                if (
+                    self._active_conn_id > failed_conn_id
+                    and self._transport is not None
+                    and self._session_info is not None
+                ):
+                    return
+                token = self._session_token
+
+            self._teardown_connection_locked(
+                YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Reconnecting IPC transport.", retryable=True),
+                target_conn_id=None,
+                close_transport=True,
+            )
+            self._connect_and_handshake_locked(token)
+
+    def _teardown_connection_locked(
+        self,
+        reason: Exception,
+        *,
+        target_conn_id: int | None,
+        close_transport: bool,
+    ) -> None:
+        pending_to_fail: list[_PendingRequest] = []
+        subs_to_complete: list[EventSubscription] = []
+        with self._state_lock:
+            conn_id = target_conn_id if target_conn_id is not None else self._active_conn_id
+            transport: Transport | None = None
+            reader: threading.Thread | None = None
+
+            if target_conn_id is None or self._active_conn_id == target_conn_id:
+                self._active_conn_id = 0
+                self._session_info = None
+                transport = self._transport
+                self._transport = None
+                reader = self._reader_thread
+                self._reader_thread = None
+
+            if conn_id != 0:
+                for req_id in [k for k, v in self._pending.items() if v.conn_id == conn_id]:
+                    pending_to_fail.append(self._pending.pop(req_id))
+                for sub_id in [k for k, v in self._subscriptions.items() if v._conn_id == conn_id]:
+                    subs_to_complete.append(self._subscriptions.pop(sub_id))
+            elif target_conn_id is None:
+                pending_to_fail = list(self._pending.values())
+                self._pending.clear()
+                subs_to_complete = list(self._subscriptions.values())
+                self._subscriptions.clear()
+
+        if transport is not None and close_transport:
             try:
                 transport.close()
             except Exception:
@@ -965,35 +1173,71 @@ class YukioriCommandClient:
         if reader is not None and reader is not threading.current_thread():
             reader.join(timeout=2.0)
 
-        self._fail_all_pending(reason)
-        self._complete_all_subscriptions()
+        for pending in pending_to_fail:
+            pending.set_error(reason)
+        for sub in subs_to_complete:
+            sub._complete()
 
     def _ensure_authenticated(self) -> None:
-        if self._session_info is None or self._transport is None:
-            raise YukioriCommandError(
-                ERROR_HANDSHAKE_REQUIRED,
-                "Client must call connect(token) before sending requests.",
-            )
+        with self._state_lock:
+            if self._closed:
+                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is closed.", retryable=False)
+            if self._active_conn_id != 0 and self._transport is not None and self._session_info is not None:
+                return
+            if self._session_token is None:
+                raise YukioriCommandError(
+                    ERROR_HANDSHAKE_REQUIRED,
+                    "Client must call connect(token) before sending requests.",
+                )
+        raise YukioriTransportError(
+            ERROR_TRANSPORT_CLOSED,
+            "IPC transport is disconnected.",
+            retryable=True,
+        )
 
     def _unsubscribe_internal(self, subscription_id: str) -> None:
         with self._state_lock:
             self._subscriptions.pop(subscription_id, None)
-        if self._closed or self._transport is None or self._session_info is None:
-            return
+            if self._closed or self._active_conn_id == 0 or self._transport is None or self._session_info is None:
+                return
         try:
             self._send_request(OP_EVENTS_UNSUBSCRIBE, {"subscriptionId": subscription_id})
         except Exception:
             pass
 
-    def _send_request(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        transport = self._transport
-        if transport is None:
-            raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "IPC transport is not connected.", retryable=True)
-
-        pending = _PendingRequest()
+    def _send_request(
+        self,
+        op: str,
+        body: dict[str, Any],
+        *,
+        expected_conn_id: int | None = None,
+        allow_unauthenticated: bool = False,
+        on_response_sync: Callable[[dict[str, Any], int], None] | None = None,
+    ) -> dict[str, Any]:
         with self._state_lock:
+            if self._closed:
+                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is closed.", retryable=False)
+            if not allow_unauthenticated and self._session_info is None:
+                if self._session_token is None:
+                    raise YukioriCommandError(
+                        ERROR_HANDSHAKE_REQUIRED,
+                        "Client must call connect(token) before sending requests.",
+                    )
+                raise YukioriTransportError(
+                    ERROR_TRANSPORT_CLOSED,
+                    "IPC transport is disconnected.",
+                    retryable=True,
+                )
+            transport = self._transport
+            conn_id = self._active_conn_id
+            if transport is None or conn_id == 0:
+                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "IPC transport is not connected.", retryable=True)
+            if expected_conn_id is not None and conn_id != expected_conn_id:
+                raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "IPC transport connection changed.", retryable=True)
+
             self._next_request_id += 1
             req_id = f"req-{self._next_request_id}"
+            pending = _PendingRequest(conn_id, on_response_sync)
             self._pending[req_id] = pending
 
         try:
@@ -1005,7 +1249,8 @@ class YukioriCommandClient:
                 "body": body,
             }
             encoded = encode_ndjson_frame(frame, max_frame_bytes=self._max_frame_bytes)
-            transport.write_line(encoded, max_bytes=self._max_frame_bytes)
+            with self._write_lock:
+                transport.write_line(encoded, max_bytes=self._max_frame_bytes)
 
             if not pending.event.wait(timeout=self._request_timeout):
                 raise YukioriTransportError(
@@ -1039,7 +1284,7 @@ class YukioriCommandClient:
             with self._state_lock:
                 self._pending.pop(req_id, None)
 
-    def _read_loop(self, transport: Transport) -> None:
+    def _read_loop(self, transport: Transport, conn_id: int) -> None:
         reason: Exception = YukioriTransportError(
             ERROR_TRANSPORT_CLOSED,
             "IPC transport closed by remote peer.",
@@ -1051,14 +1296,43 @@ class YukioriCommandClient:
                 if raw_line is None:
                     break
                 frame = decode_ndjson_frame(raw_line, max_frame_bytes=self._max_frame_bytes)
-                self._dispatch_frame(frame)
+                self._dispatch_frame(frame, conn_id)
         except Exception as exc:
             reason = exc
         finally:
-            self._fail_all_pending(reason)
-            self._complete_all_subscriptions()
+            pending_to_fail: list[_PendingRequest] = []
+            subs_to_complete: list[EventSubscription] = []
+            should_close_transport = False
 
-    def _dispatch_frame(self, frame: dict[str, Any]) -> None:
+            with self._state_lock:
+                if self._active_conn_id == conn_id:
+                    self._active_conn_id = 0
+                    self._transport = None
+                    self._session_info = None
+                    self._last_disconnect_error = reason
+                    if self._reader_thread is threading.current_thread():
+                        self._reader_thread = None
+                    should_close_transport = True
+
+                # Only fail/complete entries owned by THIS connection generation so a late-exiting
+                # reader thread can never disrupt a newly established connection.
+                for req_id in [k for k, v in self._pending.items() if v.conn_id == conn_id]:
+                    pending_to_fail.append(self._pending.pop(req_id))
+                for sub_id in [k for k, v in self._subscriptions.items() if v._conn_id == conn_id]:
+                    subs_to_complete.append(self._subscriptions.pop(sub_id))
+
+            if should_close_transport:
+                try:
+                    transport.close()
+                except Exception:
+                    pass
+
+            for pending in pending_to_fail:
+                pending.set_error(reason)
+            for sub in subs_to_complete:
+                sub._complete()
+
+    def _dispatch_frame(self, frame: dict[str, Any], conn_id: int) -> None:
         frame_type = frame.get("type")
         if frame_type == FRAME_TYPE_RESPONSE:
             req_id = frame.get("id")
@@ -1066,16 +1340,23 @@ class YukioriCommandClient:
                 with self._state_lock:
                     pending = self._pending.pop(req_id, None)
                 if pending is not None:
+                    if pending.on_response_sync is not None:
+                        try:
+                            pending.on_response_sync(frame, conn_id)
+                        except Exception as exc:
+                            pending.set_error(exc)
+                            return
                     pending.set_response(frame)
             elif not frame.get("ok", False) and isinstance(frame.get("error"), dict):
                 err = frame["error"]
-                self._fail_all_pending(
+                self._fail_pending_for_conn(
+                    conn_id,
                     YukioriCommandError(
                         str(err.get("code", ERROR_PROTOCOL_ERROR)),
                         str(err.get("message", "Uncorrelated server error.")),
                         retryable=bool(err.get("retryable", False)),
                         details=err.get("details"),
-                    )
+                    ),
                 )
         elif frame_type == FRAME_TYPE_EVENT:
             sub_id = frame.get("subscriptionId")
@@ -1099,29 +1380,18 @@ class YukioriCommandClient:
                     frame.get("oldestRetainedSequence"),
                 )
 
-    def _is_different_document(self, document_id: str) -> bool:
-        last = self.revision_guard.last_applied
-        return last is not None and last.document_id != document_id
-
     def _update_revision_guard(self, revision: ProjectRevision, *, is_switch_document: bool) -> None:
-        if is_switch_document:
-            self.revision_guard.reset_for_document(revision.document_id, revision.revision)
-        else:
-            self.revision_guard.try_accept(revision, allow_equal_revision=True)
+        with self._revision_lock:
+            if is_switch_document or self.revision_guard.last_applied is None:
+                self.revision_guard.reset_for_document(revision.document_id, revision.revision)
+            else:
+                self.revision_guard.try_accept(revision, allow_equal_revision=True)
 
-    def _fail_all_pending(self, reason: Exception) -> None:
+    def _fail_pending_for_conn(self, conn_id: int, reason: Exception) -> None:
         with self._state_lock:
-            pending_items = list(self._pending.values())
-            self._pending.clear()
+            pending_items = [self._pending.pop(k) for k, v in list(self._pending.items()) if v.conn_id == conn_id]
         for pending in pending_items:
             pending.set_error(reason)
-
-    def _complete_all_subscriptions(self) -> None:
-        with self._state_lock:
-            subs = list(self._subscriptions.values())
-            self._subscriptions.clear()
-        for sub in subs:
-            sub._complete()
 
 
 def _compact_dict(**kwargs: Any) -> dict[str, Any]:

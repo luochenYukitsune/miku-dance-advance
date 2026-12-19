@@ -241,6 +241,261 @@ public sealed class YukioriCommandClientTests
         Assert.Contains(recorded, r => r.CommandName == "export.run" && r.CanonicalPayload.Contains("\"mediaKind\":\"PngImage\"", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Client_SubscribeEvents_ReceivesImmediateFirstEventAndResyncWithoutRaceLoss()
+    {
+        // C-1 regression: server emits subscribe response immediately followed by live event + resync_required
+        // in the same write burst. Client must register subscription synchronously before reading the next frame.
+        for (int round = 0; round < 10; round++)
+        {
+            (StreamCommandTransportChannel clientCh, StreamCommandTransportChannel serverCh) = InMemoryCommandTransportListener.CreateConnectedPair();
+            await using var _ = serverCh;
+            string subId = $"sub-immediate-{round}";
+
+            Task serverTask = Task.Run(async () =>
+            {
+                CommandNdjsonReadResult helloRaw = await serverCh.ReadFrameAsync(cancellationToken: Ct);
+                using JsonDocument helloDoc = JsonDocument.Parse(helloRaw.Utf8Payload!);
+                string helloId = helloDoc.RootElement.GetProperty("id").GetString()!;
+                await WriteJsonAsync(serverCh, new
+                {
+                    type = "response",
+                    id = helloId,
+                    ok = true,
+                    body = new
+                    {
+                        sessionId = $"s-c1-{round}",
+                        protocolVersion = "1.0",
+                        callerId = "c-c1",
+                        grantedScopes = new[] { "scene.read" },
+                        documentId = "doc-c1",
+                        revision = 0,
+                        latestEventSequence = 0
+                    }
+                }, Ct);
+
+                CommandNdjsonReadResult subRaw = await serverCh.ReadFrameAsync(cancellationToken: Ct);
+                using JsonDocument subDoc = JsonDocument.Parse(subRaw.Utf8Payload!);
+                string subReqId = subDoc.RootElement.GetProperty("id").GetString()!;
+
+                // Write subscribe response, first live event, and resync_required back-to-back with zero delay.
+                await WriteJsonAsync(serverCh, new
+                {
+                    type = "response",
+                    id = subReqId,
+                    ok = true,
+                    body = new
+                    {
+                        subscriptionId = subId,
+                        snapshotResyncRequired = false,
+                        latestSequence = 0,
+                        oldestRetainedSequence = 0,
+                        replayedEvents = Array.Empty<object>()
+                    }
+                }, Ct);
+                await PushEventAsync(serverCh, subId, 1, "doc-c1", 1, "Apply", Ct);
+                await WriteJsonAsync(serverCh, new
+                {
+                    type = "event",
+                    subscriptionId = subId,
+                    kind = "resync_required",
+                    resyncReason = "Immediate overflow",
+                    latestSequence = 2,
+                    oldestRetainedSequence = 2
+                }, Ct);
+
+                // Handle subsequent events.unsubscribe cleanly so sub.DisposeAsync() returns immediately.
+                CommandNdjsonReadResult unsubRaw = await serverCh.ReadFrameAsync(cancellationToken: Ct);
+                if (unsubRaw.Status == CommandNdjsonReadStatus.Frame)
+                {
+                    using JsonDocument unsubDoc = JsonDocument.Parse(unsubRaw.Utf8Payload!);
+                    string unsubId = unsubDoc.RootElement.GetProperty("id").GetString()!;
+                    await WriteJsonAsync(serverCh, new
+                    {
+                        type = "response",
+                        id = unsubId,
+                        ok = true,
+                        body = new { subscriptionId = subId, removed = true }
+                    }, Ct);
+                }
+            }, Ct);
+
+            await using var client = new YukioriCommandClient(clientCh);
+            await client.ConnectAsync("tok", Ct);
+            await using YukioriEventSubscription sub = await client.SubscribeEventsAsync(cancellationToken: Ct);
+
+            var received = new List<YukioriEventNotification>();
+            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            readCts.CancelAfter(TimeSpan.FromSeconds(5));
+            await foreach (YukioriEventNotification note in sub.ReadAllAsync(readCts.Token))
+            {
+                received.Add(note);
+                if (received.Count == 2)
+                    break;
+            }
+
+            Assert.Equal(2, received.Count);
+            Assert.False(received[0].IsResyncRequired);
+            Assert.Equal(1, received[0].Event!.Sequence);
+            Assert.True(received[1].IsResyncRequired);
+            Assert.Equal(2, received[1].LatestSequence);
+
+            await sub.DisposeAsync();
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        }
+    }
+
+    [Fact]
+    public async Task Client_ConcurrentReconnect_EpochGuardPreventsStorm_AndHandshakeFailureAndDisposeCleanUp()
+    {
+        // Part 1 (C-2): Two concurrent SubmitAsync calls failing on the same epoch trigger only ONE reconnect.
+        string token = CommandSessionToken.Generate();
+        using var coordinator = new UnifiedCommandCoordinator(
+            new DelegateTarget((ctx, _) => ValueTask.FromResult(new CommandTargetOutcome($"{{\"id\":\"{ctx.Envelope.CommandId}\"}}"))),
+            new ProjectRevisionState("doc-c2", 0));
+        await using var listener = new DropBothFirstSessionSubmitsListener();
+        var auth = new TokenCommandSessionAuthenticator(token, new CommandSessionPrincipal("caller-c2", CommandScopeSet.Of("scene.write")));
+        await using var server = new CommandIpcServer(coordinator, listener, auth);
+        await server.StartAsync(Ct);
+
+        int factoryCalls = 0;
+        await using var client = new YukioriCommandClient(
+            _ =>
+            {
+                Interlocked.Increment(ref factoryCalls);
+                return ValueTask.FromResult<ICommandTransportChannel>(listener.ConnectClient());
+            },
+            new YukioriCommandClientOptions { MaxIdempotentRetryAttempts = 2 });
+
+        await client.ConnectAsync(token, Ct);
+        Assert.Equal(1, Volatile.Read(ref factoryCalls));
+
+        Task<CommandResultEnvelope> t1 = client.SubmitAsync("scene.c2a", "{}", commandId: "c2-a", cancellationToken: Ct);
+        Task<CommandResultEnvelope> t2 = client.SubmitAsync("scene.c2b", "{}", commandId: "c2-b", cancellationToken: Ct);
+        CommandResultEnvelope[] results = await Task.WhenAll(t1, t2).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        Assert.All(results, static r => Assert.True(r.Succeeded));
+        // Exactly 2 channels total (initial + single shared reconnect), proving epoch guard stopped reconnect storm.
+        Assert.Equal(2, Volatile.Read(ref factoryCalls));
+
+        // Part 2 (C-2): Handshake failure disposes factory-created channel and leaves client disconnected.
+        int createdDisposed = 0;
+        await using var failClient = new YukioriCommandClient(
+            _ => ValueTask.FromResult<ICommandTransportChannel>(
+                new DisposeTrackingChannel(listener.ConnectClient(), () => Interlocked.Increment(ref createdDisposed))));
+
+        YukioriCommandClientException authEx = await Assert.ThrowsAsync<YukioriCommandClientException>(() =>
+            failClient.ConnectAsync("wrong-token", Ct));
+        Assert.Equal(CommandWireErrorCodes.Unauthorized, authEx.ErrorCode);
+        Assert.False(failClient.IsConnected);
+        Assert.Equal(1, Volatile.Read(ref createdDisposed));
+
+        // Part 3 (C-2): DisposeAsync during blocked channelFactory does not throw ObjectDisposedException
+        // and disposes late-returning channel cleanly without leaking an orphan read loop.
+        var factoryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFactory = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int lateChannelDisposed = 0;
+
+        var slowClient = new YukioriCommandClient(async _ =>
+        {
+            factoryEntered.TrySetResult();
+            await releaseFactory.Task.ConfigureAwait(false);
+            return new DisposeTrackingChannel(listener.ConnectClient(), () => Interlocked.Increment(ref lateChannelDisposed));
+        });
+
+        Task connectTask = slowClient.ConnectAsync(token, Ct);
+        await factoryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        Task disposeTask = slowClient.DisposeAsync().AsTask();
+        releaseFactory.TrySetResult();
+
+        await Assert.ThrowsAnyAsync<Exception>(() => connectTask.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.False(slowClient.IsConnected);
+        Assert.Equal(1, Volatile.Read(ref lateChannelDisposed));
+    }
+
+    [Fact]
+    public async Task Client_ReadLoopExit_MarksDisconnectedFailsFastAndAllowsIdleReconnect()
+    {
+        // Part 1 (C-3): EOF from peer marks IsConnected=false, SessionInfo=null, and fails next request
+        // immediately with TransportClosed instead of hanging for the full 30s RequestTimeout.
+        (StreamCommandTransportChannel clientCh, StreamCommandTransportChannel serverCh) = InMemoryCommandTransportListener.CreateConnectedPair();
+        Task serverHandshake = Task.Run(async () =>
+        {
+            CommandNdjsonReadResult helloRaw = await serverCh.ReadFrameAsync(cancellationToken: Ct);
+            using JsonDocument helloDoc = JsonDocument.Parse(helloRaw.Utf8Payload!);
+            string helloId = helloDoc.RootElement.GetProperty("id").GetString()!;
+            await WriteJsonAsync(serverCh, new
+            {
+                type = "response",
+                id = helloId,
+                ok = true,
+                body = new
+                {
+                    sessionId = "s-c3",
+                    protocolVersion = "1.0",
+                    callerId = "c-c3",
+                    grantedScopes = new[] { "scene.read" },
+                    documentId = "doc-c3",
+                    revision = 0,
+                    latestEventSequence = 0
+                }
+            }, Ct);
+        }, Ct);
+
+        await using var singleClient = new YukioriCommandClient(
+            clientCh,
+            new YukioriCommandClientOptions { RequestTimeout = TimeSpan.FromSeconds(30) });
+
+        await singleClient.ConnectAsync("tok", Ct);
+        await serverHandshake.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.True(singleClient.IsConnected);
+
+        // Close server side while client is idle.
+        await serverCh.DisposeAsync();
+        await WaitUntilAsync(() => !singleClient.IsConnected, Ct);
+        Assert.Null(singleClient.SessionInfo);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        YukioriCommandClientException ex = await Assert.ThrowsAsync<YukioriCommandClientException>(() =>
+            singleClient.PingAsync(Ct));
+        sw.Stop();
+        Assert.Equal(CommandWireErrorCodes.TransportClosed, ex.ErrorCode);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Expected fast failure, took {sw.Elapsed}.");
+
+        // Part 2 (C-3): Factory-backed client auto-reconnects on SubmitAsync after an idle server restart.
+        string token = CommandSessionToken.Generate();
+        using var coordinator = new UnifiedCommandCoordinator(
+            new DelegateTarget((_, _) => ValueTask.FromResult(new CommandTargetOutcome("{\"ok\":true}"))),
+            new ProjectRevisionState("doc-c3-reconn", 0));
+        await using var listener = new InMemoryCommandTransportListener();
+        var auth = new TokenCommandSessionAuthenticator(token, new CommandSessionPrincipal("caller-c3", CommandScopeSet.Of("scene.write")));
+        await using var server = new CommandIpcServer(coordinator, listener, auth);
+        await server.StartAsync(Ct);
+
+        StreamCommandTransportChannel? firstChannel = null;
+        await using var reconnClient = new YukioriCommandClient(
+            _ =>
+            {
+                StreamCommandTransportChannel ch = listener.ConnectClient();
+                firstChannel ??= ch;
+                return ValueTask.FromResult<ICommandTransportChannel>(ch);
+            },
+            new YukioriCommandClientOptions { MaxIdempotentRetryAttempts = 1 });
+
+        await reconnClient.ConnectAsync(token, Ct);
+        Assert.True(reconnClient.IsConnected);
+
+        // Force idle disconnect on first channel.
+        await firstChannel!.DisposeAsync();
+        await WaitUntilAsync(() => !reconnClient.IsConnected, Ct);
+
+        CommandResultEnvelope submitted = await reconnClient.SubmitAsync("scene.after_idle_drop", "{}", cancellationToken: Ct);
+        Assert.True(submitted.Succeeded);
+        Assert.True(reconnClient.IsConnected);
+    }
+
     private static ValueTask WriteJsonAsync<T>(StreamCommandTransportChannel ch, T frame, CancellationToken ct) =>
         ch.WriteFrameAsync(CommandNdjsonFraming.SerializeFrame(frame), cancellationToken: ct);
 
@@ -311,6 +566,96 @@ public sealed class YukioriCommandClientTests
 
                 await inner.WriteFrameAsync(utf8LineWithoutNewline, maxFrameBytes, cancellationToken).ConfigureAwait(false);
             }
+
+            public ValueTask CloseAsync(CancellationToken cancellationToken = default) => inner.CloseAsync(cancellationToken);
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken ct)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!predicate())
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("Condition was not satisfied within timeout.");
+            await Task.Delay(10, ct);
+        }
+    }
+
+    private sealed class DisposeTrackingChannel(ICommandTransportChannel inner, Action onDispose) : ICommandTransportChannel
+    {
+        private int _disposed;
+        public string TransportKind => inner.TransportKind;
+        public string EndpointDescription => inner.EndpointDescription;
+
+        public ValueTask<CommandNdjsonReadResult> ReadFrameAsync(int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default) =>
+            inner.ReadFrameAsync(maxFrameBytes, cancellationToken);
+
+        public ValueTask WriteFrameAsync(ReadOnlyMemory<byte> utf8LineWithoutNewline, int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default) =>
+            inner.WriteFrameAsync(utf8LineWithoutNewline, maxFrameBytes, cancellationToken);
+
+        public ValueTask CloseAsync(CancellationToken cancellationToken = default) => DisposeAsync();
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                onDispose();
+            await inner.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private sealed class DropBothFirstSessionSubmitsListener : ICommandTransportListener
+    {
+        private readonly InMemoryCommandTransportListener _inner = new("memory://drop-concurrent-reconnect");
+        private int _sessionCount;
+        private int _firstSessionSubmitsSeen;
+        private readonly TaskCompletionSource _bothSeen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string TransportKind => _inner.TransportKind;
+        public string EndpointDescription => _inner.EndpointDescription;
+        public StreamCommandTransportChannel ConnectClient() => _inner.ConnectClient();
+
+        public async ValueTask<ICommandTransportChannel?> AcceptAsync(CancellationToken cancellationToken = default)
+        {
+            ICommandTransportChannel? ch = await _inner.AcceptAsync(cancellationToken).ConfigureAwait(false);
+            if (ch is null)
+                return null;
+            int idx = Interlocked.Increment(ref _sessionCount);
+            return idx == 1 ? new DropAfterTwoSubmitsChannel(ch, this) : ch;
+        }
+
+        public ValueTask DisposeAsync() => _inner.DisposeAsync();
+
+        private sealed class DropAfterTwoSubmitsChannel(ICommandTransportChannel inner, DropBothFirstSessionSubmitsListener owner) : ICommandTransportChannel
+        {
+            public string TransportKind => inner.TransportKind;
+            public string EndpointDescription => inner.EndpointDescription;
+
+            public async ValueTask<CommandNdjsonReadResult> ReadFrameAsync(int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default)
+            {
+                CommandNdjsonReadResult res = await inner.ReadFrameAsync(maxFrameBytes, cancellationToken).ConfigureAwait(false);
+                if (res.Status == CommandNdjsonReadStatus.Frame &&
+                    Encoding.UTF8.GetString(res.Utf8Payload!).Contains("\"op\":\"command.submit\"", StringComparison.Ordinal))
+                {
+                    if (Interlocked.Increment(ref owner._firstSessionSubmitsSeen) >= 2)
+                    {
+                        owner._bothSeen.TrySetResult();
+                        await inner.DisposeAsync().ConfigureAwait(false);
+                        return CommandNdjsonReadResult.EndOfStream;
+                    }
+
+                    // Wait briefly for the second concurrent submit to also be in flight before dropping the channel.
+                    await Task.WhenAny(owner._bothSeen.Task, Task.Delay(500, cancellationToken)).ConfigureAwait(false);
+                    await inner.DisposeAsync().ConfigureAwait(false);
+                    return CommandNdjsonReadResult.EndOfStream;
+                }
+
+                return res;
+            }
+
+            public ValueTask WriteFrameAsync(ReadOnlyMemory<byte> utf8LineWithoutNewline, int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default) =>
+                inner.WriteFrameAsync(utf8LineWithoutNewline, maxFrameBytes, cancellationToken);
 
             public ValueTask CloseAsync(CancellationToken cancellationToken = default) => inner.CloseAsync(cancellationToken);
             public ValueTask DisposeAsync() => inner.DisposeAsync();

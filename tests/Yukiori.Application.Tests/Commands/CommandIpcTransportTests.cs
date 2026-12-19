@@ -162,7 +162,7 @@ public sealed class CommandIpcTransportTests
         // 2. Idle connection before hello times out deterministically when FakeTimeProvider advances.
         await using (StreamCommandTransportChannel idle = listener.ConnectClient())
         {
-            await WaitUntilAsync(() => server.ActiveSessionCount == 1, Ct);
+            await WaitUntilAsync(() => server.ActiveSessionCount == 1 && fakeTime.ActiveTimerCount >= 1, Ct);
             fakeTime.Advance(TimeSpan.FromSeconds(6));
 
             JsonDocument timeoutFrame = await ReadJsonAsync(idle, Ct);
@@ -479,6 +479,209 @@ public sealed class CommandIpcTransportTests
         await server.StopAsync(Ct);
     }
 
+    [Fact]
+    public async Task Server_ShutdownDuringIdleHandshake_DoesNotEmitHandshakeTimeout_AndForceCancelInterruptsStuckTimeoutWrite()
+    {
+        // Part 1 (B-1): Shutdown while a client is idle before hello must NOT emit HandshakeTimeout.
+        var fakeTime = new TestFakeTimeProvider(new DateTimeOffset(2026, 12, 19, 2, 0, 0, TimeSpan.Zero));
+        string token = CommandSessionToken.Generate();
+        using var coordinator = new UnifiedCommandCoordinator(new EchoTarget(), new ProjectRevisionState("doc-b1", 0), timeProvider: fakeTime);
+        await using var listener = new InMemoryCommandTransportListener();
+        var auth = new TokenCommandSessionAuthenticator(token, new CommandSessionPrincipal("caller-b1", CommandScopeSet.Of("scene.read")));
+        await using var server = new CommandIpcServer(
+            coordinator,
+            listener,
+            auth,
+            new CommandIpcServerOptions
+            {
+                HandshakeTimeout = TimeSpan.FromSeconds(30),
+                ShutdownDrainTimeout = TimeSpan.FromSeconds(5),
+                TimeProvider = fakeTime
+            });
+
+        await server.StartAsync(Ct);
+        await using (StreamCommandTransportChannel idle = listener.ConnectClient())
+        {
+            await WaitUntilAsync(() => server.ActiveSessionCount == 1 && fakeTime.ActiveTimerCount >= 1, Ct);
+            await server.StopAsync(Ct);
+
+            CommandNdjsonReadResult eof = await idle.ReadFrameAsync(cancellationToken: Ct);
+            Assert.Equal(CommandNdjsonReadStatus.EndOfStream, eof.Status);
+            Assert.Equal(0, server.ActiveSessionCount);
+        }
+
+        // Part 2 (B-1): A blocked write during HandshakeTimeout must honor ForceCancel on ShutdownDrainTimeout.
+        var fakeTime2 = new TestFakeTimeProvider(new DateTimeOffset(2026, 12, 19, 3, 0, 0, TimeSpan.Zero));
+        using var coordinator2 = new UnifiedCommandCoordinator(new EchoTarget(), new ProjectRevisionState("doc-b1b", 0), timeProvider: fakeTime2);
+        await using var blockingListener = new BlockingServerWriteListener(matchAnyWrite: true, releaseOnDispose: false);
+        await using var server2 = new CommandIpcServer(
+            coordinator2,
+            blockingListener,
+            auth,
+            new CommandIpcServerOptions
+            {
+                HandshakeTimeout = TimeSpan.FromSeconds(5),
+                ShutdownDrainTimeout = TimeSpan.FromSeconds(2),
+                TimeProvider = fakeTime2
+            });
+
+        await server2.StartAsync(Ct);
+        await using StreamCommandTransportChannel stuckPeer = blockingListener.ConnectClient();
+        await WaitUntilAsync(() => server2.ActiveSessionCount == 1 && fakeTime2.ActiveTimerCount >= 1, Ct);
+
+        blockingListener.BlockNextEventWrite();
+        fakeTime2.Advance(TimeSpan.FromSeconds(6));
+        await blockingListener.EventWriteBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        Task stopTask = server2.StopAsync(Ct);
+        await WaitUntilAsync(() => fakeTime2.ActiveTimerCount >= 1, Ct);
+        fakeTime2.Advance(TimeSpan.FromSeconds(3));
+
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Equal(0, server2.ActiveSessionCount);
+        Assert.True(blockingListener.BlockedWriteWasCancelled);
+    }
+
+    [Fact]
+    public async Task Server_CommandSubmit_RejectsMissingRequiredFields_AndPreventsCrossCallerCompletedTrackerPollution()
+    {
+        string tokenA = CommandSessionToken.Generate();
+        string tokenB = CommandSessionToken.Generate();
+        var ledger = new CommandIdempotencyLedger(maxCompletedEntries: 1);
+        using var coordinator = new UnifiedCommandCoordinator(new EchoTarget(), new ProjectRevisionState("doc-b2", 0), ledger: ledger);
+        await using var listener = new InMemoryCommandTransportListener();
+        var auth = new TokenCommandSessionAuthenticator(
+        [
+            (tokenA, new CommandSessionPrincipal("caller-A", CommandScopeSet.Of("scene.write"))),
+            (tokenB, new CommandSessionPrincipal("caller-B", CommandScopeSet.Of("scene.write")))
+        ]);
+
+        await using var server = new CommandIpcServer(coordinator, listener, auth);
+        await server.StartAsync(Ct);
+
+        // 1. Missing/whitespace required fields return InvalidEnvelope without crashing the session.
+        await using (StreamCommandTransportChannel raw = listener.ConnectClient())
+        {
+            await WriteRawJsonAsync(raw, $"{{\"type\":\"request\",\"id\":\"h\",\"op\":\"hello\",\"protocolVersion\":\"1.0\",\"body\":{{\"token\":\"{tokenA}\"}}}}", Ct);
+            JsonDocument helloResp = await ReadJsonAsync(raw, Ct);
+            Assert.True(helloResp.RootElement.GetProperty("ok").GetBoolean());
+
+            await WriteRawJsonAsync(raw, "{\"type\":\"request\",\"id\":\"s1\",\"op\":\"command.submit\",\"protocolVersion\":\"1.0\",\"body\":{\"commandName\":\"op.1\",\"payload\":{}}}", Ct);
+            JsonDocument s1 = await ReadJsonAsync(raw, Ct);
+            Assert.False(s1.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(CommandWireErrorCodes.InvalidEnvelope, s1.RootElement.GetProperty("error").GetProperty("code").GetString());
+
+            await WriteRawJsonAsync(raw, "{\"type\":\"request\",\"id\":\"s2\",\"op\":\"command.submit\",\"protocolVersion\":\"1.0\",\"body\":{\"commandId\":\"cmd-x\",\"payload\":{}}}", Ct);
+            JsonDocument s2 = await ReadJsonAsync(raw, Ct);
+            Assert.False(s2.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(CommandWireErrorCodes.InvalidEnvelope, s2.RootElement.GetProperty("error").GetProperty("code").GetString());
+
+            await WriteRawJsonAsync(raw, "{\"type\":\"request\",\"id\":\"s3\",\"op\":\"command.submit\",\"protocolVersion\":\"1.0\",\"body\":{\"commandId\":\"cmd-y\",\"commandName\":\"op.1\",\"documentId\":\"   \",\"payload\":{}}}", Ct);
+            JsonDocument s3 = await ReadJsonAsync(raw, Ct);
+            Assert.False(s3.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(CommandWireErrorCodes.InvalidEnvelope, s3.RootElement.GetProperty("error").GetProperty("code").GetString());
+
+            // Session remains healthy after invalid envelopes.
+            await WriteRawJsonAsync(raw, "{\"type\":\"request\",\"id\":\"p1\",\"op\":\"ping\",\"protocolVersion\":\"1.0\",\"body\":{}}", Ct);
+            JsonDocument p1 = await ReadJsonAsync(raw, Ct);
+            Assert.True(p1.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        // 2. Cross-caller submit collision must not pollute _completedTracker for caller-B.
+        await using var clientA = new YukioriCommandClient(listener.ConnectClient());
+        await using var clientB = new YukioriCommandClient(listener.ConnectClient());
+        await clientA.ConnectAsync(tokenA, Ct);
+        await clientB.ConnectAsync(tokenB, Ct);
+
+        CommandResultEnvelope resA = await clientA.SubmitAsync("op.a", "{}", commandId: "cmd-owned", cancellationToken: Ct);
+        Assert.True(resA.Succeeded);
+
+        // caller-B attempts to submit the same commandId (rejected by coordinator as Unauthorized).
+        CommandResultEnvelope resB = await clientB.SubmitAsync("op.a", "{}", commandId: "cmd-owned", cancellationToken: Ct);
+        Assert.False(resB.Succeeded);
+        Assert.Equal(CommandErrorCode.Unauthorized, resB.Error!.Code);
+
+        // Evict cmd-owned from the 1-entry ledger.
+        CommandResultEnvelope resEvict = await clientA.SubmitAsync("op.evict", "{}", commandId: "cmd-evict", cancellationToken: Ct);
+        Assert.True(resEvict.Succeeded);
+
+        // Owner caller-A observes Pruned; non-owner caller-B MUST observe NotFound (never Pruned).
+        CommandReceiptLookupResult lookupA = await clientA.GetReceiptAsync("cmd-owned", Ct);
+        Assert.False(lookupA.Found);
+        Assert.True(lookupA.Pruned);
+        Assert.Equal(CommandWireReceiptStatuses.Pruned, lookupA.Status);
+
+        CommandReceiptLookupResult lookupB = await clientB.GetReceiptAsync("cmd-owned", Ct);
+        Assert.False(lookupB.Found);
+        Assert.False(lookupB.Pruned);
+        Assert.Equal(CommandWireReceiptStatuses.NotFound, lookupB.Status);
+    }
+
+    [Fact]
+    public async Task Server_ConcurrentStopAsyncAndDisposeAsync_SingleFlightDoesNotDoubleDisposeOrPrematurelyForceCancel()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int commandCancelled = 0;
+
+        var target = new DelegateCommandTarget(async (ctx, ct) =>
+        {
+            entered.TrySetResult();
+            try
+            {
+                await release.Task.WaitAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Exchange(ref commandCancelled, 1);
+                throw;
+            }
+
+            return new CommandTargetOutcome("{\"singleFlight\":true}");
+        });
+
+        string token = CommandSessionToken.Generate();
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc-b3", 0));
+        await using var listener = new CountingDisposeListener();
+        var auth = new TokenCommandSessionAuthenticator(token, new CommandSessionPrincipal("caller-b3", CommandScopeSet.Of("scene.write")));
+        await using var server = new CommandIpcServer(
+            coordinator,
+            listener,
+            auth,
+            new CommandIpcServerOptions { ShutdownDrainTimeout = TimeSpan.FromSeconds(10) });
+
+        await server.StartAsync(Ct);
+        await using var client = new YukioriCommandClient(listener.ConnectClient());
+        await client.ConnectAsync(token, Ct);
+
+        Task<CommandResultEnvelope> submitTask = client.SubmitAsync("scene.slow", "{}", cancellationToken: Ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        // Start primary graceful stop.
+        Task stop1 = server.StopAsync(Ct);
+
+        // Concurrent StopAsync with an already-cancelled token must cancel ONLY its own wait,
+        // NOT prematurely ForceCancel the in-flight command or double-dispose the listener.
+        using var cancelledCts = new CancellationTokenSource();
+        cancelledCts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => server.StopAsync(cancelledCts.Token));
+
+        // Concurrent DisposeAsync joins the same single-flight shutdown task.
+        Task disposeTask = server.DisposeAsync().AsTask();
+
+        await Task.Delay(50, Ct);
+        Assert.Equal(0, Volatile.Read(ref commandCancelled));
+
+        release.TrySetResult();
+        CommandResultEnvelope result = await submitTask.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.True(result.Succeeded);
+        Assert.Equal("{\"singleFlight\":true}", result.ResultJson);
+
+        await Task.WhenAll(stop1, disposeTask).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Equal(1, listener.DisposeCount);
+        Assert.Equal(0, server.ActiveSessionCount);
+    }
+
     private static ValueTask WriteRawJsonAsync(StreamCommandTransportChannel channel, string json, CancellationToken ct) =>
         channel.WriteFrameAsync(Encoding.UTF8.GetBytes(json), cancellationToken: ct);
 
@@ -526,12 +729,16 @@ public sealed class CommandIpcTransportTests
             ValueTask.CompletedTask;
     }
 
-    private sealed class BlockingServerWriteListener : ICommandTransportListener
+    private sealed class BlockingServerWriteListener(bool matchAnyWrite = false, bool releaseOnDispose = true) : ICommandTransportListener
     {
         private readonly InMemoryCommandTransportListener _inner = new("memory://blocking-test");
+        private readonly bool _matchAnyWrite = matchAnyWrite;
+        private readonly bool _releaseOnDispose = releaseOnDispose;
         private volatile bool _blockNextEventWrite;
+        private int _blockedWriteCancelled;
         private TaskCompletionSource _releaseWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource EventWriteBlocked { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool BlockedWriteWasCancelled => Volatile.Read(ref _blockedWriteCancelled) != 0;
 
         public string TransportKind => _inner.TransportKind;
         public string EndpointDescription => _inner.EndpointDescription;
@@ -559,7 +766,8 @@ public sealed class CommandIpcTransportTests
 
         public ValueTask DisposeAsync()
         {
-            ReleaseBlockedWrite();
+            if (_releaseOnDispose)
+                ReleaseBlockedWrite();
             return _inner.DisposeAsync();
         }
 
@@ -573,11 +781,20 @@ public sealed class CommandIpcTransportTests
 
             public async ValueTask WriteFrameAsync(ReadOnlyMemory<byte> utf8LineWithoutNewline, int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default)
             {
-                if (owner._blockNextEventWrite && Encoding.UTF8.GetString(utf8LineWithoutNewline.Span).Contains("\"type\":\"event\"", StringComparison.Ordinal))
+                if (owner._blockNextEventWrite &&
+                    (owner._matchAnyWrite || Encoding.UTF8.GetString(utf8LineWithoutNewline.Span).Contains("\"type\":\"event\"", StringComparison.Ordinal)))
                 {
                     owner._blockNextEventWrite = false;
                     owner.EventWriteBlocked.TrySetResult();
-                    await owner._releaseWrite.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await owner._releaseWrite.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        Interlocked.Exchange(ref owner._blockedWriteCancelled, 1);
+                        throw;
+                    }
                 }
 
                 await inner.WriteFrameAsync(utf8LineWithoutNewline, maxFrameBytes, cancellationToken).ConfigureAwait(false);
@@ -588,6 +805,26 @@ public sealed class CommandIpcTransportTests
         }
     }
 
+    private sealed class CountingDisposeListener : ICommandTransportListener
+    {
+        private readonly InMemoryCommandTransportListener _inner = new("memory://counting-dispose");
+        private int _disposeCount;
+
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public string TransportKind => _inner.TransportKind;
+        public string EndpointDescription => _inner.EndpointDescription;
+        public StreamCommandTransportChannel ConnectClient() => _inner.ConnectClient();
+
+        public ValueTask<ICommandTransportChannel?> AcceptAsync(CancellationToken cancellationToken = default) =>
+            _inner.AcceptAsync(cancellationToken);
+
+        public ValueTask DisposeAsync()
+        {
+            Interlocked.Increment(ref _disposeCount);
+            return _inner.DisposeAsync();
+        }
+    }
+
     internal sealed class TestFakeTimeProvider : TimeProvider
     {
         private readonly Lock _lock = new();
@@ -595,6 +832,17 @@ public sealed class CommandIpcTransportTests
         private DateTimeOffset _utcNow;
 
         public TestFakeTimeProvider(DateTimeOffset startUtc) => _utcNow = startUtc;
+
+        public int ActiveTimerCount
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _timers.Count(static t => !t.Disposed && t.DueAtUtc.HasValue);
+                }
+            }
+        }
 
         public override DateTimeOffset GetUtcNow()
         {

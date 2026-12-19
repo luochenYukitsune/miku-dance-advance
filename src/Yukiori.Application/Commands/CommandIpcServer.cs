@@ -76,6 +76,7 @@ public sealed class CommandIpcServer : IAsyncDisposable
     private readonly Lock _lifecycleLock = new();
     private CancellationTokenSource? _acceptCts;
     private Task? _acceptLoopTask;
+    private Task? _stopTask;
     private int _state; // 0 = created, 1 = running, 2 = stopping, 3 = stopped
     private int _activeSubscriptions;
     private long _totalAcceptedSessions;
@@ -123,27 +124,38 @@ public sealed class CommandIpcServer : IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken = default)
+    public Task StopAsync(CancellationToken cancellationToken = default)
     {
-        CancellationTokenSource? acceptCts;
-        Task? acceptLoop;
+        Task stopTask;
 
         lock (_lifecycleLock)
         {
-            if (_state == 0)
-            {
-                _state = 3;
-                return;
-            }
-
             if (_state == 3)
-                return;
+                return Task.CompletedTask;
 
-            _state = 2;
-            acceptCts = _acceptCts;
-            acceptLoop = _acceptLoopTask;
+            if (_state == 2)
+            {
+                // Single-flight shutdown: concurrent callers join the in-progress shutdown task
+                // without re-entering teardown or prematurely force-cancelling active sessions.
+                stopTask = _stopTask!;
+            }
+            else
+            {
+                CancellationTokenSource? acceptCts = _state == 1 ? _acceptCts : null;
+                Task? acceptLoop = _state == 1 ? _acceptLoopTask : null;
+                _state = 2;
+                _stopTask = StopCoreAsync(acceptCts, acceptLoop);
+                stopTask = _stopTask;
+            }
         }
 
+        return cancellationToken.CanBeCanceled
+            ? stopTask.WaitAsync(cancellationToken)
+            : stopTask;
+    }
+
+    private async Task StopCoreAsync(CancellationTokenSource? acceptCts, Task? acceptLoop)
+    {
         try
         {
             if (acceptCts is not null)
@@ -192,12 +204,20 @@ public sealed class CommandIpcServer : IAsyncDisposable
             {
                 if (_options.ShutdownDrainTimeout > TimeSpan.Zero)
                 {
-                    using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    using var drainCts = new CancellationTokenSource();
                     Task delayTask = DelayAsync(_options.ShutdownDrainTimeout, _timeProvider, drainCts.Token);
                     Task completed = await Task.WhenAny(allDone, delayTask).ConfigureAwait(false);
                     if (completed == allDone)
                     {
                         await drainCts.CancelAsync().ConfigureAwait(false);
+                        try
+                        {
+                            await delayTask.ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // Expected when drain finishes before timeout.
+                        }
                     }
                     else
                     {
@@ -447,14 +467,32 @@ public sealed class CommandIpcServer : IAsyncDisposable
                     Task winner = await Task.WhenAny(readTask, timeoutTask).ConfigureAwait(false);
                     if (winner == timeoutTask)
                     {
+                        bool timedOut = timeoutTask.IsCompletedSuccessfully
+                            && !handshakeCts.IsCancellationRequested
+                            && !_readLoopCts.IsCancellationRequested
+                            && !_forceCancelCts.IsCancellationRequested;
+
                         await handshakeCts.CancelAsync().ConfigureAwait(false);
-                        await SendErrorAsync(
-                            string.Empty,
-                            new CommandWireError(
-                                CommandWireErrorCodes.HandshakeTimeout,
-                                "IPC session handshake timed out before completing authentication.",
-                                Retryable: true),
-                            CancellationToken.None).ConfigureAwait(false);
+
+                        if (timedOut)
+                        {
+                            try
+                            {
+                                await SendErrorAsync(
+                                    string.Empty,
+                                    new CommandWireError(
+                                        CommandWireErrorCodes.HandshakeTimeout,
+                                        "IPC session handshake timed out before completing authentication.",
+                                        Retryable: true),
+                                    _forceCancelCts.Token).ConfigureAwait(false);
+                            }
+                            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+                            {
+                                // Peer disconnected or forced shutdown interrupted timeout response write.
+                            }
+                        }
+
+                        await ConvergeAbandonedReadTaskAsync(readTask).ConfigureAwait(false);
                         return false;
                     }
 
@@ -549,6 +587,45 @@ public sealed class CommandIpcServer : IAsyncDisposable
             finally
             {
                 await timerCancelCts.CancelAsync().ConfigureAwait(false);
+                try
+                {
+                    await timeoutTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected when handshake completes or shuts down before timer fires.
+                }
+            }
+        }
+
+        private async Task ConvergeAbandonedReadTaskAsync(Task<CommandNdjsonReadResult> readTask)
+        {
+            if (!readTask.IsCompleted)
+            {
+                try
+                {
+                    await _channel.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Ignore teardown race when unblocking an abandoned read.
+                }
+            }
+
+            try
+            {
+                await readTask.WaitAsync(_forceCancelCts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (!readTask.IsCompleted)
+                {
+                    _ = readTask.ContinueWith(
+                        static t => _ = t.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
             }
         }
 
@@ -651,6 +728,33 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 return;
             }
 
+            if (string.IsNullOrWhiteSpace(submit.CommandId))
+            {
+                await SendErrorAsync(
+                    request.Id,
+                    new CommandWireError(CommandWireErrorCodes.InvalidEnvelope, "Field 'commandId' is required."),
+                    commandCt).ConfigureAwait(false);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(submit.CommandName))
+            {
+                await SendErrorAsync(
+                    request.Id,
+                    new CommandWireError(CommandWireErrorCodes.InvalidEnvelope, "Field 'commandName' is required."),
+                    commandCt).ConfigureAwait(false);
+                return;
+            }
+
+            if (submit.DocumentId is not null && string.IsNullOrWhiteSpace(submit.DocumentId))
+            {
+                await SendErrorAsync(
+                    request.Id,
+                    new CommandWireError(CommandWireErrorCodes.InvalidEnvelope, "Field 'documentId' cannot be whitespace when provided."),
+                    commandCt).ConfigureAwait(false);
+                return;
+            }
+
             CommandSessionPrincipal principal = _principal!;
             if (!principal.TryResolveEffectiveScopes(submit.RequestedScopes, out CommandScopeSet effectiveScopes, out CommandError? scopeError))
             {
@@ -686,12 +790,17 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 await SendErrorAsync(
                     request.Id,
                     new CommandWireError(CommandWireErrorCodes.ServerShuttingDown, "Command coordinator is shutting down.", Retryable: true),
-                    CancellationToken.None).ConfigureAwait(false);
+                    commandCt).ConfigureAwait(false);
                 return;
             }
 
-            if (_server._coordinator.Ledger.TryGetState(envelope.CommandId, out CommandLedgerEntryState state) &&
-                state == CommandLedgerEntryState.Completed)
+            if (!string.IsNullOrWhiteSpace(envelope.CommandId) &&
+                _server._coordinator.TryGetCompletedReceipt(
+                    envelope.CommandId,
+                    principal.CallerId,
+                    principal.GrantedScopes,
+                    out _,
+                    out _))
             {
                 _server._completedTracker.RecordCompleted(principal.CallerId, envelope.CommandId);
             }
