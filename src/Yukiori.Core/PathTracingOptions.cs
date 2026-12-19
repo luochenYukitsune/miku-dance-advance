@@ -158,10 +158,45 @@ public sealed record PathTracingHistoryKey(
             CameraCutKey: options.CameraCutKey)
         {
             VertexRevision = scene.VertexRevision,
+            InteractiveDownsampled = options.Interactive && options.EffectiveSamplesPerFrame < options.SamplesPerFrame,
         };
     }
 
     internal SceneVertexRevision? VertexRevision { get; init; }
+
+    /// <summary>True when this frame was requested under interactive preview downsampling
+    /// (<see cref="PathTracingOptions.EffectiveSamplesPerFrame"/> &lt; <see cref="PathTracingOptions.SamplesPerFrame"/>).</summary>
+    public bool InteractiveDownsampled { get; init; }
+
+    public const string EmptySceneResetReason = "EmptyScene";
+    public const string InteractiveSampleUpgradeResetReason = "InteractiveSampleUpgrade";
+
+    /// <summary>True when progressive accumulation is active on non-empty geometry and has not yet
+    /// reached <paramref name="maxAccumulatedFrames"/>.</summary>
+    public static bool CanContinueProgressiveAccumulation(
+        bool active,
+        bool progressiveAccumulation,
+        int accumulatedFrames,
+        int maxAccumulatedFrames,
+        string? historyResetReason) =>
+        active
+        && progressiveAccumulation
+        && accumulatedFrames >= 0
+        && maxAccumulatedFrames > 0
+        && accumulatedFrames < maxAccumulatedFrames
+        && !string.Equals(historyResetReason, EmptySceneResetReason, StringComparison.Ordinal);
+
+    /// <summary>True when an active non-empty path-traced frame was rendered below its requested
+    /// sample count (for example during interactive downsampling) and can upgrade on idle.</summary>
+    public static bool CanUpgradeInteractiveSamples(
+        bool active,
+        int requestedSamplesPerFrame,
+        int effectiveSamplesPerFrame,
+        string? historyResetReason) =>
+        active
+        && requestedSamplesPerFrame > 0
+        && effectiveSamplesPerFrame < requestedSamplesPerFrame
+        && !string.Equals(historyResetReason, EmptySceneResetReason, StringComparison.Ordinal);
 
     /// <summary>Evaluates whether progressive accumulation must reset and returns the reason,
     /// or <see langword="null"/> when history can safely accumulate another sample.</summary>
@@ -183,6 +218,8 @@ public sealed record PathTracingHistoryKey(
             || previous.UseHardwareRayTracing != current.UseHardwareRayTracing
             || previous.ProgressiveAccumulation != current.ProgressiveAccumulation)
             return "SettingsChanged";
+        if (previous.InteractiveDownsampled && !current.InteractiveDownsampled)
+            return InteractiveSampleUpgradeResetReason;
         if (!SameCamera(previous.Camera, current.Camera)) return "CameraChanged";
         if (!SameMatrix(previous.World, current.World) || previous.GeometryFingerprint != current.GeometryFingerprint
             || !SameVertexRevision(previous.VertexRevision, current.VertexRevision))

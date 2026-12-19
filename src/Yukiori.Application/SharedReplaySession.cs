@@ -18,9 +18,9 @@ namespace Yukiori.Application;
 /// The in-memory history retains every successful call, including zero steps and clock edits.
 /// All operations, including preparation, publication and disposal, must be serialized.
 /// </summary>
-public sealed class SharedReplaySession : IDisposable
+public sealed partial class SharedReplaySession : IDisposable
 {
-    private readonly EditableSceneObject[] objects;
+    private readonly RuntimeSceneObject[] objects;
     private readonly SceneActorMotion[] motions;
     private readonly Func<ICharacterPhysicsMutableBackend> factory;
     private readonly Vector3 gravity;
@@ -32,17 +32,78 @@ public sealed class SharedReplaySession : IDisposable
     private PreparedReplay? pending;
     private bool busy, disposed;
 
-    public SharedReplaySession(IEnumerable<EditableSceneObject> objects, IEnumerable<SceneActorMotion> motions,
+    /// <summary>Creates a headless shared replay session from two runtime-neutral rigid actors.</summary>
+    public SharedReplaySession(RealtimeRosterActor first, RealtimeRosterActor second,
         Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame = 0,
         CancellationToken cancellationToken = default)
+        : this(ConvertActors(first, second, sharedPhysicsFactory, cancellationToken),
+            sharedPhysicsFactory, gravity, initialFrame, cancellationToken)
+    { }
+
+    /// <summary>Creates a headless shared replay session from an ordered pair of runtime-neutral rigid actors.</summary>
+    public SharedReplaySession(IEnumerable<RealtimeRosterActor> actors,
+        Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame = 0,
+        CancellationToken cancellationToken = default)
+        : this(ConvertActors(actors, sharedPhysicsFactory, cancellationToken),
+            sharedPhysicsFactory, gravity, initialFrame, cancellationToken)
+    { }
+
+    private SharedReplaySession((RuntimeSceneObject[] Objects, SceneActorMotion[] Motions) inputs,
+        Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        this.objects = objects.ToArray();
-        this.motions = motions.ToArray();
+        objects = inputs.Objects;
+        motions = inputs.Motions;
         factory = sharedPhysicsFactory ?? throw new ArgumentNullException(nameof(sharedPhysicsFactory));
         this.gravity = gravity;
         this.initialFrame = initialFrame;
         active = Create(cancellationToken);
+    }
+
+    private static (RuntimeSceneObject[] Objects, SceneActorMotion[] Motions) ConvertActors(
+        IEnumerable<RealtimeRosterActor> actors, Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(actors);
+        ArgumentNullException.ThrowIfNull(sharedPhysicsFactory);
+        var pair = actors.ToArray();
+        if (pair.Length != 2)
+            throw new ArgumentException("Shared replay requires exactly two rigid characters.", nameof(actors));
+        return ConvertActors(pair[0], pair[1], sharedPhysicsFactory, cancellationToken);
+    }
+
+    private static (RuntimeSceneObject[] Objects, SceneActorMotion[] Motions) ConvertActors(
+        RealtimeRosterActor first, RealtimeRosterActor second,
+        Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(sharedPhysicsFactory);
+        ValidateActor(first, nameof(first));
+        ValidateActor(second, nameof(second));
+        if (first.Id == second.Id)
+            throw new ArgumentException("Shared replay requires two distinct character identities.", nameof(second));
+        var (firstObject, firstMotion) = first.ToRuntimePair();
+        var (secondObject, secondMotion) = second.ToRuntimePair();
+        return ([firstObject, secondObject], [firstMotion, secondMotion]);
+    }
+
+    private static void ValidateActor(RealtimeRosterActor actor, string paramName)
+    {
+        ArgumentNullException.ThrowIfNull(actor, paramName);
+        if (actor.Id == Guid.Empty || actor.Model is null || actor.Motion is null
+            || actor.Model.RigidBodies.Count == 0 || actor.Model.SoftBodies.Count != 0)
+            throw new ArgumentException("Expected a motion-bound rigid character with a non-empty object ID.", paramName);
+        if (actor.Source is { } source)
+        {
+            if (source.Outline is null)
+                throw new ArgumentException("A realtime roster actor source frame requires outline geometry.", paramName);
+            if (source.Surface.Snapshot.HasDynamicVertices)
+                throw new ArgumentException("Animation requires static source assets, not a previously sampled pose.", paramName);
+        }
+        RuntimeSceneObject.ValidateTransform(actor.Position, actor.Rotation, actor.Scale);
+        PhysicsMath.ValidateRigid(actor.World, paramName);
     }
 
     public OriginalFrameScene Frame => active.Frame;

@@ -25,7 +25,7 @@ public partial class EditorWindow
             plan = await Task.Run(() => EditorProjectInterchange.PreparePmm(path, token: token), token));
         if (plan is null) return false;
         var classicEngine = shell.Workspace.RenderEngine as EditorClassicRenderEngine;
-        var dialog = new EditorPmmImportWindow(plan, options: null, classic: classicEngine is not null);
+        var dialog = new EditorPmmImportWindow(plan, options: null, classic: classicEngine is not null, recentStore: _recentProjects);
         var confirmed = await dialog.ShowDialog<PmmProjectImportPlan?>(this);
         if (confirmed is null) return false;
         string? emmPath = null;
@@ -36,13 +36,19 @@ public partial class EditorWindow
                 [Text("Mda.Text.Classic.Import.ImplicitEffects"), Text("Mda.Text.Classic.Import.ChooseEmm"), Text("取消")]);
             if (choice == 1)
             {
-                var files = await StorageProvider.OpenFilePickerAsync(new()
+                using var emmStartFolder = await TryGetStartLocationAsync(
+                    EditorFilePickerHelpers.GetParentDirectory(path),
+                    _recentProjects.Current.LastOpenDirectory,
+                    _recentProjects.Current.LastProjectDirectory);
+                var files = await PickOpenFilesAsync(new()
                 {
                     Title = Text("Mda.Text.Classic.Import.ChooseEmm"), AllowMultiple = false,
+                    SuggestedStartLocation = emmStartFolder,
                     FileTypeFilter = [new("EMM") { Patterns = ["*.emm"] }]
                 });
-                if (files.FirstOrDefault()?.TryGetLocalPath() is not { } selectedEmm) return false;
+                if (files.FirstOrDefault() is not { } selectedEmm) return false;
                 emmPath = Path.GetFullPath(selectedEmm);
+                RememberOpenDirectory(emmPath);
             }
             else if (choice != 0) return false;
         }
@@ -98,7 +104,7 @@ public partial class EditorWindow
 
     private async void ImportPose(object? sender, RoutedEventArgs args) => await ImportPoseAsync(null);
 
-    private async Task<bool> ImportPoseAsync(string? requestedPath)
+    internal async Task<bool> ImportPoseAsync(string? requestedPath)
     {
         if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return false;
         shell.StopPlayback();
@@ -116,9 +122,16 @@ public partial class EditorWindow
         string? path = requestedPath;
         if (path is null)
         {
-            var files = await StorageProvider.OpenFilePickerAsync(new() { Title = Text("导入姿态…"),
-                FileTypeFilter = [new("VPD") { Patterns = ["*.vpd"] }] });
-            path = files.FirstOrDefault()?.TryGetLocalPath();
+            using var startFolder = await TryGetStartLocationAsync(
+                _recentProjects.Current.LastOpenDirectory, CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+            var files = await PickOpenFilesAsync(new()
+            {
+                Title = Text("导入姿态…"),
+                AllowMultiple = false,
+                SuggestedStartLocation = startFolder,
+                FileTypeFilter = [new("VPD") { Patterns = ["*.vpd"] }]
+            });
+            path = files.FirstOrDefault();
         }
         if (path is null || !IsCurrent()) return false;
         bool committed = false;
@@ -139,6 +152,8 @@ public partial class EditorWindow
                 token.ThrowIfCancellationRequested();
                 if (!IsCurrent()) { shell.MarkOperationCancelled(); return; }
                 staged.Apply(plan, confirmOverwrite: true); shell.Workspace.CommitMotion(actor.ObjectId, staged.ExportMotion());
+                RememberOpenDirectory(path);
+                shell.OperationStatus = Format("Mda.Text.Ux.Io.PoseImported", Path.GetFileName(path));
                 committed = true;
             });
         }
@@ -163,77 +178,150 @@ public partial class EditorWindow
         => await ImportMotionAsync(null, sceneOnly: true);
 
     private async void ExportSceneMotion(object? sender, RoutedEventArgs args)
+        => await ExportSceneMotionAsync(null);
+
+    internal async Task<bool> ExportSceneMotionAsync(string? requestedPath = null)
     {
-        if (_shell is not { IsBusy: false, HasProject: true } shell) return;
-        if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, includeSelfShadowDraft: true)) return;
+        if (_shell is not { IsBusy: false, HasProject: true } shell) return false;
+        if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, includeSelfShadowDraft: true)) return false;
         var session = shell.Workspace.Session!;
         var motion = session.CaptureAuthoredContent().SceneMotion?.Motion;
         if (motion is null || !EditorProjectInterchange.HasSceneKeys(motion))
         {
-            await ShowErrorAsync(new InvalidOperationException(Text("Mda.Text.SceneVmd.NoTracks")));
-            return;
+            await ShowErrorAsync(InvalidOperation("Mda.Text.SceneVmd.NoTracks"));
+            return false;
         }
         if (motion.CameraKeyframes.Count > 0 && session.PmmControls?.HasRegisteredCameraParent == true
             && !await EditorDialogs.ConfirmAsync(this, Text("Mda.Text.SceneVmd.Export"),
-                Text("Mda.Text.SceneVmd.ExportParent"), Text("Mda.Text.SceneVmd.UseLocal"))) return;
-        var file = await StorageProvider.SaveFilePickerAsync(new() { Title = Text("Mda.Text.SceneVmd.Export"),
-            DefaultExtension = "vmd", SuggestedFileName = "camera.vmd", ShowOverwritePrompt = true,
-            FileTypeChoices = [new("VMD") { Patterns = ["*.vmd"] }] });
-        if (file?.TryGetLocalPath() is { } path && ReferenceEquals(session, shell.Workspace.Session)
-            && ReferenceEquals(motion, session.CaptureAuthoredContent().SceneMotion?.Motion))
-            await ExecuteAsync(Text("Mda.Text.SceneVmd.Export"), token =>
-                Task.Run(() => EditorProjectInterchange.ExportSceneVmd(path, motion, token), token));
+                Text("Mda.Text.SceneVmd.ExportParent"), Text("Mda.Text.SceneVmd.UseLocal"))) return false;
+        string? path = requestedPath;
+        if (path is null)
+        {
+            using var startFolder = await TryGetStartLocationAsync(
+                _recentProjects.Current.LastExportDirectory, CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+            path = await PickSaveFileAsync(new()
+            {
+                Title = Text("Mda.Text.SceneVmd.Export"),
+                DefaultExtension = "vmd",
+                SuggestedFileName = "camera.vmd",
+                SuggestedStartLocation = startFolder,
+                ShowOverwritePrompt = true,
+                FileTypeChoices = [new("VMD") { Patterns = ["*.vmd"] }]
+            });
+        }
+        if (path is null || !ReferenceEquals(session, shell.Workspace.Session)
+            || !ReferenceEquals(motion, session.CaptureAuthoredContent().SceneMotion?.Motion)) return false;
+        bool exported = false;
+        await ExecuteAsync(Text("Mda.Text.SceneVmd.Export"), async token =>
+        {
+            await Task.Run(() => EditorProjectInterchange.ExportSceneVmd(path, motion, token), token);
+            RememberExportDirectory(path);
+            shell.OperationStatus = Format("Mda.Text.Ux.Io.SceneMotionExported", Path.GetFileName(path));
+            exported = true;
+        });
+        return exported;
     }
 
     private async void ExportMotion(object? sender, RoutedEventArgs args)
+        => await ExportMotionAsync(null);
+
+    internal async Task<bool> ExportMotionAsync(string? requestedPath = null)
     {
-        if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return;
-        if (!await CheckPoseDraftsAsync() || !await EnsureMotionHeadersAsync()) return;
-        var file = await StorageProvider.SaveFilePickerAsync(new() { Title = Text("导出动作…"), DefaultExtension = "vmd",
-            SuggestedFileName = selected.Name + ".vmd", ShowOverwritePrompt = true, FileTypeChoices = [new("VMD") { Patterns = ["*.vmd"] }] });
-        if (file?.TryGetLocalPath() is not { } path) return;
-        await ExecuteAsync(Text("正在导出…"), token => Task.Run(() =>
+        if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return false;
+        if (!await CheckPoseDraftsAsync() || !await EnsureMotionHeadersAsync()) return false;
+        string? path = requestedPath;
+        if (path is null)
         {
-            var actor = shell.Workspace.Motions.Single(value => value.ObjectId == selected.ObjectId);
-            EditorProjectInterchange.ExportVmd(path, actor.Motion, actor.Asset?.AnsiCodePage ?? actor.BindingMetadata?.AnsiCodePage ?? 932, token: token);
-        }, token));
+            using var startFolder = await TryGetStartLocationAsync(
+                _recentProjects.Current.LastExportDirectory, CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+            path = await PickSaveFileAsync(new()
+            {
+                Title = Text("导出动作…"),
+                DefaultExtension = "vmd",
+                SuggestedFileName = EditorFilePickerHelpers.BuildSuggestedFileName(selected.Name, ".vmd", "motion"),
+                SuggestedStartLocation = startFolder,
+                ShowOverwritePrompt = true,
+                FileTypeChoices = [new("VMD") { Patterns = ["*.vmd"] }]
+            });
+        }
+        if (path is null) return false;
+        bool exported = false;
+        await ExecuteAsync(Text("正在导出…"), async token =>
+        {
+            await Task.Run(() =>
+            {
+                var actor = shell.Workspace.Motions.Single(value => value.ObjectId == selected.ObjectId);
+                EditorProjectInterchange.ExportVmd(path, actor.Motion, actor.Asset?.AnsiCodePage ?? actor.BindingMetadata?.AnsiCodePage ?? 932, token: token);
+            }, token);
+            RememberExportDirectory(path);
+            shell.OperationStatus = Format("Mda.Text.Ux.Io.MotionExported", Path.GetFileName(path));
+            exported = true;
+        });
+        return exported;
     }
 
     private async void ExportPose(object? sender, RoutedEventArgs args)
+        => await ExportPoseAsync(null);
+
+    internal async Task<bool> ExportPoseAsync(string? requestedPath = null)
     {
-        if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return;
+        if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return false;
         shell.StopPlayback();
         shell.SynchronizePendingScrub();
-        var file = await StorageProvider.SaveFilePickerAsync(new() { Title = Text("导出姿态…"), DefaultExtension = "vpd",
-            SuggestedFileName = selected.Name + ".vpd", ShowOverwritePrompt = true, FileTypeChoices = [new("VPD") { Patterns = ["*.vpd"] }] });
-        if (file?.TryGetLocalPath() is not { } path) return;
+        string? path = requestedPath;
+        if (path is null)
+        {
+            using var startFolder = await TryGetStartLocationAsync(
+                _recentProjects.Current.LastExportDirectory, CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+            path = await PickSaveFileAsync(new()
+            {
+                Title = Text("导出姿态…"),
+                DefaultExtension = "vpd",
+                SuggestedFileName = EditorFilePickerHelpers.BuildSuggestedFileName(selected.Name, ".vpd", "pose"),
+                SuggestedStartLocation = startFolder,
+                ShowOverwritePrompt = true,
+                FileTypeChoices = [new("VPD") { Patterns = ["*.vpd"] }]
+            });
+        }
+        if (path is null) return false;
+        bool exported = false;
         try
         {
             var actor = shell.Workspace.Motions.Single(value => value.ObjectId == selected.ObjectId);
             var pose = shell.Animation.CaptureLocalPose(actor, shell.CurrentFrame);
-            await ExecuteAsync(Text("正在导出…"), token => Task.Run(() => EditorProjectInterchange.ExportVpd(path,
-                actor.Model, pose.Bones, pose.MorphWeights, Path.GetFileName(selected.SourcePath), token: token), token));
+            await ExecuteAsync(Text("正在导出…"), async token =>
+            {
+                await Task.Run(() => EditorProjectInterchange.ExportVpd(path,
+                    actor.Model, pose.Bones, pose.MorphWeights, Path.GetFileName(selected.SourcePath), token: token), token);
+                RememberExportDirectory(path);
+                shell.OperationStatus = Format("Mda.Text.Ux.Io.PoseExported", Path.GetFileName(path));
+                exported = true;
+            });
         }
         catch (Exception error) { await ShowErrorAsync(error); }
+        return exported;
     }
 
-    private async Task ConvertProjectCopyAsync()
+    internal async Task ConvertProjectCopyAsync()
     {
         if (_shell is not { IsBusy: false, HasProject: true } shell) return;
         var workspace = shell.Workspace;
         string extension = workspace.ConversionFormat.Extension;
-        string name = Path.GetFileName(workspace.ProjectPath) ?? Text("未命名工程.pma");
+        string suggestedFileName = EditorFilePickerHelpers.BuildSuggestedProjectFileName(
+            workspace.ProjectPath, workspace.UpgradeSourcePath, extension, Text("未命名工程.pma"));
         string path;
         while (true)
         {
-            var file = await StorageProvider.SaveFilePickerAsync(new()
+            using var startFolder = await TryGetStartLocationAsync(
+                CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+            string? selected = await PickSaveFileAsync(new()
             {
                 Title = shell.ConvertProjectLabel, DefaultExtension = extension[1..],
-                SuggestedFileName = Path.ChangeExtension(name, extension), ShowOverwritePrompt = false,
+                SuggestedFileName = suggestedFileName, SuggestedStartLocation = startFolder, ShowOverwritePrompt = false,
                 FileTypeChoices = [new(Text("MDA 便携工程")) { Patterns = ["*" + extension] }]
             });
-            if (file?.TryGetLocalPath() is not { } selected) return;
-            if (!File.Exists(selected)) { path = selected; break; }
+            if (selected is null) return;
+            if (!File.Exists(selected) && !Directory.Exists(selected)) { path = selected; break; }
             if (!await EditorDialogs.ConfirmAsync(this, shell.ConvertProjectLabel, Text("Mda.Text.Project.ConversionNewFile"),
                 Text("Mda.Text.Project.ChooseAnotherName"))) return;
         }
@@ -245,6 +333,7 @@ public partial class EditorWindow
             {
                 var report = await workspace.ExportConvertedCopyAsync(path, token, cancellation =>
                     Dispatcher.UIThread.InvokeAsync(() => SelectConversionToonsAsync(cancellation)).GetAwaiter().GetResult());
+                RememberProjectDirectory(path);
                 string status = Format(workspace.ConversionFormat == EditorProjectFormat.Classic
                     ? "Mda.Text.Project.ClassicCopyCreated" : "Mda.Text.Project.ModernCopyCreated", Path.GetFileName(path));
                 if (report.RestoredArchive) status += " " + Text("Mda.Text.Project.RestoredArchive");
@@ -256,6 +345,7 @@ public partial class EditorWindow
             }
             catch (PmaSaveCommittedException error) when (StringComparer.OrdinalIgnoreCase.Equals(error.DestinationPath, Path.GetFullPath(path)))
             {
+                RememberProjectDirectory(path);
                 shell.OperationStatus = Format("Mda.Text.Project.SavedCleanupFailed", error.InnerException?.Message ?? error.Message);
             }
         });
@@ -274,8 +364,11 @@ public partial class EditorWindow
     }
 
     private async void SavePmm(object? sender, RoutedEventArgs args)
+        => await SavePmmAsync(null);
+
+    internal async Task<bool> SavePmmAsync(string? requestedPath = null)
     {
-        if (_shell is not { IsBusy: false, HasProject: true } shell || !await CheckPoseDraftsAsync()) return;
+        if (_shell is not { IsBusy: false, HasProject: true } shell || !await CheckPoseDraftsAsync()) return false;
         shell.StopPlayback(); shell.CancelPendingScrub(); shell.Workspace.Session!.Seek(shell.CurrentFrame);
         var options = new PmmSessionExportOptions();
         var report = EditorProjectInterchange.InspectPmmExport(shell.Workspace.Session, options);
@@ -284,14 +377,36 @@ public partial class EditorWindow
             int choice = await EditorDialogs.ChooseAsync(this, Text("工程文字编码"),
                 Text("模型名称或路径无法按 CP932（日文）保存。可选择 CP936（中文）重试，名称与原文件保持不变。"),
                 [Text("取消"), Text("使用 CP936 重试")], primary: 1);
-            if (choice != 1) return;
+            if (choice != 1) return false;
             options = new() { AnsiCodePage = 936 };
             report = EditorProjectInterchange.InspectPmmExport(shell.Workspace.Session, options);
         }
-        if (!report.CanExport) { await ShowErrorAsync(new PmaPmmExportException(report)); return; }
-        var file = await StorageProvider.SaveFilePickerAsync(new() { Title = Text("保存为 PMM…"), DefaultExtension = "pmm",
-            SuggestedFileName = "project.pmm", ShowOverwritePrompt = true, FileTypeChoices = [new("PMM") { Patterns = ["*.pmm"] }] });
-        if (file?.TryGetLocalPath() is not { } path) return;
-        await ExecuteAsync(Text("正在保存工程…"), token => Task.Run(() => EditorProjectInterchange.ExportPmm(path, shell.Workspace.Session, options, token), token));
+        if (!report.CanExport) { await ShowErrorAsync(new PmaPmmExportException(report)); return false; }
+        string? path = requestedPath;
+        if (path is null)
+        {
+            using var startFolder = await TryGetStartLocationAsync(
+                CurrentProjectDirectory, _recentProjects.Current.LastExportDirectory, _recentProjects.Current.LastProjectDirectory);
+            path = await PickSaveFileAsync(new()
+            {
+                Title = Text("保存为 PMM…"),
+                DefaultExtension = "pmm",
+                SuggestedFileName = EditorFilePickerHelpers.BuildSuggestedProjectFileName(
+                    shell.Workspace.ProjectPath, shell.Workspace.UpgradeSourcePath, ".pmm", Text("未命名工程.pma")),
+                SuggestedStartLocation = startFolder,
+                ShowOverwritePrompt = true,
+                FileTypeChoices = [new("PMM") { Patterns = ["*.pmm"] }]
+            });
+        }
+        if (path is null) return false;
+        bool saved = false;
+        await ExecuteAsync(Text("正在保存工程…"), async token =>
+        {
+            await Task.Run(() => EditorProjectInterchange.ExportPmm(path, shell.Workspace.Session, options, token), token);
+            RememberExportDirectory(path);
+            shell.OperationStatus = Format("Mda.Text.Ux.Io.PmmSaved", Path.GetFileName(path));
+            saved = true;
+        });
+        return saved;
     }
 }

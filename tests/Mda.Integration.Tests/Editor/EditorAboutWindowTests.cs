@@ -249,16 +249,20 @@ public sealed class EditorAboutWindowTests : IAsyncDisposable
     public async Task UpstreamNuGetNoticesIncludingAvaloniaNoticeAndDualLicencesAreReadableInAboutDialog() => await session.Dispatch(() =>
     {
         string directory = Path.Combine(Path.GetTempPath(), "mda-about-nuget-upstream-" + Guid.NewGuid().ToString("N"));
+        string up06 = Path.Combine(directory, "licenses", "NuGet-upstream", "UP-06");
         string up08 = Path.Combine(directory, "licenses", "NuGet-upstream", "UP-08");
         string up09 = Path.Combine(directory, "licenses", "NuGet-upstream", "UP-09");
         string up12 = Path.Combine(directory, "licenses", "NuGet-upstream", "UP-12");
+        Directory.CreateDirectory(up06);
         Directory.CreateDirectory(up08);
         Directory.CreateDirectory(up09);
         Directory.CreateDirectory(up12);
+        string mdiLicense = "Pictogrammers Free License\nIcons: Apache 2.0\nCode: MIT";
         string avalonia113Licence = "The MIT License (MIT)\n\nCopyright (c) AvaloniaUI OÜ";
         string avalonia110Licence = "The MIT License (MIT)\n\nCopyright (c) .NET Foundation and Contributors";
         string avaloniaNotice = "# WPF\nSilverlight Toolkit\nMetsys.Bson\nChromium\nFlutter";
         string tmdsCopying = "Copyright 2006 Alp Toker\nCopyright 2016 Tom Deseyn";
+        File.WriteAllText(Path.Combine(up06, "LICENSE.MaterialDesignIcons"), mdiLicense);
         File.WriteAllText(Path.Combine(up08, "licence.md"), avalonia113Licence);
         File.WriteAllText(Path.Combine(up08, "NOTICE.md"), avaloniaNotice);
         File.WriteAllText(Path.Combine(up09, "licence.md"), avalonia110Licence);
@@ -277,6 +281,7 @@ public sealed class EditorAboutWindowTests : IAsyncDisposable
 
             var expected = new (string Label, string Content)[]
             {
+                ("licenses/NuGet-upstream/UP-06/LICENSE.MaterialDesignIcons", mdiLicense),
                 ("licenses/NuGet-upstream/UP-08/licence.md", avalonia113Licence),
                 ("licenses/NuGet-upstream/UP-08/NOTICE.md", avaloniaNotice),
                 ("licenses/NuGet-upstream/UP-09/licence.md", avalonia110Licence),

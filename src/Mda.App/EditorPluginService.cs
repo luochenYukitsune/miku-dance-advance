@@ -884,7 +884,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
     private sealed class HostProjectStorageBackendProxy(EditorPluginService host) : IPluginProjectStorageBackend
     {
-        private readonly EditorProjectWorkspace.WorkspacePluginStorageBackend detachedFallback = new();
+        private readonly WorkspacePluginStorageBackend detachedFallback = new();
 
         private IPluginProjectStorageBackend Current => host.CurrentWorkspace?.PluginStorageBackend ?? detachedFallback;
 

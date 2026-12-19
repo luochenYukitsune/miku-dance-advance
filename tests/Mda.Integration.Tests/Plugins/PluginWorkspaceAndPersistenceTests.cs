@@ -2140,14 +2140,6 @@ public sealed class PluginWorkspaceAndPersistenceTests : IDisposable
             workspace: ws);
         ws.AttachPluginService(pluginSvc);
 
-        int selectionEvents = 0;
-        using var selSub = pluginSvc.EventBus.CreateScope("com.example.rollback")
-            .Subscribe<SelectionChangedEvent>((_, _) =>
-            {
-                Interlocked.Increment(ref selectionEvents);
-                return ValueTask.CompletedTask;
-            });
-
         var bridge = new RollbackVerifyingHostBridge();
         ws.HostBridge = bridge;
         ws.Changed += (_, args) =>
@@ -2178,8 +2170,26 @@ public sealed class PluginWorkspaceAndPersistenceTests : IDisposable
 
         // Stage an unregistered pose draft on model1
         bridge.ActorDrafts[model1] = new Vector3(0.5f, 0.25f, 0f);
-        await Task.Delay(30, Token);
-        Volatile.Write(ref selectionEvents, 0);
+
+        // Subscribe after synchronous setup completes so prior setup events never enter this worker queue.
+        // Use a single FIFO subscriber for both SelectionChangedEvent and the drain sentinel.
+        int selectionEvents = 0;
+        Guid drainBarrierId = Guid.NewGuid();
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var selSub = pluginSvc.EventBus.CreateScope("com.example.rollback")
+            .Subscribe<PluginEvent>((evt, _) =>
+            {
+                switch (evt)
+                {
+                    case SelectionChangedEvent:
+                        Interlocked.Increment(ref selectionEvents);
+                        break;
+                    case SelectionEventDrainSentinel sentinel when sentinel.BarrierId == drainBarrierId:
+                        drained.TrySetResult();
+                        break;
+                }
+                return ValueTask.CompletedTask;
+            });
 
         // Failing EditAsync: removes model1, mutates model2 keyframes, executes 1st HostDraftActions item, throws on 2nd
         bridge.ThrowOnMainLightApply = true;
@@ -2193,7 +2203,8 @@ public sealed class PluginWorkspaceAndPersistenceTests : IDisposable
         }, Token);
 
         Assert.False(failed.Succeeded);
-        await Task.Delay(40, Token);
+        pluginSvc.EventBus.Publish(new SelectionEventDrainSentinel(DateTimeOffset.UtcNow, drainBarrierId));
+        await drained.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
 
         // Verify Motions, actorDrafts, partial executedDraftReplay, and SelectionChangedEvent
         Assert.Equal(2, ws.Motions.Count);
@@ -2288,6 +2299,8 @@ public sealed class PluginWorkspaceAndPersistenceTests : IDisposable
         Assert.Contains(persistenceErrors, err => err.Contains("CP936", StringComparison.Ordinal) || err.Contains("15", StringComparison.Ordinal));
         Assert.Throws<NotSupportedException>(() => ws.Save(Path.Combine(_directory, "a_adv_should_fail.pma"), Token));
     }
+
+    private sealed record SelectionEventDrainSentinel(DateTimeOffset TimestampUtc, Guid BarrierId) : PluginEvent(TimestampUtc);
 
     private sealed class RollbackVerifyingHostBridge : IWorkspaceHostBridge
     {

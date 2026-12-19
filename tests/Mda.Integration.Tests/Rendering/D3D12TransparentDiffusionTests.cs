@@ -78,7 +78,19 @@ public sealed class D3D12TransparentDiffusionTests
     {
         using var session = new D3D12FrameSession();
         var color = new Vector4(.2f, .45f, .7f, alpha);
-        var frame = Frame(color: color);
+        // Check both the analytic palette and the production lighting path. Specular
+        // highlights affect RGB before diffusion, independently of coverage.
+        var authored = Frame(color: color, feedback: ModernV2LightingFeedbackOptions.Default with { SurfaceResponse = 0f });
+        CheckConstantDiffusion(session, authored, color, opaqueReference: null);
+
+        var opaque = session.Capture(Frame(color: color with { W = 1f }), 97, 73);
+        CheckConstantDiffusion(session, Frame(color: color), color, opaque.Rgba);
+    }
+
+    private static void CheckConstantDiffusion(D3D12FrameSession session, OriginalFrameScene frame,
+        Vector4 color, byte[]? opaqueReference)
+    {
+        float alpha = color.W;
         var before = session.Capture(frame, 97, 73);
         var after = session.Capture(frame, 97, 73, diffusion: new(true, .7f, .01f));
         AssertCoverage(before.Rgba, after.Rgba);
@@ -95,8 +107,13 @@ public sealed class D3D12TransparentDiffusionTests
             if (after.Rgba[p + 3] == 0) continue;
             for (int c = 0; c < 3; c++)
             {
-                // Frame applies ExposureEv = -1.5f -> scale linear radiance by 2^-1.5 before diffusion & tonemap.
-                float lin = SrgbToLin(color[c]) * (1f / 0.602f * 1.05f) * MathF.Pow(2f, -1.5f);
+                // The neutral fixture has a known linear irradiance. For the default
+                // surface, obtain the unattenuated input from an independent opaque
+                // draw. Never derive the expectation from the tested alpha draw.
+                float lin = opaqueReference is null
+                    ? SrgbToLin(color[c]) * (1f / 0.602f * 1.05f) * MathF.Pow(2f, -1.5f)
+                    : SrgbToLin(opaqueReference[p + c] / 255f);
+                Assert.InRange(Math.Abs(before.Rgba[p + c] - MathF.Round(LinToSrgb(lin) * 255)), 0, 1);
                 float expected = LinToSrgb(lin * (1f + 0.7f * 0.3375f * alpha));
                 Assert.InRange(Math.Abs(after.Rgba[p + c] - MathF.Round(expected * 255)), 0, 1);
             }
@@ -288,7 +305,8 @@ public sealed class D3D12TransparentDiffusionTests
         }
         return result;
     }
-    internal static OriginalFrameScene Frame(int samples = 1, bool smaa = false, Vector4? color = null)
+    internal static OriginalFrameScene Frame(int samples = 1, bool smaa = false, Vector4? color = null,
+        ModernV2LightingFeedbackOptions? feedback = null)
     {
         var quad = D3D12MeshTests.Quad();
         byte[] pattern = new byte[8 * 8 * 4];
@@ -308,7 +326,8 @@ public sealed class D3D12TransparentDiffusionTests
                 AlphaOutput: FrameAlphaOutput.Straight, SpatialSamples: samples,
                 Antialiasing: smaa ? FrameAntialiasing.Smaa1X : FrameAntialiasing.Off)
             {
-                ModernV2 = new ModernV2Options(ExposureEv: -1.5f, ToneMapping: ModernV2ToneMappingMode.None, Shadow: new ModernV2ShadowOptions(EnableContactShadow: false))
+                ModernV2 = new ModernV2Options(ExposureEv: -1.5f, ToneMapping: ModernV2ToneMappingMode.None,
+                    Shadow: new ModernV2ShadowOptions(EnableContactShadow: false), LightingFeedback: feedback)
             });
     }
 }

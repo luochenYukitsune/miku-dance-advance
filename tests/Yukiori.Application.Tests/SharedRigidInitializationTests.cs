@@ -216,7 +216,6 @@ public sealed class SharedRigidInitializationTests
         for (int i = 0; i < actors.Length; i++)
             Assert.Equal(beforeWorldCopies[i], beforeWorlds[i]);
         if (authored is not null) Assert.Equal(authored, PmmWriter.ToBytes(actual.PmmControls!.ExportDocument()));
-        Assert.False(actual.CanUndoOutsideParent); Assert.False(actual.CanRedoOutsideParent);
     }
 
     private static ScenePmmControlState Controls(EditableSceneObject[] actors, PmxModel model, bool nonphysicalAttached)

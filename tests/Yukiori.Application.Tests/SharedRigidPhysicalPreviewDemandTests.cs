@@ -20,8 +20,7 @@ public sealed partial class SharedRigidPlaybackTests
     [Fact]
     public void PhysicalPreviewParentKeepsBeforePhysicsChildInputAndDefersItsGeometry()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
             var parent = layout.Add("parent", "physical-parent.pmx", ModelRole.Character, rest);
@@ -78,8 +77,7 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.Equal(1, phases.Count("preview.physical.complete"));
             SceneProjectSession Create(Factory factory) => new(layout, new(), motions, factory.Provider(), settings,
                 outsideParents: parents, cancellationToken: Token);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Theory]
@@ -93,8 +91,7 @@ public sealed partial class SharedRigidPlaybackTests
     [InlineData("snapshot", true)]
     public void PhysicalPreviewCompletesOnlyAtConsumerWithoutRepeatingPhysics(string consumer, bool pmmControlled)
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
             var actor = layout.Add("physical", "physical-demand.pmx", ModelRole.Character, rest);
@@ -145,30 +142,30 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.Equal(1, phases.Count("preview.physical.complete"));
             SceneProjectSession Create(Factory factory) => new(layout, new(), motions, factory.Provider(), settings,
                 pmmControls: controls, cancellationToken: Token);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Fact]
     public void PhysicalPreviewSwitchOffKeepsFullCompletion()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, false);
-        var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
-        var actor = layout.Add("physical", "physical-switch.pmx", ModelRole.Character, rest);
-        var motions = new[] { new SceneActorMotion(actor.Id, model, Motion(), PhysicsEnabled: true) };
-        var settings = new ProjectSettings { Physics = new() { SharedWorld = true, GroundEnabled = false } };
-        using var actual = new SceneProjectSession(layout, new(), motions, new Factory().Provider(), settings, cancellationToken: Token);
-        using var phases = new PhysicalPreviewPhases(actor.Id);
-        AdvancePreview(actual, 1.0 / 30);
-        Assert.True(phases.Count("boundary.physical.complete-full") > 0);
-        Assert.Equal(0, phases.Count("boundary.physical.complete-deferred-bones"));
+        WithPhysicalPreview(() =>
+        {
+            var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
+            var actor = layout.Add("physical", "physical-switch.pmx", ModelRole.Character, rest);
+            var motions = new[] { new SceneActorMotion(actor.Id, model, Motion(), PhysicsEnabled: true) };
+            var settings = new ProjectSettings { Physics = new() { SharedWorld = true, GroundEnabled = false } };
+            using var actual = new SceneProjectSession(layout, new(), motions, new Factory().Provider(), settings, cancellationToken: Token);
+            using var phases = new PhysicalPreviewPhases(actor.Id);
+            AdvancePreview(actual, 1.0 / 30);
+            Assert.True(phases.Count("boundary.physical.complete-full") > 0);
+            Assert.Equal(0, phases.Count("boundary.physical.complete-deferred-bones"));
+        }, enabled: false);
     }
 
     [Fact]
     public void PhysicalPreviewFallsBackForAnySoftModelEvenWhenItsPhysicsIsDisabled()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var rigid = Model(); var soft = PmxSoftBodyTests.MaterialFixture(); var layout = new SceneCompositionEditor();
             var actor = layout.Add("rigid", "rigid-soft-fallback.pmx", ModelRole.Character, SharedPhysicsFixture.Rest(rigid));
@@ -182,15 +179,13 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.True(phases.Count("boundary.physical.complete-full") > 0);
             Assert.Equal(0, phases.Count("boundary.physical.complete-deferred-bones"));
             Assert.Equal(1, actual.CaptureRenderSnapshot().SourceFrame);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Fact]
     public void PhysicalPreviewWithoutSharedOrPmmWorldUsesIndependentSolverNormally()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
             var actor = layout.Add("independent", "independent-preview.pmx", ModelRole.Character, rest);
@@ -206,15 +201,13 @@ public sealed partial class SharedRigidPlaybackTests
             AssertBitsEqual(expected.Frame.Outline!.Vertices, actual.Frame.Outline!.Vertices);
             Assert.Equal(ef.Worlds[0].Boundaries, af.Worlds[0].Boundaries);
             SceneProjectSession Create(Factory factory) => new(layout, new(), motions, factory.Provider(), settings, cancellationToken: Token);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Fact]
     public void PhysicalPreviewZeroStepSaveAndRepeatedCaptureCompleteOnce()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
             var actor = layout.Add("physical", "zero-step-preview.pmx", ModelRole.Character, rest);
@@ -234,15 +227,13 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.Equal(1, phases.Count("preview.physical.complete"));
             Assert.Empty(factory.Worlds[0].Boundaries);
             Assert.Equal(targets, factory.Worlds[0].Targets.Count); Assert.Equal(impulses, factory.Worlds[0].Impulses);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Fact]
     public void PhysicalPreviewCancellationDuringCompletionFaultsAndSeekRecovers()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
             var actor = layout.Add("physical", "physical-cancel.pmx", ModelRole.Character, rest);
@@ -262,15 +253,13 @@ public sealed partial class SharedRigidPlaybackTests
             finally { observer.SetValue(animation, null); }
             actual.Seek(0, Token); Assert.False(actual.IsFaulted);
             Assert.Equal(0, actual.CaptureRenderSnapshot().SourceFrame);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Fact]
     public void PhysicalPreviewFallsBackAtShortTailAndDynamicParentTransition()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
             var actors = Enumerable.Range(0, 2).Select(i => layout.Add("actor" + i, "physical-tail" + i + ".pmx", ModelRole.Character, rest)).ToArray();
@@ -293,15 +282,13 @@ public sealed partial class SharedRigidPlaybackTests
             for (int i = 0; i < ef.Worlds.Count; i++)
             { Assert.Equal(ef.Worlds[i].Boundaries, af.Worlds[i].Boundaries); Assert.Equal(ef.Worlds[i].Impulses, af.Worlds[i].Impulses); }
             SceneProjectSession Create(Factory factory) => new(layout, new(), motions, factory.Provider(), settings, pmmControls: controls, cancellationToken: Token);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
     }
 
     [Fact]
     public void PhysicalPreviewCancellationAndSolverFaultPreserveLastGoodUntilSeek()
     {
-        AppContext.SetSwitch(PhysicalPreviewSwitch, true);
-        try
+        WithPhysicalPreview(() =>
         {
             var model = Model(); var layout = new SceneCompositionEditor(); var rest = SharedPhysicsFixture.Rest(model);
             var actor = layout.Add("physical", "physical-fault.pmx", ModelRole.Character, rest);
@@ -317,8 +304,14 @@ public sealed partial class SharedRigidPlaybackTests
             Assert.True(actual.IsFaulted); Assert.Same(lastGood, actual.Frame);
             factory.Worlds[0].BeforeStep = null; actual.Seek(0, Token);
             Assert.False(actual.IsFaulted); Assert.Equal(0, actual.CaptureRenderSnapshot().SourceFrame);
-        }
-        finally { AppContext.SetSwitch(PhysicalPreviewSwitch, false); }
+        });
+    }
+
+    private static void WithPhysicalPreview(Action action, bool enabled = true)
+    {
+        AppContext.TryGetSwitch(PhysicalPreviewSwitch, out bool old);
+        AppContext.SetSwitch(PhysicalPreviewSwitch, enabled);
+        try { action(); } finally { AppContext.SetSwitch(PhysicalPreviewSwitch, old); }
     }
 
     private sealed class PhysicalPreviewPhases(Guid actor) : EventListener

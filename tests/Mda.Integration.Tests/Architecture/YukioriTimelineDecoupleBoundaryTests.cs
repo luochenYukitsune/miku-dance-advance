@@ -4,8 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Text;
-using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Mda.Integration.Tests.Architecture;
@@ -18,12 +16,12 @@ public sealed class YukioriTimelineDecoupleBoundaryTests
     [Fact]
     public void C07_LightParentsRuntimeFileDoesNotDeclareOrReferenceSceneProjectSession()
     {
-        string lightParentsCode = StripCommentsAndStrings(File.ReadAllText(Path.Combine(ApplicationRoot, "SceneAnimationSession.LightParents.cs")));
-        AssertNoIdentifier(lightParentsCode, "SceneAnimationSession.LightParents.cs", "SceneProjectSession");
+        var lightParentsScan = CSharpBoundaryScanner.ParseFile(Path.Combine(ApplicationRoot, "SceneAnimationSession.LightParents.cs"));
+        CSharpBoundaryScanner.AssertNoForbiddenIdentifiers("SceneAnimationSession.LightParents.cs", lightParentsScan, ["SceneProjectSession"]);
 
-        string projectLightingCode = StripCommentsAndStrings(File.ReadAllText(Path.Combine(ApplicationRoot, "SceneProjectSession.Lighting.cs")));
-        AssertHasIdentifier(projectLightingCode, "SceneProjectSession.Lighting.cs", "SceneProjectSession");
-        AssertHasIdentifier(projectLightingCode, "SceneProjectSession.Lighting.cs", "ResolveLightParentTransform");
+        var projectLightingScan = CSharpBoundaryScanner.ParseFile(Path.Combine(ApplicationRoot, "SceneProjectSession.Lighting.cs"));
+        CSharpBoundaryScanner.AssertHasIdentifier("SceneProjectSession.Lighting.cs", projectLightingScan, "SceneProjectSession");
+        CSharpBoundaryScanner.AssertHasIdentifier("SceneProjectSession.Lighting.cs", projectLightingScan, "ResolveLightParentTransform");
     }
 
     [Fact]
@@ -31,21 +29,22 @@ public sealed class YukioriTimelineDecoupleBoundaryTests
     {
         foreach (string relative in new[] { "VmdSceneTracks.cs", "VmdMotionSnapshot.cs" })
         {
-            string code = StripCommentsAndStrings(File.ReadAllText(Path.Combine(ApplicationRoot, relative)));
-            AssertNoIdentifier(code, relative, "MotionEditor", "SceneTrackEditor", "MotionEditing");
+            var scan = CSharpBoundaryScanner.ParseFile(Path.Combine(ApplicationRoot, relative));
+            CSharpBoundaryScanner.AssertNoForbiddenIdentifiers(relative, scan, ["MotionEditor", "SceneTrackEditor", "MotionEditing"]);
+            CSharpBoundaryScanner.AssertNoForbiddenNamespaces(relative, scan, ["Yukiori.Application.MotionEditing"]);
         }
     }
 
     [Fact]
     public void C10_OfflineFrameRunnerCoreDoesNotReferenceSceneProjectSession()
     {
-        string runnerCode = StripCommentsAndStrings(File.ReadAllText(Path.Combine(ApplicationRoot, "OfflineFrameRunner.cs")));
-        AssertNoIdentifier(runnerCode, "OfflineFrameRunner.cs", "SceneProjectSession", "RunProjectAsync");
+        var runnerScan = CSharpBoundaryScanner.ParseFile(Path.Combine(ApplicationRoot, "OfflineFrameRunner.cs"));
+        CSharpBoundaryScanner.AssertNoForbiddenIdentifiers("OfflineFrameRunner.cs", runnerScan, ["SceneProjectSession", "RunProjectAsync"]);
 
-        string bridgeCode = StripCommentsAndStrings(File.ReadAllText(Path.Combine(ApplicationRoot, "OfflineProjectFrameRunner.cs")));
-        AssertHasIdentifier(bridgeCode, "OfflineProjectFrameRunner.cs", "OfflineFrameRunner");
-        AssertHasIdentifier(bridgeCode, "OfflineProjectFrameRunner.cs", "RunProjectAsync");
-        AssertHasIdentifier(bridgeCode, "OfflineProjectFrameRunner.cs", "SceneProjectSession");
+        var bridgeScan = CSharpBoundaryScanner.ParseFile(Path.Combine(ApplicationRoot, "OfflineProjectFrameRunner.cs"));
+        CSharpBoundaryScanner.AssertHasIdentifier("OfflineProjectFrameRunner.cs", bridgeScan, "OfflineFrameRunner");
+        CSharpBoundaryScanner.AssertHasIdentifier("OfflineProjectFrameRunner.cs", bridgeScan, "RunProjectAsync");
+        CSharpBoundaryScanner.AssertHasIdentifier("OfflineProjectFrameRunner.cs", bridgeScan, "SceneProjectSession");
     }
 
     [Fact]
@@ -53,103 +52,18 @@ public sealed class YukioriTimelineDecoupleBoundaryTests
     {
         string detachmentPath = Path.Combine(ApplicationRoot, "SceneMotionDetachment.cs");
         Assert.True(File.Exists(detachmentPath), "Expected standalone src/Yukiori.Application/SceneMotionDetachment.cs.");
-        string detachmentCode = StripCommentsAndStrings(File.ReadAllText(detachmentPath));
+        var detachmentScan = CSharpBoundaryScanner.ParseFile(detachmentPath);
 
-        Assert.Matches(@"\bnamespace\s+Yukiori\.Application\s*;", detachmentCode);
-        AssertHasIdentifier(detachmentCode, "SceneMotionDetachment.cs", "SceneMotionDetachment");
-        AssertHasIdentifier(detachmentCode, "SceneMotionDetachment.cs", "SceneDetachedOutsideParent");
-        AssertHasIdentifier(detachmentCode, "SceneMotionDetachment.cs", "SceneDetachedMatrixConverter");
-        AssertNoIdentifier(detachmentCode, "SceneMotionDetachment.cs",
-            "SceneProjectSession", "SceneCompositionEditor", "EditableSceneObject", "SceneModelReplacementPlan");
+        Assert.Matches(@"\bnamespace\s+Yukiori\.Application\s*;", detachmentScan.StrippedCode);
+        CSharpBoundaryScanner.AssertHasIdentifier("SceneMotionDetachment.cs", detachmentScan, "SceneMotionDetachment");
+        CSharpBoundaryScanner.AssertHasIdentifier("SceneMotionDetachment.cs", detachmentScan, "SceneDetachedOutsideParent");
+        CSharpBoundaryScanner.AssertHasIdentifier("SceneMotionDetachment.cs", detachmentScan, "SceneDetachedMatrixConverter");
+        CSharpBoundaryScanner.AssertNoForbiddenIdentifiers("SceneMotionDetachment.cs", detachmentScan,
+            ["SceneProjectSession", "SceneCompositionEditor", "EditableSceneObject", "SceneModelReplacementPlan"]);
 
-        string replacementCode = StripCommentsAndStrings(File.ReadAllText(Path.Combine(ApplicationRoot, "SceneModelReplacement.cs")));
-        Assert.DoesNotMatch(@"\bclass\s+SceneMotionDetachment\b", replacementCode);
-        Assert.DoesNotMatch(@"\brecord\s+SceneDetachedOutsideParent\b", replacementCode);
-        Assert.DoesNotMatch(@"\bclass\s+SceneDetachedMatrixConverter\b", replacementCode);
-    }
-
-    private static void AssertNoIdentifier(string code, string file, params string[] forbidden)
-    {
-        foreach (string identifier in forbidden)
-            Assert.False(
-                Regex.IsMatch(code, $@"\b{Regex.Escape(identifier)}\b"),
-                $"Forbidden identifier '{identifier}' found in {file}.");
-    }
-
-    private static void AssertHasIdentifier(string code, string file, string required)
-    {
-        Assert.True(
-            Regex.IsMatch(code, $@"\b{Regex.Escape(required)}\b"),
-            $"Expected identifier '{required}' in {file}.");
-    }
-
-    private static string StripCommentsAndStrings(string source)
-    {
-        var output = new StringBuilder(source.Length);
-        int i = 0;
-        while (i < source.Length)
-        {
-            char c = source[i];
-            char next = i + 1 < source.Length ? source[i + 1] : '\0';
-
-            if (c == '/' && next == '/')
-            {
-                i += 2;
-                while (i < source.Length && source[i] != '\n') i++;
-                continue;
-            }
-            if (c == '/' && next == '*')
-            {
-                i += 2;
-                while (i + 1 < source.Length && !(source[i] == '*' && source[i + 1] == '/')) i++;
-                i = Math.Min(i + 2, source.Length);
-                output.Append(' ');
-                continue;
-            }
-            if (c == '@' && next == '"')
-            {
-                i += 2;
-                while (i < source.Length)
-                {
-                    if (source[i] == '"')
-                    {
-                        if (i + 1 < source.Length && source[i + 1] == '"') { i += 2; continue; }
-                        i++;
-                        break;
-                    }
-                    i++;
-                }
-                output.Append(' ');
-                continue;
-            }
-            if (c == '"')
-            {
-                i++;
-                while (i < source.Length)
-                {
-                    if (source[i] == '\\') { i += 2; continue; }
-                    if (source[i] == '"') { i++; break; }
-                    i++;
-                }
-                output.Append(' ');
-                continue;
-            }
-            if (c == '\'')
-            {
-                i++;
-                while (i < source.Length)
-                {
-                    if (source[i] == '\\') { i += 2; continue; }
-                    if (source[i] == '\'') { i++; break; }
-                    i++;
-                }
-                output.Append(' ');
-                continue;
-            }
-
-            output.Append(c);
-            i++;
-        }
-        return output.ToString();
+        var replacementScan = CSharpBoundaryScanner.ParseFile(Path.Combine(ApplicationRoot, "SceneModelReplacement.cs"));
+        Assert.DoesNotContain("SceneMotionDetachment", replacementScan.DeclaredTopLevelTypes);
+        Assert.DoesNotContain("SceneDetachedOutsideParent", replacementScan.DeclaredTopLevelTypes);
+        Assert.DoesNotContain("SceneDetachedMatrixConverter", replacementScan.DeclaredTopLevelTypes);
     }
 }

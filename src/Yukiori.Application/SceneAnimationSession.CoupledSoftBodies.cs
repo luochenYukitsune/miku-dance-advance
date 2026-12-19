@@ -47,8 +47,10 @@ public sealed partial class SceneAnimationSession
         controlledWorlds.Clear();
         foreach (var pair in candidate.controlledWorlds) controlledWorlds.Add(pair.Key, pair.Value);
         controlledStatuses.Clear(); controlledStatuses.AddRange(candidate.controlledStatuses);
-        controlNoise = candidate.controlNoise; controlSample = candidate.controlSample;
-        controlSampleFrame = candidate.controlSampleFrame; currentControlGravity = candidate.currentControlGravity;
+        controlNoise = candidate.controlNoise;
+        Volatile.Write(ref controlSampleCache, Volatile.Read(ref candidate.controlSampleCache));
+        currentControlGravity = candidate.currentControlGravity;
+        previewLeaves.Clear();
         PublishClock(candidate.CurrentFrame, default); DurationFrames = candidate.DurationFrames; ClearFault();
         // Ownership has moved to this session; the temporary wrapper must not dispose transferred content.
         candidate.disposed = true;
