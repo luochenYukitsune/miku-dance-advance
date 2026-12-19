@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Numerics;
 using System.Text;
 using Yukiori.Core;
@@ -244,6 +245,13 @@ public sealed record D3D12MaterialBindingProfileOutline(int LocalMaterialIndex, 
     }
 }
 
+/// <summary>Detached target descriptor for updating automatic material role guessing across a scene's models.</summary>
+public readonly record struct D3D12MaterialBindingRoleTarget(
+    Guid ObjectId,
+    string? Name,
+    bool IsCharacter,
+    OriginalFrameScene Source);
+
 /// <summary>Detached renderer-owned model mapping, independent of GPU objects and evaluated animation.
 /// The codec can be used by a portable project or a local library. It contains no paths, image bytes,
 /// object identity or frame-global slots. Rest-seed payloads use a separate bounded PMA resource.</summary>
@@ -251,6 +259,7 @@ public sealed class D3D12MaterialBindingProfile
 {
     public const int CurrentSchemaVersion = 14;
     public const int MaxMaterials = 4096;
+    public const int MaxNameLength = 128;
     public string StableId { get; }
     public string Name { get; }
     public int SchemaVersion => CurrentSchemaVersion;
@@ -274,7 +283,7 @@ public sealed class D3D12MaterialBindingProfile
         ValidateIdentifier(stableId);
         if (pipelineId is not null)
             ValidateIdentifier(pipelineId);
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 128 || name.Any(char.IsControl))
+        if (string.IsNullOrWhiteSpace(name) || name.Length > MaxNameLength || name.Any(char.IsControl))
             throw new ArgumentException("A profile name must contain 1 to 128 characters without control characters.", nameof(name));
         try { _ = new UTF8Encoding(false, true).GetByteCount(name); }
         catch (EncoderFallbackException error) { throw new ArgumentException("A profile name must be valid Unicode.", nameof(name), error); }
@@ -310,6 +319,143 @@ public sealed class D3D12MaterialBindingProfile
         GuessMaterialRoles = guessMaterialRoles;
         Materials = new ReadOnlyCollection<D3D12MaterialBindingProfileRow>(rows);
         OutlineWidths = new ReadOnlyCollection<D3D12MaterialBindingProfileOutline>(outlines);
+    }
+
+    public D3D12MaterialBindingProfile WithGuessMaterialRoles(bool guessMaterialRoles)
+        => GuessMaterialRoles == guessMaterialRoles
+            ? this
+            : new D3D12MaterialBindingProfile(
+                StableId,
+                Name,
+                LayoutFingerprint,
+                Materials,
+                LayoutVersion,
+                OutlineWidths,
+                PipelineId,
+                guessMaterialRoles);
+
+    /// <summary>
+    /// Normalizes an authored model or material display name into a valid, culture-invariant
+    /// profile name (1..128 UTF-16 code units, no control characters, valid UTF-16/UTF-8)
+    /// without splitting surrogate pairs or extended grapheme clusters at the length boundary.
+    /// </summary>
+    public static string SanitizeName(string? candidate, string fallback = "character")
+    {
+        string? sanitized = TrySanitizeNameCore(candidate);
+        if (sanitized is not null)
+            return sanitized;
+
+        sanitized = TrySanitizeNameCore(fallback);
+        return sanitized ?? "model";
+    }
+
+    /// <summary>
+    /// Computes the complete next per-model material binding map for a <c>GuessMaterialRoles</c> toggle
+    /// without mutating <paramref name="currentMappings"/>, ensuring all-or-nothing atomicity across all models.
+    /// </summary>
+    public static Dictionary<Guid, D3D12MaterialBindingProfile> ApplyGuessMaterialRoles(
+        IEnumerable<D3D12MaterialBindingRoleTarget> targets,
+        IReadOnlyDictionary<Guid, D3D12MaterialBindingProfile> currentMappings,
+        bool enabled)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        ArgumentNullException.ThrowIfNull(currentMappings);
+
+        var next = new Dictionary<Guid, D3D12MaterialBindingProfile>(currentMappings);
+        foreach (var target in targets)
+        {
+            if (next.TryGetValue(target.ObjectId, out var existing))
+            {
+                if (enabled
+                    && existing.Materials.Count == 0
+                    && existing.OutlineWidths.Count == 0
+                    && existing.PipelineId is null)
+                {
+                    next.Remove(target.ObjectId);
+                }
+                else
+                {
+                    next[target.ObjectId] = existing.WithGuessMaterialRoles(enabled);
+                }
+            }
+            else if (!enabled && target.IsCharacter)
+            {
+                var layout = D3D12MaterialBindingLayout.Capture(target.Source);
+                string profileName = SanitizeName(target.Name, "character");
+                next[target.ObjectId] = new D3D12MaterialBindingProfile(
+                    $"guess-roles-{target.ObjectId:N}",
+                    profileName,
+                    layout.Fingerprint,
+                    [],
+                    layout.Version,
+                    outlineWidths: [],
+                    pipelineId: null,
+                    guessMaterialRoles: false);
+            }
+        }
+
+        return next;
+    }
+
+    private static string? TrySanitizeNameCore(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var cleaned = new StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 < raw.Length && char.IsLowSurrogate(raw[i + 1]))
+                {
+                    cleaned.Append(c);
+                    cleaned.Append(raw[++i]);
+                }
+                continue;
+            }
+            if (char.IsLowSurrogate(c))
+                continue;
+            if (char.IsControl(c))
+            {
+                if (char.IsWhiteSpace(c))
+                    cleaned.Append(' ');
+                continue;
+            }
+            cleaned.Append(c);
+        }
+
+        string trimmed = cleaned.ToString().Trim();
+        if (trimmed.Length == 0)
+            return null;
+
+        if (trimmed.Length <= MaxNameLength)
+            return trimmed;
+
+        var truncated = new StringBuilder(MaxNameLength);
+        var enumerator = StringInfo.GetTextElementEnumerator(trimmed);
+        while (enumerator.MoveNext())
+        {
+            string element = enumerator.GetTextElement();
+            if (truncated.Length + element.Length > MaxNameLength)
+            {
+                if (truncated.Length == 0)
+                {
+                    foreach (var rune in element.EnumerateRunes())
+                    {
+                        if (truncated.Length + rune.Utf16SequenceLength > MaxNameLength)
+                            break;
+                        truncated.Append(rune.ToString());
+                    }
+                }
+                break;
+            }
+            truncated.Append(element);
+        }
+
+        string result = truncated.ToString().Trim();
+        return result.Length == 0 ? null : result;
     }
 
     public static bool IsCanonicalIdentifier(string id)

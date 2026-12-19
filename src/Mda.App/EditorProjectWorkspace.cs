@@ -632,35 +632,14 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         var before = SnapshotMappings();
         bool beforeGuess = GuessMaterialRoles;
 
-        foreach (var item in session.Objects)
-        {
-            if (MaterialBindings.TryGetValue(item.Id, out var existing))
-            {
-                if (enabled && existing.Materials.Count == 0 && existing.OutlineWidths.Count == 0 && existing.PipelineId is null)
-                    MaterialBindings.Remove(item.Id);
-                else
-                    MaterialBindings[item.Id] = new D3D12MaterialBindingProfile(
-                        existing.StableId, existing.Name, existing.LayoutFingerprint,
-                        existing.Materials, existing.LayoutVersion, existing.OutlineWidths,
-                        existing.PipelineId, guessMaterialRoles: enabled);
-            }
-            else if (!enabled && item.Role == ModelRole.Character)
-            {
-                var layout = D3D12MaterialBindingLayout.Capture(item.Source);
-                string profileName = string.IsNullOrWhiteSpace(item.Name) ? "character" : item.Name.Trim();
-                if (profileName.Length > 128) profileName = profileName[..128];
-                MaterialBindings[item.Id] = new D3D12MaterialBindingProfile(
-                    $"guess-roles-{item.Id:N}",
-                    profileName,
-                    layout.Fingerprint,
-                    [],
-                    layout.Version,
-                    outlineWidths: [],
-                    pipelineId: null,
-                    guessMaterialRoles: false);
-            }
-        }
+        var targets = session.Objects.Select(static item => new D3D12MaterialBindingRoleTarget(
+            item.Id,
+            item.Name,
+            item.Role == ModelRole.Character,
+            item.Source));
+        var nextMappings = D3D12MaterialBindingProfile.ApplyGuessMaterialRoles(targets, MaterialBindings, enabled);
 
+        RestoreMappings(nextMappings);
         GuessMaterialRoles = enabled;
         history.Record(new WorkspaceStateStep(session, before, SnapshotMappings(), ProjectMetadata, ProjectMetadata,
             preservePoseDrafts: true, guessMaterialRolesChange: (beforeGuess, enabled)));
