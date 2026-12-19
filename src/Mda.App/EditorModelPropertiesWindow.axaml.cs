@@ -12,7 +12,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
-using Avalonia.VisualTree;
 using Yukiori.ViewOutput.D3D12;
 using static Mda.App.EditorLocalization;
 
@@ -81,7 +80,7 @@ public partial class EditorModelPropertiesWindow : Window
     private void ApplyProperties(object? sender, RoutedEventArgs args)
     {
         if (browsing) return;
-        if (this.GetVisualDescendants().OfType<Control>().Any(control => control.IsEffectivelyEnabled && control.IsEffectivelyVisible && DataValidationErrors.GetHasErrors(control)))
+        if (EditorDialogValidation.TryRevealInvalidInput(this))
         { SetValidationMessage("请先修正标出的输入值，再应用属性。"); return; }
         if (HasUnloadedJson)
         { SetValidationMessage("JSON 有尚未载入的修改，请先点“载入 JSON 草稿”，或“刷新为当前草稿”放弃这些文本修改。"); return; }

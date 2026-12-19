@@ -38,7 +38,7 @@ public sealed partial class EditorShellViewModel
                 budgetFailure.RequiredBytes / (1024d * 1024), budgetFailure.AvailableBytes / (1024d * 1024))
         : activityError is Yukiori.Application.PmaTextureAliasException alias
             ? EditorLocalization.Format("Mda.Text.Project.TextureShortName", alias.ModelPath, alias.Reference, alias.TexturePath)
-        : activityError is EditorLocalizedArgumentException localized ? localized.Message
+        : EditorLocalization.TryGetLocalizedMessage(activityError) is { } localized ? localized
         : activityError?.GetBaseException() is Yukiori.Physics.Runtime.ProjectPhysicsCapabilityException
             { Capability: "coupledSoftBodies" }
             ? EditorLocalization.Text("Mda.Text.d100dcbec02f")

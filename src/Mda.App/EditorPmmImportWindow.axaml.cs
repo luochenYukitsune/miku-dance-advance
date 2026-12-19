@@ -31,6 +31,8 @@ public partial class EditorPmmImportWindow : Window
     private readonly Dictionary<int, string> displayNameOverrides = [];
     private readonly CancellationTokenSource lifetime = new();
     private readonly bool classic;
+    private readonly EditorRecentProjectsStore? recentStore;
+    private string? lastRelinkDirectory;
     private bool busy, closed, refreshingLocalization;
     private Func<string>? operationError;
     private string importStatusSource = "确认并准备成功后替换当前工程。取消保留原工程。";
@@ -48,9 +50,12 @@ public partial class EditorPmmImportWindow : Window
     public EditorPmmImportWindow(PmmProjectImportPlan plan, PmmImportOptions? options = null)
         : this(plan, options, classic: false) { }
 
-    internal EditorPmmImportWindow(PmmProjectImportPlan plan, PmmImportOptions? options, bool classic) : this()
+    internal EditorPmmImportWindow(PmmProjectImportPlan plan, PmmImportOptions? options, bool classic,
+        EditorRecentProjectsStore? recentStore = null) : this()
     {
         this.classic = classic;
+        this.recentStore = recentStore;
+        lastRelinkDirectory = recentStore?.Load().LastRelinkDirectory;
         this.plan = plan ?? throw new ArgumentNullException(nameof(plan));
         ImportOptions = options ?? new();
         PmmProjectName.Text = Path.GetFileName(plan.ProjectPath);
@@ -321,13 +326,33 @@ public partial class EditorPmmImportWindow : Window
         operationError = null; busy = true; button.IsEnabled = false; UpdateReadiness();
         try
         {
+            using var startLocation = await EditorFilePickerHelpers.TryGetSuggestedStartLocationAsync(
+                StorageProvider, ResolveRelinkStartDirectory(modelIndex));
             var selected = await StorageProvider.OpenFilePickerAsync(new()
             {
                 Title = Format("重新定位 PMM 模型 #{0}", modelIndex), AllowMultiple = false,
+                SuggestedStartLocation = startLocation,
                 FileTypeFilter = [new FilePickerFileType(Text("MMD 模型")) { Patterns = ["*.pmx", "*.pmd"] }]
             });
-            if (closed || selected.FirstOrDefault() is not { } file) return;
-            if (file.TryGetLocalPath() is not { } path) { SetOperationValidation("请选择本机 PMX 或 PMD 模型。"); return; }
+            string? path = null;
+            bool pickedAny = false;
+            try
+            {
+                if (selected.FirstOrDefault() is { } file)
+                {
+                    pickedAny = true;
+                    path = file.TryGetLocalPath();
+                }
+            }
+            finally
+            {
+                foreach (var item in selected)
+                    item.Dispose();
+            }
+            if (closed || !pickedAny) return;
+            if (path is null) { SetOperationValidation("请选择本机 PMX 或 PMD 模型。"); return; }
+            lastRelinkDirectory = EditorFilePickerHelpers.GetParentDirectory(path) ?? lastRelinkDirectory;
+            recentStore?.RecordRelinkDirectory(path);
             var overrides = new Dictionary<int, string>(ImportOptions.ModelPathOverrides) { [modelIndex] = path };
             var nextOptions = new PmmImportOptions
             {
@@ -374,6 +399,14 @@ public partial class EditorPmmImportWindow : Window
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or NotSupportedException)
         { operationError = () => error.Message; SetValidation(error.Message); }
     }
+
+    internal string? ResolveRelinkStartDirectory(int modelIndex) =>
+        EditorFilePickerHelpers.ResolvePmmRelinkStartDirectory(
+            plan,
+            modelIndex,
+            lastRelinkDirectory ?? recentStore?.Current.LastRelinkDirectory,
+            ImportOptions,
+            recentStore?.Current.LastOpenDirectory ?? recentStore?.Current.LastProjectDirectory);
 
     private void CancelImport(object? sender, RoutedEventArgs args) => Close(null);
     private IReadOnlyList<string> InspectSupport() => classic

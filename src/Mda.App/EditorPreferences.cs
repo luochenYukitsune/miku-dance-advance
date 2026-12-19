@@ -545,7 +545,10 @@ public sealed record EditorPreferences
                 with { Timeout = TimeSpan.FromTicks(stored.VideoTimeoutTicks) };
             var draft = new OutputSettingsDraft(preset, request, stored.MediaKind, stored.Destination,
                 stored.TransparentBackground, new Vector4(stored.Background.R, stored.Background.G,
-                    stored.Background.B, stored.Background.A), encoding, stored.EndFrameFollowsAnimation);
+                    stored.Background.B, stored.Background.A), encoding, stored.EndFrameFollowsAnimation)
+            {
+                AutomaticAntialiasing = stored.AutomaticAntialiasing
+            };
             draft.Validate();
             return draft;
         }
@@ -570,7 +573,8 @@ public sealed record EditorPreferences
             new(background.X, background.Y, background.Z, background.W), plan.StartFrame, plan.EndFrame,
             plan.PhysicsPreRollFrames, settings.EndFrameFollowsAnimation,
             settings.VideoOptions is { } encoding ? FfmpegEncodingPreset.FromOptions(encoding).DataJson : null,
-            settings.VideoOptions?.Timeout.Ticks ?? TimeSpan.FromMinutes(2).Ticks, plan.IncludeEndFrame);
+            settings.VideoOptions?.Timeout.Ticks ?? TimeSpan.FromMinutes(2).Ticks, plan.IncludeEndFrame,
+            settings.AutomaticAntialiasing);
         WriteAtomic(path ?? DefaultOutputPath, JsonSerializer.SerializeToUtf8Bytes(stored, JsonOptions));
     }
 
@@ -665,7 +669,8 @@ public sealed record EditorPreferences
     private sealed record LocalOutputSnapshot(int SchemaVersion, string PresetJson, string RequestPresetJson,
         OutputMediaKind MediaKind, string Destination, bool TransparentBackground, LocalColor Background,
         uint StartFrame, uint EndFrame, uint PhysicsPreRollFrames, bool EndFrameFollowsAnimation,
-        string? VideoEncodingJson, long VideoTimeoutTicks, bool? IncludeEndFrame = null);
+        string? VideoEncodingJson, long VideoTimeoutTicks, bool? IncludeEndFrame = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AutomaticAntialiasing = false);
     private sealed record LocalCustomPreviewPresetEntry(string Id, string Name, string PresetJson);
     private sealed record LocalCustomPreviewPresetsSnapshot(int SchemaVersion, List<LocalCustomPreviewPresetEntry> Presets);
     private sealed record LocalPreferencesSnapshot
