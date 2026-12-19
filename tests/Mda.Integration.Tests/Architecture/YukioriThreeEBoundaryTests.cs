@@ -1190,6 +1190,94 @@ public sealed class YukioriThreeEBoundaryTests
     }
 
     [Fact]
+    public void AcpR5_FiveModuleDagGuard_BlocksMultiplicationNullConditionalPredefinedDotAndNegatedRelationalPatterns()
+    {
+        var files = new (string File, LogicalModule Module, string Source)[]
+        {
+            ("Session.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    private sealed class ValueHolder
+                    {
+                        public int Value { get; init; }
+                    }
+
+                    internal bool AcpR5BypassAttempts(int mode, int a, int b, ValueHolder? holder)
+                    {
+                        Invoke((TimelineMulRhs) => TimelineMulRhs < a * b, TimelineMulRhs > (0));
+                        Invoke((TimelineMulLhs) => TimelineMulLhs < a, TimelineMulLhs * b > (0));
+                        Invoke((TimelineNullCond) => TimelineNullCond < holder?.Value, TimelineNullCond > (0));
+                        Invoke((TimelinePredefinedMember) => TimelinePredefinedMember < int.MaxValue, TimelinePredefinedMember > (0));
+
+                        bool negRel = mode switch
+                        {
+                            0 => a < b,
+                            not > (TimelineConstNegRel) => true,
+                            _ => false
+                        };
+
+                        return negRel;
+                    }
+
+                    private static void Invoke(System.Func<int, bool> fn, bool arg) { _ = fn; _ = arg; }
+                }
+                """),
+            ("CleanRuntimeNegativeControl.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    private sealed class Outer<TOuter>
+                    {
+                        public sealed class Inner<TInner> { }
+                    }
+
+                    internal unsafe void CleanAcpR5GenericTypeControls()
+                    {
+                        System.Func<int, string> gNestedQualified =
+                            TimelineMulRhs => Combine<Outer<int>.Inner<string>, int>(TimelineMulRhs);
+                        System.Func<int, string> gGlobalArrayNullable =
+                            TimelineMulLhs => Combine<global::System.Collections.Generic.Dictionary<string, int?>[]?, int>(TimelineMulLhs);
+                        System.Func<int, string> gPointerNamedTuple =
+                            TimelineNullCond => Combine<(int* Ptr, int? Opt, int[] Arr), int>(TimelineNullCond);
+                        System.Func<int, string> gUnbound =
+                            TimelineConstNegRel => FormatType(typeof(System.Collections.Generic.Dictionary<,>), TimelineConstNegRel);
+
+                        _ = gNestedQualified;
+                        _ = gGlobalArrayNullable;
+                        _ = gPointerNamedTuple;
+                        _ = gUnbound;
+                    }
+
+                    private static string FormatType(System.Type t, int v) => t.Name + v;
+                    private static string Combine<T1, T2>(int v) => v.ToString();
+                }
+                """),
+            ("Session.Timeline.cs", LogicalModule.Timeline, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    private int TimelineMulRhs { get; set; }
+                    private int TimelineMulLhs { get; set; }
+                    private int TimelineNullCond { get; set; }
+                    private int TimelinePredefinedMember { get; set; }
+                    private const int TimelineConstNegRel = 10;
+                }
+                """)
+        };
+
+        var result = EvaluateSyntheticDag(files);
+
+        Assert.DoesNotContain(result.Violations, v => v.Contains("CleanRuntimeNegativeControl.cs", StringComparison.Ordinal));
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineMulRhs", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineMulLhs", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineNullCond", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelinePredefinedMember", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineConstNegRel", result.Violations);
+        Assert.Equal(5, result.Violations.Count);
+    }
+
+    [Fact]
     public void B2_FiveModuleDagGuard_BlocksCrossModuleSameNameOverloadsAndNestedPartialTypes()
     {
         var files = new (string File, LogicalModule Module, string Source)[]

@@ -959,12 +959,11 @@ internal static class CSharpBoundaryScanner
         "add", "and", "dynamic", "file"
     };
 
-    private static readonly HashSet<string> TypeSyntaxKeywords = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> PredefinedTypeKeywords = new(StringComparer.Ordinal)
     {
         "bool", "byte", "sbyte", "short", "ushort", "int", "uint", "long", "ulong",
         "nint", "nuint", "float", "double", "decimal", "char", "string", "object",
-        "dynamic", "void", "global", "ref", "readonly", "in", "out", "notnull",
-        "unmanaged", "delegate", "managed"
+        "dynamic", "void"
     };
 
     private static readonly HashSet<string> PrimitiveTypeKeywords = new(StringComparer.Ordinal)
@@ -1573,6 +1572,32 @@ internal static class CSharpBoundaryScanner
             ScanTokenRange(tokens, exprStart, limit, typeName, shadowed, sameTypeVars, directRefs, sameTypeRefs);
     }
 
+    private enum TypeItemState
+    {
+        ExpectTypeStart,
+        AfterGlobal,
+        ExpectQualifiedName,
+        AfterRootTypeName,
+        AfterTypeName,
+        AfterGenericName,
+        AfterClosedType,
+        AfterNullable,
+        AfterPointer,
+        AfterArrayRank,
+        AfterTupleElementName
+    }
+
+    private readonly record struct GenericScanFrame(char Kind, TypeItemState State, bool SeenNonEmpty, bool HasComma);
+
+    private static bool IsCompleteTypeState(TypeItemState state) => state is
+        TypeItemState.AfterRootTypeName
+        or TypeItemState.AfterTypeName
+        or TypeItemState.AfterGenericName
+        or TypeItemState.AfterClosedType
+        or TypeItemState.AfterNullable
+        or TypeItemState.AfterPointer
+        or TypeItemState.AfterArrayRank;
+
     private static bool TryFindGenericArgClose(List<Token> tokens, int openAngle, int limit, out int closeAngle)
     {
         closeAngle = -1;
@@ -1580,15 +1605,13 @@ internal static class CSharpBoundaryScanner
             return false;
 
         var prev = tokens[openAngle - 1];
-        if (prev.Kind != TokenKind.Identifier)
-            return false;
-        if (!prev.IsVerbatim && CSharpKeywords.Contains(prev.Text) && !TypeSyntaxKeywords.Contains(prev.Text))
+        if (prev.Kind != TokenKind.Identifier || (!prev.IsVerbatim && CSharpKeywords.Contains(prev.Text)))
             return false;
 
-        // Track nested generic `<...>`, tuple `(...)`, and array-rank `[...]` frames.
-        var stack = new List<(char Kind, bool HasItem, bool SeenNonEmpty, bool HasComma)>(4)
+        // Track nested generic `<...>`, tuple `(...)`, and array-rank `[...]` frames with a closed per-item DFA.
+        var stack = new List<GenericScanFrame>(4)
         {
-            ('<', false, false, false)
+            new('<', TypeItemState.ExpectTypeStart, SeenNonEmpty: false, HasComma: false)
         };
 
         for (int k = openAngle + 1; k < limit; k++)
@@ -1604,6 +1627,8 @@ internal static class CSharpBoundaryScanner
                 if (t == "]")
                 {
                     stack.RemoveAt(stack.Count - 1);
+                    var parent = stack[^1];
+                    stack[^1] = parent with { State = TypeItemState.AfterArrayRank, SeenNonEmpty = true };
                     continue;
                 }
                 return false;
@@ -1611,12 +1636,9 @@ internal static class CSharpBoundaryScanner
 
             if (t == "<")
             {
-                if (!top.HasItem)
+                if (top.State is not (TypeItemState.AfterRootTypeName or TypeItemState.AfterTypeName))
                     return false;
-                var prevTok = tokens[k - 1];
-                if (prevTok.Kind != TokenKind.Identifier && prevTok.Text != "*")
-                    return false;
-                stack.Add(('<', false, false, false));
+                stack.Add(new('<', TypeItemState.ExpectTypeStart, SeenNonEmpty: false, HasComma: false));
                 continue;
             }
 
@@ -1624,9 +1646,10 @@ internal static class CSharpBoundaryScanner
             {
                 if (top.Kind != '<')
                     return false;
-                // Reject empty `<>` and trailing comma after a non-empty argument (`a < b, >`),
-                // while preserving legal unbound generics such as `Dictionary<,>`.
-                if ((!top.HasItem && !top.HasComma) || (top.SeenNonEmpty && !top.HasItem))
+                // Accept a complete final type argument or an unbound generic (`Dictionary<,>` / `Func<,,>`).
+                bool validClose = IsCompleteTypeState(top.State)
+                    || (top.State == TypeItemState.ExpectTypeStart && top.HasComma && !top.SeenNonEmpty);
+                if (!validClose)
                     return false;
                 stack.RemoveAt(stack.Count - 1);
                 if (stack.Count == 0)
@@ -1634,33 +1657,39 @@ internal static class CSharpBoundaryScanner
                     closeAngle = k;
                     return true;
                 }
+                var parent = stack[^1];
+                stack[^1] = parent with { State = TypeItemState.AfterGenericName, SeenNonEmpty = true };
                 continue;
             }
 
             if (t == "(")
             {
-                // Tuple types only start an argument/element; `Foo(a, b)` after a type token is a call expression.
-                if (top.HasItem || (top.Kind == '<' && top.HasComma && !top.SeenNonEmpty))
+                // Tuple types only start an argument/element (never after a type token, qualifier, or unbound comma).
+                if (top.State != TypeItemState.ExpectTypeStart || (top.Kind == '<' && top.HasComma && !top.SeenNonEmpty))
                     return false;
-                stack[^1] = (top.Kind, true, true, top.HasComma);
-                stack.Add(('(', false, false, false));
+                stack.Add(new('(', TypeItemState.ExpectTypeStart, SeenNonEmpty: false, HasComma: false));
                 continue;
             }
 
             if (t == ")")
             {
-                // Parenthesized type syntax inside generic arguments must be a tuple type with >= 2 elements.
-                if (top.Kind != '(' || !top.HasComma || !top.HasItem)
+                // Parenthesized type syntax inside generic arguments must be a tuple type with >= 2 complete elements.
+                if (top.Kind != '(' || !top.HasComma
+                    || (!IsCompleteTypeState(top.State) && top.State != TypeItemState.AfterTupleElementName))
+                {
                     return false;
+                }
                 stack.RemoveAt(stack.Count - 1);
+                var parent = stack[^1];
+                stack[^1] = parent with { State = TypeItemState.AfterClosedType, SeenNonEmpty = true };
                 continue;
             }
 
             if (t == "[")
             {
-                if (!top.HasItem)
+                if (!IsCompleteTypeState(top.State))
                     return false;
-                stack.Add(('[', false, false, false));
+                stack.Add(new('[', TypeItemState.ExpectTypeStart, SeenNonEmpty: false, HasComma: false));
                 continue;
             }
 
@@ -1671,37 +1700,99 @@ internal static class CSharpBoundaryScanner
             {
                 if (top.Kind == '<')
                 {
-                    if (top.HasItem)
-                        stack[^1] = ('<', false, true, true);
-                    else if (!top.SeenNonEmpty)
-                        stack[^1] = ('<', false, false, true);
+                    if (IsCompleteTypeState(top.State))
+                        stack[^1] = new('<', TypeItemState.ExpectTypeStart, SeenNonEmpty: true, HasComma: true);
+                    else if (top.State == TypeItemState.ExpectTypeStart && !top.SeenNonEmpty)
+                        stack[^1] = new('<', TypeItemState.ExpectTypeStart, SeenNonEmpty: false, HasComma: true);
                     else
                         return false;
                     continue;
                 }
 
                 // Tuple element separator inside `(...)`.
-                if (!top.HasItem)
+                if (!IsCompleteTypeState(top.State) && top.State != TypeItemState.AfterTupleElementName)
                     return false;
-                stack[^1] = ('(', false, true, true);
+                stack[^1] = new('(', TypeItemState.ExpectTypeStart, SeenNonEmpty: true, HasComma: true);
                 continue;
             }
 
             if (tok.Kind == TokenKind.Identifier)
             {
-                if (!tok.IsVerbatim && CSharpKeywords.Contains(t) && !TypeSyntaxKeywords.Contains(t))
-                    return false;
                 if (top.Kind == '<' && top.HasComma && !top.SeenNonEmpty)
                     return false;
-                stack[^1] = (top.Kind, true, true, top.HasComma);
-                continue;
+
+                if (top.State == TypeItemState.ExpectTypeStart)
+                {
+                    if (!tok.IsVerbatim && t == "global")
+                        stack[^1] = top with { State = TypeItemState.AfterGlobal, SeenNonEmpty = true };
+                    else if (!tok.IsVerbatim && PredefinedTypeKeywords.Contains(t))
+                        stack[^1] = top with { State = TypeItemState.AfterClosedType, SeenNonEmpty = true };
+                    else if (!tok.IsVerbatim && CSharpKeywords.Contains(t))
+                        return false;
+                    else
+                        stack[^1] = top with { State = TypeItemState.AfterRootTypeName, SeenNonEmpty = true };
+                    continue;
+                }
+
+                if (top.State == TypeItemState.ExpectQualifiedName)
+                {
+                    if (!tok.IsVerbatim && CSharpKeywords.Contains(t))
+                        return false;
+                    stack[^1] = top with { State = TypeItemState.AfterTypeName, SeenNonEmpty = true };
+                    continue;
+                }
+
+                // Inside a tuple `(...)`, allow at most one optional element name identifier immediately after a complete type.
+                if (top.Kind == '(' && IsCompleteTypeState(top.State))
+                {
+                    if (!tok.IsVerbatim && CSharpKeywords.Contains(t))
+                        return false;
+                    stack[^1] = top with { State = TypeItemState.AfterTupleElementName };
+                    continue;
+                }
+
+                return false;
             }
 
-            if (tok.Kind == TokenKind.Symbol && t is "." or "::" or "?" or "*")
+            if (tok.Kind == TokenKind.Symbol)
             {
-                if (!top.HasItem)
-                    return false;
-                continue;
+                if (t == ".")
+                {
+                    if (top.State is not (TypeItemState.AfterRootTypeName or TypeItemState.AfterTypeName or TypeItemState.AfterGenericName))
+                        return false;
+                    stack[^1] = top with { State = TypeItemState.ExpectQualifiedName };
+                    continue;
+                }
+
+                if (t == "::")
+                {
+                    if (top.State is not (TypeItemState.AfterGlobal or TypeItemState.AfterRootTypeName))
+                        return false;
+                    stack[^1] = top with { State = TypeItemState.ExpectQualifiedName };
+                    continue;
+                }
+
+                if (t == "?")
+                {
+                    if (top.State is not (TypeItemState.AfterRootTypeName or TypeItemState.AfterTypeName
+                        or TypeItemState.AfterGenericName or TypeItemState.AfterClosedType or TypeItemState.AfterArrayRank))
+                    {
+                        return false;
+                    }
+                    stack[^1] = top with { State = TypeItemState.AfterNullable };
+                    continue;
+                }
+
+                if (t == "*")
+                {
+                    if (top.State is not (TypeItemState.AfterRootTypeName or TypeItemState.AfterTypeName
+                        or TypeItemState.AfterGenericName or TypeItemState.AfterClosedType or TypeItemState.AfterPointer))
+                    {
+                        return false;
+                    }
+                    stack[^1] = top with { State = TypeItemState.AfterPointer };
+                    continue;
+                }
             }
 
             return false;

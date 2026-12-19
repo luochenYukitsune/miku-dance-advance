@@ -1087,4 +1087,97 @@ public sealed class CSharpBoundaryScannerTests
         Assert.Contains("TimelineViaParenIsAndPattern", accessed);
         Assert.DoesNotContain("UnrelatedAndPatternMember", accessed);
     }
+
+    [Fact]
+    public void AcpR5_TypeItemStateMachine_RejectsMultiplicationNullConditionalPredefinedDotDanglingQualifiersAndNotPattern()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private bool EvalAcpR5BypassPaths(int mode, int a, int b, Holder? holder)
+                {
+                    // Blocking #1: multiplication, null-conditional, and predefined-type member access inside comparisons across a comma.
+                    Invoke((TimelineMulRhs) => TimelineMulRhs < a * b, TimelineMulRhs > (0));
+                    Invoke((TimelineMulLhs) => TimelineMulLhs < a, TimelineMulLhs * b > (0));
+                    Invoke((TimelineNullCond) => TimelineNullCond < holder?.Value, TimelineNullCond > (0));
+                    Invoke((TimelinePredefinedMember) => TimelinePredefinedMember < int.MaxValue, TimelinePredefinedMember > (0));
+
+                    // Closed state-machine boundary rejections: suffix + `.`, dangling `.` / `::`, pointer before `<`, extra tuple identifier.
+                    Invoke((TimelineSpaceNullDot) => TimelineSpaceNullDot < holder? .Value, TimelineSpaceNullDot > (0));
+                    Invoke((TimelineDanglingDot) => TimelineDanglingDot < a., TimelineDanglingDot > (0));
+                    Invoke((TimelineDanglingAlias) => TimelineDanglingAlias < global::, TimelineDanglingAlias > (0));
+                    Invoke((TimelineArraySuffixDot) => TimelineArraySuffixDot < a[].Length, TimelineArraySuffixDot > (0));
+                    Invoke((TimelinePtrGeneric) => TimelinePtrGeneric < a*<int>, TimelinePtrGeneric > (0));
+                    Invoke((TimelineTupleExtraIdent) => TimelineTupleExtraIdent < (int First Extra, int Second), TimelineTupleExtraIdent > (0));
+
+                    // NB-1: negated relational switch arm pattern after `< b,`.
+                    bool negRel = mode switch
+                    {
+                        0 => a < b,
+                        not > (TimelineConstNegRel) => true,
+                        _ => false
+                    };
+
+                    return negRel;
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        Assert.Contains("TimelineMulRhs", partial.DirectMemberReferences);
+        Assert.Contains("TimelineMulLhs", partial.DirectMemberReferences);
+        Assert.Contains("TimelineNullCond", partial.DirectMemberReferences);
+        Assert.Contains("TimelinePredefinedMember", partial.DirectMemberReferences);
+        Assert.Contains("TimelineSpaceNullDot", partial.DirectMemberReferences);
+        Assert.Contains("TimelineDanglingDot", partial.DirectMemberReferences);
+        Assert.Contains("TimelineDanglingAlias", partial.DirectMemberReferences);
+        Assert.Contains("TimelineArraySuffixDot", partial.DirectMemberReferences);
+        Assert.Contains("TimelinePtrGeneric", partial.DirectMemberReferences);
+        Assert.Contains("TimelineTupleExtraIdent", partial.DirectMemberReferences);
+        Assert.Contains("TimelineConstNegRel", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void AcpR5_TypeItemStateMachine_PreservesNestedGenericQualifiedGlobalNullableArrayAndNamedPointerTuples()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private unsafe void CheckValidAcpR5GenericSyntax()
+                {
+                    System.Func<int, string> nestedQualified =
+                        cleanNestedQualified => Combine<Outer<int>.Inner<string>, int>(cleanNestedQualified);
+                    System.Func<int, string> globalArrayNullable =
+                        cleanGlobalArrayNullable => Combine<global::System.Collections.Generic.Dictionary<string, int?>[]?, int>(cleanGlobalArrayNullable);
+                    System.Func<int, string> pointerNamedTuple =
+                        cleanPointerNamedTuple => Combine<(int* Ptr, int? Opt, int[] Arr), int>(cleanPointerNamedTuple);
+                    System.Func<int, string> unboundArity =
+                        cleanUnboundArity => FormatType(typeof(System.Func<,,>), cleanUnboundArity);
+                    System.Func<int, string> complexSuffix =
+                        cleanComplexSuffix => Combine<byte**, int?[]?>(cleanComplexSuffix);
+
+                    _ = nestedQualified;
+                    _ = globalArrayNullable;
+                    _ = pointerNamedTuple;
+                    _ = unboundArity;
+                    _ = complexSuffix;
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        Assert.DoesNotContain("cleanNestedQualified", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanGlobalArrayNullable", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanPointerNamedTuple", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanUnboundArity", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanComplexSuffix", partial.DirectMemberReferences);
+    }
 }
