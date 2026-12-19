@@ -164,6 +164,25 @@ public sealed class PortableSceneProjectTests : IDisposable
     }
 
     [Fact]
+    public void UnreferencedPmdToonSlotsAreNeitherPackagedNorRequiredToExist()
+    {
+        var model = Pmd() with { HasAnimationTail = true, HasToonExtension = true, BoneDisplayFrames = [new("センター", [])],
+            Materials = [Pmd().Materials[0] with { ToonIndex = 0 }],
+            ToonTextures = ["custom.bmp", "private.png", "gone.bmp", .. Enumerable.Range(4, 7).Select(i => $"toon{i:00}.bmp")] };
+        WriteTexture("custom.bmp"); File.WriteAllText(Path.Combine(Source, "private.png"), "private");
+        string path = Path.Combine(Source, "model.pmd"); File.WriteAllBytes(path, PmdWriter.ToBytes(model));
+        SceneProjectStore.Save(Project, Composition(path), new(), Portable, Token);
+        string bundle = Bundle();
+        PmdModel saved;
+        using (var stream = File.OpenRead(Path.Combine(bundle, "model.pmd"))) saved = PmdReader.Read(stream);
+        Assert.Equal(ExpectedTexture(".bmp"), File.ReadAllBytes(Path.Combine(bundle, saved.ToonTextures[0])));
+        Assert.Equal("", saved.ToonTextures[1]); Assert.Equal("", saved.ToonTextures[2]);
+        Assert.Equal(model.ToonTextures[3..], saved.ToonTextures[3..]);
+        foreach (string file in Directory.EnumerateFiles(bundle))
+            Assert.NotEqual("private", File.ReadAllText(file));
+    }
+
+    [Fact]
     public void DuplicateModelsAndTextureContentUseOneImmutableBundle()
     {
         string path = WritePmx(); var composition = Composition(path); composition.Add("second", path, ModelRole.Prop, Frame);

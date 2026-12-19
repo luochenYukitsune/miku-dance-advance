@@ -158,11 +158,15 @@ internal static class PortableModelAssets
             try { dependency = ContainedDependency(directory, reference); }
             catch (InvalidDataException error) { capture.Skip(path, reference, error.Message); return ""; }
             if (dependencies.TryGetValue(dependency, out string? samePath)) return samePath;
-            // Reject reparse points before the missing-dependency catch so symlinks/junctions are never
-            // misclassified as missing textures or silently dropped under the manual opt-in.
-            RejectRedirects(dependency);
             Resource resource;
-            try { resource = SnapshotFile(dependency, limits.FileBytes, token); }
+            try
+            {
+                // An attribute probe that fails (e.g. access revoked after loading) is an unreadable dependency
+                // like any other. The filter below lets a confirmed reparse point through, so symlinks/junctions
+                // are never misclassified as missing textures or silently dropped under the manual opt-in.
+                RejectRedirects(dependency);
+                resource = SnapshotFile(dependency, limits.FileBytes, token);
+            }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
             {
                 if (capture.LeaveMissingDependenciesEmpty)
@@ -230,6 +234,9 @@ internal static class PortableModelAssets
             {
                 if (name.Length == 0) return name;
                 bool common = Enumerable.Range(1, 10).Any(i => name.Equals($"toon{i:00}.bmp", StringComparison.OrdinalIgnoreCase));
+                // A slot no material uses is never loaded, so its file is neither probed nor packaged (as for
+                // unreferenced PMX textures). A built-in name stays: it only names the shared toon.
+                if (!usedToons.Contains(index)) return common ? name : "";
                 // Saba checks a model-local toon before the shared data directory. Preserve an
                 // authored local override, even if its name happens to equal a built-in toon.
                 string local;
@@ -240,9 +247,19 @@ internal static class PortableModelAssets
                     capture.Skip(path, name, error.Message);
                     return "";
                 }
-                RejectRedirects(local);
-                if (common && !usedToons.Contains(index)) return name;
-                return common && !File.Exists(local) ? name : Copy(name);
+                if (!common) return Copy(name);
+                // Loading falls back to the built-in toon when it cannot see a local override, so an override
+                // that cannot be probed counts as absent here too. A reparse point still fails the save.
+                try
+                {
+                    RejectRedirects(local);
+                    if (!File.Exists(local)) return name;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
+                {
+                    return name;
+                }
+                return Copy(name);
             }).ToArray();
             bool changedToons = !toons.SequenceEqual(model.ToonTextures);
             modelName = "model.pmd"; modelResource = Resource.FromBytes(PmdWriter.ToBytes(model with { Materials = materials, ToonTextures = toons,
