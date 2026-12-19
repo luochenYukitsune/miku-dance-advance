@@ -137,11 +137,15 @@ internal sealed record WorkspaceHistoryLifecycleHooks(
 /// </summary>
 internal abstract class WorkspaceHistoryEntry
 {
+    private static long nextEntryId;
+
     private protected WorkspaceHistoryEntry(string? undoDescription = null)
     {
+        EntryId = Interlocked.Increment(ref nextEntryId);
         UndoDescription = undoDescription;
     }
 
+    internal long EntryId { get; }
     internal string? UndoDescription { get; }
 
     private protected virtual bool PreservePoseDrafts => false;
@@ -516,6 +520,7 @@ internal sealed class WorkspaceHistoryLedger
     private readonly IWorkspaceHistoryHost host;
     private readonly Stack<WorkspaceHistoryEntry> undo = [];
     private readonly Stack<WorkspaceHistoryEntry> redo = [];
+    private long version;
 
     internal WorkspaceHistoryLedger(IWorkspaceHistoryHost host)
     {
@@ -529,12 +534,16 @@ internal sealed class WorkspaceHistoryLedger
         || (redo.TryPeek(out var next) && next is NumberEditStep);
     internal int UndoCount => undo.Count;
     internal int RedoCount => redo.Count;
+    internal long Version => version;
+    internal long TopUndoEntryId => undo.TryPeek(out var entry) ? entry.EntryId : 0;
+    internal long TopRedoEntryId => redo.TryPeek(out var entry) ? entry.EntryId : 0;
 
     internal void Record(WorkspaceHistoryEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
         undo.Push(entry);
         redo.Clear();
+        version++;
     }
 
     internal WorkspaceHistoryCheckpoint CaptureCheckpoint()
@@ -553,6 +562,7 @@ internal sealed class WorkspaceHistoryLedger
         var beforeRedoSnapshot = checkpoint.RedoSnapshot;
         for (int i = beforeRedoSnapshot.Length - 1; i >= 0; i--)
             redo.Push(beforeRedoSnapshot[i]);
+        version++;
     }
 
     internal bool Undo() => Replay(undo, redo, undoing: true);
@@ -562,6 +572,7 @@ internal sealed class WorkspaceHistoryLedger
     {
         undo.Clear();
         redo.Clear();
+        version++;
     }
 
     private bool Replay(Stack<WorkspaceHistoryEntry> from, Stack<WorkspaceHistoryEntry> to, bool undoing)
@@ -572,7 +583,10 @@ internal sealed class WorkspaceHistoryLedger
         // Phase 2: Prune obsolete numeric draft entries from the top of the source stack.
         // A scene seek can discard its transient draft. Never replay that old field into the new frame.
         while (from.TryPeek(out var obsolete) && obsolete is NumberEditStep numberEdit && !numberEdit.Edit.CanReplay(undoing))
+        {
             from.Pop();
+            version++;
+        }
 
         // Phase 3: Peek the top replayable entry.
         if (!from.TryPeek(out var entry))
@@ -586,6 +600,7 @@ internal sealed class WorkspaceHistoryLedger
         // Phase 5: Commit stack transition.
         from.Pop();
         to.Push(entry);
+        version++;
 
         // Phase 6: Numeric draft edits replay in-place and notify without triggering MarkChanged or SceneChangedEvent.
         if (entry is NumberEditStep numberStep)

@@ -112,7 +112,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
     {
         ArgumentNullException.ThrowIfNull(context);
         var (face, hair, body, lightmapRamp) = ExtractBindings(context.Bindings);
-        var effectiveRole = ResolveEffectiveV2Role(context, semanticRole);
+        var effectiveRole = ResolveEffectiveV2Role(context, semanticRole, hasConservativeBodyBinding: body is not null || lightmapRamp is not null);
 
         if (face is not null
             && effectiveRole == StyleV2SemanticRole.Face
@@ -254,7 +254,11 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
                     case ModeBody:
                     case ModeLightmapRamp:
                         if (context.GuessMaterialRoles && !string.IsNullOrWhiteSpace(context.MaterialName))
-                            return new StyleMaterialClassification(GuessMaterialRole(context.MaterialName));
+                        {
+                            var guessed = GuessMaterialRole(context.MaterialName);
+                            if (guessed is StyleMaterialRole.Body or StyleMaterialRole.Hair)
+                                return new StyleMaterialClassification(guessed);
+                        }
                         return new StyleMaterialClassification(StyleMaterialRole.Body);
                 }
             }

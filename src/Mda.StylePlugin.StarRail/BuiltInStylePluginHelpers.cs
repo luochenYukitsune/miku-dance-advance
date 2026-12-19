@@ -265,7 +265,10 @@ internal static class BuiltInStylePluginHelpers
     // V2 surface contract, semantic role resolution & default CB packing
     // -------------------------------------------------------------------------
 
-    public static StyleV2SemanticRole ResolveEffectiveV2Role(StyleDrawContext context, StyleV2SemanticRole analyzerRole)
+    public static StyleV2SemanticRole ResolveEffectiveV2Role(
+        StyleDrawContext context,
+        StyleV2SemanticRole analyzerRole,
+        bool hasConservativeBodyBinding = false)
     {
         if (analyzerRole == StyleV2SemanticRole.Stage)
             return StyleV2SemanticRole.Stage;
@@ -274,7 +277,11 @@ internal static class BuiltInStylePluginHelpers
             StyleMaterialRole.Face => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Face,
             StyleMaterialRole.Eye => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Eye,
             StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
-            _ => analyzerRole,
+            _ => hasConservativeBodyBinding
+                && analyzerRole is StyleV2SemanticRole.Face or StyleV2SemanticRole.Eye
+                    or StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash
+                ? StyleV2SemanticRole.Body
+                : analyzerRole,
         };
     }
 
