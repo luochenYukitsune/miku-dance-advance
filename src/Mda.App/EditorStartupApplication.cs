@@ -108,6 +108,11 @@ internal sealed partial class EditorStartupApplication
     {
         startup.Opened -= OnStartupOpened;
         EditorPluginService? preparedPlugins = null;
+        EditorWindow? handedOffEditor = null;
+        EditorFileOpenRequest? handedOffOpenRequest = null;
+        bool handedOffEditorClosed = false;
+        void OnHandedOffEditorClosed(object? _, EventArgs __) => handedOffEditorClosed = true;
+
         try
         {
             metrics.RecordReducedMotion(startup.IsReducedMotionActive);
@@ -205,73 +210,155 @@ internal sealed partial class EditorStartupApplication
             editor.ShowInTaskbar = true;
             editor.ShowActivated = true;
             editor.Closed -= OnPreparedEditorClosed;
+            editor.Closed += OnHandedOffEditorClosed;
             startup.Closed -= OnStartupClosed;
             completed = true;
             startup.StopAnimation();
             if (!editor.IsVisible) editor.Show();
-            editor.Activate();
-            startup.Close();
-
-            bool editorInteractive = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(
-                editor,
-                token,
-                () => !lifetimeExited);
-            if (!editorInteractive || lifetimeExited)
-            {
-                DetachMetricsHooks();
-                TryExportMetrics();
-                return;
-            }
-
-            SetPhase(EditorStartupPhase.Ready);
-            DetachMetricsHooks();
-            TryExportMetrics();
-            // Recovery choices belong to the visible, fully initialized editor. Errors here
-            // retain the editor and its copies rather than re-entering startup failure cleanup.
-            await editor.ReviewRecoveryAsync();
-            if (openRequest is not null) await editor.OpenAssociatedFileAsync(openRequest);
+            if (!handedOffEditorClosed) editor.Activate();
+            handedOffEditor = editor;
+            handedOffOpenRequest = openRequest;
+            try { startup.Close(); }
+            catch (Exception closeError) { Trace.TraceWarning("MDA startup window close after handoff failed: {0}", closeError.GetType().Name); }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (lifetimeExited && !closed)
+                FinalizeStartupMetrics(EditorStartupPhase.Cancelled);
+        }
         catch (Exception error)
         {
-            if (closed || lifetimeExited) return;
-            LastError = error;
-            try { ClosePreparedEditor(); }
-            catch (Exception cleanupError) { error.Data["StartupCleanupError"] = cleanupError; }
-            startup.StopAnimation();
-            if (!closed && !lifetimeExited)
-            {
-                startup.ShowFailure(error);
-                startup.Activate();
-            }
-            if (closed || lifetimeExited)
-            {
-                DetachMetricsHooks();
-                TryExportMetrics();
-                return;
-            }
-            bool failureInteractive = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(
-                startup,
-                CancellationToken.None,
-                () => !closed && !lifetimeExited);
-            if (!failureInteractive || closed || lifetimeExited)
-            {
-                DetachMetricsHooks();
-                TryExportMetrics();
-                return;
-            }
-            SetPhase(EditorStartupPhase.Failed);
-            DetachMetricsHooks();
-            TryExportMetrics();
+            await HandleStartupFailureAsync(error);
         }
         finally
         {
+            if (handedOffEditor is null && editor is not null)
+                editor.Closed -= OnHandedOffEditorClosed;
             if (preparedPlugins is not null)
             {
                 try { await preparedPlugins.DisposeAsync(); }
                 catch (Exception error) { LastError ??= error; }
             }
         }
+
+        if (handedOffEditor is not null)
+        {
+            await CompleteHandedOffEditorAsync(
+                handedOffEditor,
+                handedOffOpenRequest,
+                () => handedOffEditorClosed,
+                OnHandedOffEditorClosed);
+        }
+    }
+
+    private async Task CompleteHandedOffEditorAsync(
+        EditorWindow handedOffEditor,
+        EditorFileOpenRequest? openRequest,
+        Func<bool> isEditorClosed,
+        EventHandler onHandedOffEditorClosed)
+    {
+        try
+        {
+            if (!isEditorClosed() && !lifetimeExited)
+            {
+                try
+                {
+                    _ = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(
+                        handedOffEditor,
+                        token,
+                        () => !isEditorClosed() && !lifetimeExited);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested || lifetimeExited || isEditorClosed()) { }
+                catch (Exception error)
+                {
+                    Trace.TraceWarning("MDA startup editor interactive observation degraded: {0}", error.GetType().Name);
+                }
+            }
+
+            if (isEditorClosed() || lifetimeExited)
+            {
+                FinalizeStartupMetrics(EditorStartupPhase.Cancelled);
+                return;
+            }
+
+            FinalizeStartupMetrics(EditorStartupPhase.Ready);
+            // Recovery choices and associated file opening belong to the visible, handed-off editor.
+            // Errors here retain the editor rather than re-entering startup failure cleanup.
+            await handedOffEditor.ReviewRecoveryAsync();
+            if (!isEditorClosed() && !lifetimeExited && openRequest is not null)
+                await handedOffEditor.OpenAssociatedFileAsync(openRequest);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || lifetimeExited || isEditorClosed())
+        {
+            FinalizeStartupMetrics(EditorStartupPhase.Cancelled);
+        }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("MDA post-handoff startup continuation failed: {0}", error.GetType().Name);
+            FinalizeStartupMetrics(isEditorClosed() || lifetimeExited ? EditorStartupPhase.Cancelled : EditorStartupPhase.Ready);
+        }
+        finally
+        {
+            handedOffEditor.Closed -= onHandedOffEditorClosed;
+        }
+    }
+
+    private async Task HandleStartupFailureAsync(Exception error)
+    {
+        if (closed || lifetimeExited)
+        {
+            FinalizeStartupMetrics(EditorStartupPhase.Cancelled);
+            return;
+        }
+
+        try
+        {
+            LastError = error;
+            try { ClosePreparedEditor(); }
+            catch (Exception cleanupError) { error.Data["StartupCleanupError"] = cleanupError; }
+
+            startup.StopAnimation();
+            if (!closed && !lifetimeExited)
+            {
+                startup.ShowFailure(error);
+                if (!startup.IsVisible) startup.Show();
+                startup.Activate();
+            }
+
+            if (closed || lifetimeExited)
+            {
+                FinalizeStartupMetrics(EditorStartupPhase.Cancelled);
+                return;
+            }
+
+            try
+            {
+                _ = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(
+                    startup,
+                    token,
+                    () => !closed && !lifetimeExited);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested || closed || lifetimeExited) { }
+            catch (Exception observationError)
+            {
+                Trace.TraceWarning("MDA startup failure interactive observation degraded: {0}", observationError.GetType().Name);
+            }
+
+            FinalizeStartupMetrics(closed || lifetimeExited ? EditorStartupPhase.Cancelled : EditorStartupPhase.Failed);
+        }
+        catch (Exception failureHandlingError)
+        {
+            Trace.TraceWarning("MDA startup failure presentation degraded: {0}", failureHandlingError.GetType().Name);
+            FinalizeStartupMetrics(closed || lifetimeExited ? EditorStartupPhase.Cancelled : EditorStartupPhase.Failed);
+        }
+    }
+
+    private void FinalizeStartupMetrics(EditorStartupPhase fallbackTerminalPhase)
+    {
+        if (!EditorStartupMetricsRecorder.IsTerminalPhase(Phase))
+            SetPhase(fallbackTerminalPhase);
+        DetachMetricsHooks();
+        TryExportMetrics();
     }
 
     private async Task YieldToStartupFrameAsync()
@@ -470,6 +557,10 @@ internal sealed partial class EditorStartupApplication
                 metrics.RecordFirstInteractive(source);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("MDA startup surface interactive observation failed: {0}", error.GetType().Name);
+        }
     }
 
     private async void ObserveCustomInputInteractiveAsync(
@@ -483,6 +574,10 @@ internal sealed partial class EditorStartupApplication
                 metrics.RecordFirstInteractive(source);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("MDA startup custom input interactive observation failed: {0}", error.GetType().Name);
+        }
     }
 
     private void OnStartupFirstPaintCommitted() => metrics.RecordFirstPaint();

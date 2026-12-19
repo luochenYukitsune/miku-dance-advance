@@ -22,6 +22,7 @@ public sealed partial class EditorStartupWindow : Window
     private readonly DispatcherTimer copyFeedbackTimer;
     private string technicalDetails = string.Empty;
     private bool windowClosed;
+    private bool showingFailure;
     private bool firstPaintQueued;
     private bool firstPaintCommitted;
     private string copyFeedback = "复制详情";
@@ -58,7 +59,7 @@ public sealed partial class EditorStartupWindow : Window
                 if (!allowed) brandMotion.Finish();
                 ReducedMotionChanged?.Invoke(IsReducedMotionActive);
             });
-            brandMotion.Play();
+            if (!showingFailure) brandMotion.Play();
         };
         DetachedFromVisualTree += (_, _) =>
         {
@@ -94,6 +95,7 @@ public sealed partial class EditorStartupWindow : Window
 
     internal void ShowFailure(Exception error)
     {
+        showingFailure = true;
         ResetUpdateSurface();
         StopAnimation();
         copyFeedbackTimer.Stop();

@@ -231,7 +231,7 @@ internal sealed class EditorStartupMetricsRecorder
     {
         lock (gate)
         {
-            double effectiveNowMs = terminalElapsedMs ?? ElapsedMillisecondsLocked();
+            double effectiveNowMs = terminalElapsedMs ?? MonotonicElapsedMillisecondsLocked();
             var phaseTimings = new EditorStartupPhaseTiming[phases.Count];
             for (int i = 0; i < phases.Count; i++)
             {
