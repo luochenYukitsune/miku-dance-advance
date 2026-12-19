@@ -32,6 +32,9 @@
 #if !FileExists(StageDir + "\licenses\source\" + MikuDanceStudioNotice)
   #error Staging lacks the MikuDanceStudio license notice.
 #endif
+#if !FileExists(StageDir + "\tools\dxc\LICENSE-MS.txt")
+  #error Staging lacks the DirectX Shader Compiler Microsoft license notice.
+#endif
 #if FileExists(StageDir + "\" + ClassicRuntimeDir + "\" + ClassicMarker)
   #if !FileExists(StageDir + "\" + ClassicHostDir + "\" + ClassicHostAssembly) || !FileExists(StageDir + "\" + ClassicHostDir + "\" + ClassicHostDependencies) || !FileExists(StageDir + "\" + ClassicHostDir + "\" + ClassicRenderingAssembly)
     #error Full staging lacks one or more Classic managed host files.
@@ -121,6 +124,7 @@ Source: "{#StageDir}\Yukiori.Rendering.D3D12.dll"; DestDir: "{app}"; Components:
 Source: "{#StageDir}\Yukiori.ViewOutput.D3D12.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
 Source: "{#StageDir}\mmd_mikktspace.dll"; DestDir: "{app}"; Components: d3d12; Flags: ignoreversion
 Source: "{#StageDir}\tools\dxc\*"; DestDir: "{app}\tools\dxc"; Components: d3d12; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\tools\dxc\LICENSE-MS.txt"; DestName: "mda-d3d12-dxc-microsoft-license.txt"; Flags: dontcopy
 #if DirExists(StageDir + "\tools\upscaling")
 Source: "{#StageDir}\tools\upscaling\*"; DestDir: "{app}\tools\upscaling"; Components: d3d12; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
@@ -181,6 +185,11 @@ english.UserDataKeep=Keep personal files (default)
 english.UserDataDelete=Delete personal files
 english.UserDataCancel=Cancel uninstall
 english.UserDataDeleteFailed=Some personal files could not be safely removed. Their location has been kept so that MDA can find them after reinstalling.
+english.ThirdPartyLicenseTitle=Third-party proprietary runtime terms
+english.ThirdPartyLicenseDescription=Modern rendering (Direct3D 12) bundles third-party proprietary runtimes.
+english.ThirdPartyLicensePrompt=Includes Microsoft DXC (LICENSE-MS.txt below) and, when staged, Microsoft VC++ v14 Runtime, AMD FSR, and Intel XeSS (full notices under tools\dxc\ and tools\upscaling\licenses\). These proprietary runtimes stay outside MPL-2.0, apply to Windows only, and require terms protecting Microsoft and each vendor at least as much as below.
+english.ThirdPartyLicenseAccept=I agree to the Microsoft DXC and bundled third-party runtime terms.
+english.ThirdPartyLicenseRequired=Agree to the third-party proprietary runtime terms to install MDA.
 chinesesimplified.UserDataTitle=设置、插件与自动保存
 chinesesimplified.UserDataDescription=选择 MDA 个人文件夹，也可以保留默认位置。
 chinesesimplified.UserDataPrompt=设置、插件、自动保存副本、临时文件和日志会分类保存在这里。保留已有设置。旧插件留在原处，须适配 API 3 并重新编译。工程、原始模型和导出视频留在原位置。通常直接使用默认位置即可；要放到其他磁盘，请选择一个 MDA 专用文件夹。卸载时默认保留这些文件。
@@ -206,6 +215,11 @@ chinesesimplified.associatemodels=MMD 模型（.pmx / .pmd）
 chinesesimplified.associatemotions=MMD 动作（.vmd）
 chinesesimplified.associateposes=MMD 姿势（.vpd）
 chinesesimplified.TransferFailed=请关闭 MDA，使用同一安装包、目录和组件重试。请在安装日志中查看文件、快捷方式或关联冲突，保留备份目录。
+chinesesimplified.ThirdPartyLicenseTitle=第三方专有运行库条款
+chinesesimplified.ThirdPartyLicenseDescription=现代渲染引擎（Direct3D 12）随附第三方专有运行库。
+chinesesimplified.ThirdPartyLicensePrompt=随附 Microsoft DXC（下文为 LICENSE-MS.txt 原文），装配超分时还包含 Microsoft VC++ v14 Runtime、AMD FSR 与 Intel XeSS（完整声明位于 tools\dxc\ 与 tools\upscaling\licenses\）。这些专有运行库不适用 MPL-2.0，仅限 Windows，须同意不低于下文条款的同等保护约束。
+chinesesimplified.ThirdPartyLicenseAccept=我同意 Microsoft DXC 及随附第三方专有运行库条款。
+chinesesimplified.ThirdPartyLicenseRequired=安装 MDA 需要同意第三方专有运行库条款。
 japanese.SharedComponent=エディターと共通ファイル（FFmpeg を含む）
 japanese.ModernComponent=モダンエンジン（Direct3D 12 とアップスケーリング）
 japanese.FileAssociations=MDA で開くファイル形式
@@ -231,6 +245,11 @@ japanese.UserDataKeep=個人ファイルを保持（既定）
 japanese.UserDataDelete=個人ファイルを削除
 japanese.UserDataCancel=アンインストールを中止
 japanese.UserDataDeleteFailed=一部の個人ファイルを安全に削除できませんでした。再インストール後に MDA が見つけられるよう、保存先の記録を保持しました。
+japanese.ThirdPartyLicenseTitle=サードパーティ製プロプライエタリランタイム条項
+japanese.ThirdPartyLicenseDescription=モダンエンジン（Direct3D 12）にはサードパーティ製プロプライエタリランタイムが含まれます。
+japanese.ThirdPartyLicensePrompt=Microsoft DXC（下に LICENSE-MS.txt 原文を表示）および同梱時の Microsoft VC++ v14 Runtime、AMD FSR、Intel XeSS を含みます（全文は tools\dxc\・tools\upscaling\licenses\）。これらは MPL-2.0 対象外の Windows 専用ランタイムであり、下掲と同等以上の保護条件への同意が必要です。
+japanese.ThirdPartyLicenseAccept=Microsoft DXC および同梱サードパーティ製ランタイム条項に同意します。
+japanese.ThirdPartyLicenseRequired=MDA をインストールするには、サードパーティ製プロプライエタリランタイム条項への同意が必要です。
 
 #ifdef HasClassic
 english.ClassicComponent=Classic MMD / MME render engine (optional)
@@ -269,6 +288,8 @@ const
   CheckShell = 0;
   ApplyShell = 1;
   RemoveShell = 2;
+  CP_UTF8 = 65001;
+  MB_ERR_INVALID_CHARS = $00000008;
 
 var
   UserDataPage: TInputDirWizardPage;
@@ -277,6 +298,8 @@ var
   PreviousEntry: String;
   Prepared, TransferComplete, AllowCurrent: Boolean;
   UninstallUserDataRoot: String;
+  ThirdPartyLicensePage: TOutputMsgMemoWizardPage;
+  ThirdPartyLicenseAccepted: TNewCheckBox;
 #ifdef HasClassic
   ClassicLicensePage: TOutputMsgMemoWizardPage;
   ClassicLicenseAccepted: TNewCheckBox;
@@ -284,6 +307,50 @@ var
 
 function UserDataGetFileAttributes(FileName: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function MultiByteToWideChar(CodePage: Cardinal; dwFlags: Cardinal;
+  lpMultiByteStr: AnsiString; cbMultiByte: Integer;
+  lpWideCharStr: String; cchWideChar: Integer): Integer;
+  external 'MultiByteToWideChar@kernel32.dll stdcall';
+
+function DecodeUtf8(Value: AnsiString): String;
+var
+  Len: Integer;
+begin
+  Result := '';
+  if Length(Value) = 0 then Exit;
+  if (Length(Value) >= 3) and (Ord(Value[1]) = $EF) and (Ord(Value[2]) = $BB) and (Ord(Value[3]) = $BF) then
+    Value := Copy(Value, 4, Length(Value) - 3);
+  if Length(Value) = 0 then Exit;
+  Len := MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Value, Length(Value), '', 0);
+  if Len <= 0 then
+  begin
+    Result := String(Value);
+    Exit;
+  end;
+  SetLength(Result, Len);
+  if MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, Value, Length(Value), Result, Len) <= 0 then
+    Result := String(Value);
+end;
+
+function CreateRuntimeLicensePage(AfterID: Integer; TempFileName, LoadError,
+  Title, Description, Prompt, AcceptCaption: String;
+  var AcceptCheckBox: TNewCheckBox): TOutputMsgMemoWizardPage;
+var
+  LicenseText: AnsiString;
+begin
+  ExtractTemporaryFile(TempFileName);
+  if not LoadStringFromFile(ExpandConstant('{tmp}\' + TempFileName), LicenseText) then
+    RaiseException(LoadError);
+  Result := CreateOutputMsgMemoPage(AfterID, Title, Description, Prompt, DecodeUtf8(LicenseText));
+  Result.RichEditViewer.Height := Result.SurfaceHeight - Result.RichEditViewer.Top - ScaleY(44);
+  AcceptCheckBox := TNewCheckBox.Create(Result);
+  AcceptCheckBox.Parent := Result.Surface;
+  AcceptCheckBox.Top := Result.SurfaceHeight - ScaleY(36);
+  AcceptCheckBox.Width := Result.SurfaceWidth;
+  AcceptCheckBox.Height := ScaleY(32);
+  AcceptCheckBox.Caption := AcceptCaption;
+end;
 
 function HasFileAssociationTasks: Boolean;
 begin
@@ -505,10 +572,6 @@ begin
 end;
 
 procedure InitializeWizard;
-#ifdef HasClassic
-var
-  LicenseText: AnsiString;
-#endif
 begin
   OriginalUserDataRoot := ExpandConstant('{localappdata}\MDA');
   RegQueryStringValue(HKCU, UserDataRegistryKey, 'UserDataRoot', OriginalUserDataRoot);
@@ -523,30 +586,31 @@ begin
   UserDataPage.Values[0] := ExpandConstant('{param:USERDATAROOT}');
   if UserDataPage.Values[0] = '' then
     UserDataPage.Values[0] := OriginalUserDataRoot;
+  ThirdPartyLicensePage := CreateRuntimeLicensePage(wpSelectComponents,
+    'mda-d3d12-dxc-microsoft-license.txt',
+    'The third-party runtime license could not be read.',
+    CustomMessage('ThirdPartyLicenseTitle'), CustomMessage('ThirdPartyLicenseDescription'),
+    CustomMessage('ThirdPartyLicensePrompt'), CustomMessage('ThirdPartyLicenseAccept'),
+    ThirdPartyLicenseAccepted);
 #ifdef HasClassic
-  ExtractTemporaryFile('mda-classic-microsoft-license.txt');
-  if not LoadStringFromFile(ExpandConstant('{tmp}\mda-classic-microsoft-license.txt'), LicenseText) then
-    RaiseException('The Classic runtime license could not be read.');
-  ClassicLicensePage := CreateOutputMsgMemoPage(wpSelectComponents,
+  ClassicLicensePage := CreateRuntimeLicensePage(ThirdPartyLicensePage.ID,
+    'mda-classic-microsoft-license.txt',
+    'The Classic runtime license could not be read.',
     CustomMessage('ClassicLicenseTitle'), CustomMessage('ClassicLicenseDescription'),
-    CustomMessage('ClassicLicensePrompt'), String(LicenseText));
-  ClassicLicensePage.RichEditViewer.Height := ClassicLicensePage.SurfaceHeight - ClassicLicensePage.RichEditViewer.Top - ScaleY(36);
-  ClassicLicenseAccepted := TNewCheckBox.Create(ClassicLicensePage);
-  ClassicLicenseAccepted.Parent := ClassicLicensePage.Surface;
-  ClassicLicenseAccepted.Top := ClassicLicensePage.SurfaceHeight - ScaleY(28);
-  ClassicLicenseAccepted.Width := ClassicLicensePage.SurfaceWidth;
-  ClassicLicenseAccepted.Height := ScaleY(20);
-  ClassicLicenseAccepted.Caption := CustomMessage('ClassicLicenseAccept');
+    CustomMessage('ClassicLicensePrompt'), CustomMessage('ClassicLicenseAccept'),
+    ClassicLicenseAccepted);
 #endif
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
-#ifdef HasClassic
   { Silent installs acknowledge the same terms in PrepareToInstall. }
-  Result := (PageID = ClassicLicensePage.ID) and
-    (WizardSilent or not WizardIsComponentSelected('classic'));
+  if PageID = ThirdPartyLicensePage.ID then
+    Result := WizardSilent or not WizardIsComponentSelected('d3d12');
+#ifdef HasClassic
+  if PageID = ClassicLicensePage.ID then
+    Result := WizardSilent or not WizardIsComponentSelected('classic');
 #endif
 end;
 
@@ -558,6 +622,11 @@ begin
     Result := IsValidUserDataRoot(UserDataPage.Values[0], WizardDirValue);
     if not Result then
       MsgBox(CustomMessage('UserDataInvalid'), mbInformation, MB_OK);
+  end;
+  if (CurPageID = ThirdPartyLicensePage.ID) and WizardIsComponentSelected('d3d12') and not ThirdPartyLicenseAccepted.Checked then
+  begin
+    MsgBox(CustomMessage('ThirdPartyLicenseRequired'), mbInformation, MB_OK);
+    Result := False;
   end;
 #ifdef HasClassic
   if (CurPageID = ClassicLicensePage.ID) and WizardIsComponentSelected('classic') and not ClassicLicenseAccepted.Checked then
@@ -945,8 +1014,19 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  if WizardIsComponentSelected('d3d12') then
+  begin
+    if WizardSilent then
+    begin
+      { Silent deployments must explicitly acknowledge the bundled third-party runtime terms. }
+      if CompareText(ExpandConstant('{param:ACCEPTTHIRDPARTYLICENSES|no}'), 'yes') <> 0 then
+        Result := CustomMessage('ThirdPartyLicenseRequired') + ' /ACCEPTTHIRDPARTYLICENSES=yes';
+    end
+    else if not ThirdPartyLicenseAccepted.Checked then
+      Result := CustomMessage('ThirdPartyLicenseRequired');
+  end;
 #ifdef HasClassic
-  if WizardIsComponentSelected('classic') then
+  if (Result = '') and WizardIsComponentSelected('classic') then
   begin
     if WizardSilent then
     begin
@@ -960,7 +1040,7 @@ begin
 #endif
   if (Result = '') and not IsValidUserDataRoot(UserDataPage.Values[0], WizardDirValue) then
     Result := CustomMessage('UserDataInvalid');
-  { Refusing a Classic license must leave the previous installation intact. }
+  { Refusing a runtime license must leave the previous installation intact. }
   if Result = '' then
   begin
     try

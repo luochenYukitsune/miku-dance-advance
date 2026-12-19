@@ -33,7 +33,7 @@ public partial class EditorWindow : Window
     private ViewOutputPresetMigrationInfo _previewQualityMigration = ViewOutputPresetMigrationInfo.None;
     private CancellationTokenSource? _startupPreviewMigrationProbeCts;
     private Task _startupPreviewMigrationTask = Task.CompletedTask;
-    private EditorPreviewCapabilities? _overrideCachedCapabilities;
+    private (EditorPreviewCapabilities Capabilities, string RequestedAdapter, string? ObservedAdapter, int Width, int Height)? _overrideCachedCapabilities;
 
     public EditorWindow() : this(true) { }
     public EditorWindow(bool persistPreferences) : this(persistPreferences, null) { }
@@ -57,6 +57,7 @@ public partial class EditorWindow : Window
             if (args.Property == Expander.IsExpandedProperty) RefreshLightingInspector();
         };
         InitializeFileDrop();
+        InitializeRecentProjects();
         InitializeClassicEffects();
         var modelBrowser = this.FindControl<EditorModelBrowser>("ModelBrowserSurface")!;
         modelBrowser.OpenModelPropertiesRequested += (_, _) => OpenModelProperties(this, new Avalonia.Interactivity.RoutedEventArgs());

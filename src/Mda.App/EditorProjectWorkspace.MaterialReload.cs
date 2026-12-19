@@ -363,16 +363,14 @@ public sealed partial class EditorProjectWorkspace
                 portableUnbackedAccessories.ExceptWith(reloadedAccessoryIds);
 
             ProjectMetadata = candidateMetadata;
-            RecordHistory(new(
+            history.Record(new SessionStep(
                 session,
-                session,
-                true,
                 commitBeforeMappings,
                 SnapshotMappings(),
                 beforeMetadata,
                 candidateMetadata,
-                PreservePoseDrafts: true,
-                PreserveRenderBinding: false));
+                preservePoseDrafts: true,
+                preserveRenderBinding: false));
             MarkChanged(preservePoseDrafts: true, preserveRenderBinding: false);
             if (RenderEngine is EditorModernRenderEngine)
                 StartShaderPrewarm();

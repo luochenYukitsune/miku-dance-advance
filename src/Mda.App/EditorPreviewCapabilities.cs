@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Collections.Concurrent;
 using Yukiori.Core;
 using Yukiori.ViewOutput;
 using Yukiori.ViewOutput.D3D12;
@@ -70,56 +69,400 @@ public sealed record EditorPreviewCapabilities(
         .Where(reason => !string.IsNullOrWhiteSpace(reason)).Select(reason => reason!).ToArray();
     public string UnavailableReason => string.Join(Environment.NewLine, Reasons);
 
+    internal const int MinDisplayDimension = 1;
+    internal const int MaxDisplayDimension = 4096;
+    internal const int MaxCapabilityCacheEntries = 16;
+
     private readonly record struct CapabilityCacheKey(
+        string FsrPath,
+        string XessPath,
+        string AdapterName,
+        int DisplayWidth,
+        int DisplayHeight);
+
+    private readonly record struct CapabilityRefreshScopeKey(
         string FsrPath,
         string XessPath,
         string AdapterName);
 
-    private static readonly ConcurrentDictionary<CapabilityCacheKey, EditorPreviewCapabilities> CapabilityCache = new();
+    private sealed record CapabilityCacheEntry(
+        CapabilityCacheKey Key,
+        EditorPreviewCapabilities Capabilities);
+
+    private sealed record ScopeRefreshTicketEntry(
+        CapabilityRefreshScopeKey Scope,
+        long Ticket);
+
+    private static readonly object CacheGate = new();
+    private static readonly Dictionary<CapabilityCacheKey, LinkedListNode<CapabilityCacheEntry>> CapabilityCache = new();
+    private static readonly LinkedList<CapabilityCacheEntry> CapabilityCacheLru = new();
+    private static readonly Dictionary<CapabilityRefreshScopeKey, LinkedListNode<ScopeRefreshTicketEntry>> ScopeRefreshTickets = new();
+    private static readonly LinkedList<ScopeRefreshTicketEntry> ScopeRefreshTicketsLru = new();
+    private static long _cacheGeneration;
+    private static long _refreshTicketSequence;
+    private static long _clearBarrierTicket;
+    private static long _evictedScopeTicketWatermark;
 
     private static string NormalizeKeyPart(string? value)
         => string.IsNullOrWhiteSpace(value) ? "" : value.Trim().ToUpperInvariant();
 
-    private static CapabilityCacheKey MakeCacheKey(EditorOptionalRuntimePaths paths, string? adapterName) => new(
+    internal static string NormalizeAdapterName(string? adapterName)
+        => NormalizeKeyPart(adapterName);
+
+    internal static bool IsValidDisplayDimensions(int displayWidth, int displayHeight)
+        => displayWidth is >= MinDisplayDimension and <= MaxDisplayDimension
+            && displayHeight is >= MinDisplayDimension and <= MaxDisplayDimension;
+
+    private static void ValidateDisplayDimensions(int displayWidth, int displayHeight)
+    {
+        if (displayWidth is < MinDisplayDimension or > MaxDisplayDimension)
+            throw new ArgumentOutOfRangeException(nameof(displayWidth));
+        if (displayHeight is < MinDisplayDimension or > MaxDisplayDimension)
+            throw new ArgumentOutOfRangeException(nameof(displayHeight));
+    }
+
+    private static CapabilityCacheKey MakeCacheKey(EditorOptionalRuntimePaths paths, string? adapterName, int displayWidth, int displayHeight) => new(
         NormalizeKeyPart(paths.FsrLoaderPath),
         NormalizeKeyPart(paths.XessLibraryPath),
-        NormalizeKeyPart(adapterName));
+        NormalizeKeyPart(adapterName),
+        displayWidth,
+        displayHeight);
 
-    /// <summary>Returns cached hardware/component capability probe results for the current runtime paths and adapter.</summary>
+    /// <summary>Returns the most recently accessed (MRU) cached capability probe result for the current runtime paths and adapter across any display size without altering LRU order.</summary>
     public static bool TryGetCached(EditorOptionalRuntimePaths paths, string? adapterName, out EditorPreviewCapabilities? cached)
     {
         ArgumentNullException.ThrowIfNull(paths);
-        return CapabilityCache.TryGetValue(MakeCacheKey(paths, adapterName), out cached);
+        string fsr = NormalizeKeyPart(paths.FsrLoaderPath);
+        string xess = NormalizeKeyPart(paths.XessLibraryPath);
+        string adapter = NormalizeKeyPart(adapterName);
+        lock (CacheGate)
+        {
+            for (var node = CapabilityCacheLru.First; node is not null; node = node.Next)
+            {
+                var key = node.Value.Key;
+                if (key.FsrPath == fsr && key.XessPath == xess && key.AdapterName == adapter)
+                {
+                    cached = node.Value.Capabilities;
+                    return true;
+                }
+            }
+        }
+        cached = null;
+        return false;
     }
 
-    internal static void ClearCapabilityCache() => CapabilityCache.Clear();
-
-    internal static void CacheObserved(EditorOptionalRuntimePaths paths, string? adapterName, EditorPreviewCapabilities result)
+    /// <summary>Returns cached hardware/component capability probe results for the current runtime paths, adapter, and display size.</summary>
+    public static bool TryGetCached(EditorOptionalRuntimePaths paths, string? adapterName, int displayWidth, int displayHeight, out EditorPreviewCapabilities? cached)
     {
-        if (result.PathTracingSoftwareAvailability == EditorCapabilityAvailability.Unknown &&
-            !result.SpatialUpscalingAvailable && result.FsrStatus is null && result.XeSs is null)
+        ArgumentNullException.ThrowIfNull(paths);
+        if (!IsValidDisplayDimensions(displayWidth, displayHeight))
+        {
+            cached = null;
+            return false;
+        }
+        var key = MakeCacheKey(paths, adapterName, displayWidth, displayHeight);
+        lock (CacheGate)
+            return TryGetCachedLocked(key, out cached);
+    }
+
+    private static bool TryGetCachedLocked(CapabilityCacheKey key, out EditorPreviewCapabilities? cached)
+    {
+        if (!CapabilityCache.TryGetValue(key, out var node))
+        {
+            cached = null;
+            return false;
+        }
+        if (!ReferenceEquals(CapabilityCacheLru.First, node))
+        {
+            CapabilityCacheLru.Remove(node);
+            CapabilityCacheLru.AddFirst(node);
+        }
+        cached = node.Value.Capabilities;
+        return true;
+    }
+
+    internal static int CapabilityCacheCount
+    {
+        get
+        {
+            lock (CacheGate)
+                return CapabilityCache.Count;
+        }
+    }
+
+    internal static int ScopeRefreshTicketCount
+    {
+        get
+        {
+            lock (CacheGate)
+                return ScopeRefreshTickets.Count;
+        }
+    }
+
+    internal static void ClearCapabilityCache()
+    {
+        lock (CacheGate)
+        {
+            CapabilityCache.Clear();
+            CapabilityCacheLru.Clear();
+            ScopeRefreshTickets.Clear();
+            ScopeRefreshTicketsLru.Clear();
+            _cacheGeneration++;
+            _clearBarrierTicket = ++_refreshTicketSequence;
+            _evictedScopeTicketWatermark = Math.Max(_evictedScopeTicketWatermark, _clearBarrierTicket);
+        }
+    }
+
+    internal static void CacheObserved(
+        EditorOptionalRuntimePaths paths,
+        string? adapterName,
+        int displayWidth,
+        int displayHeight,
+        EditorPreviewCapabilities result,
+        bool invalidateOtherResolutions = false)
+        => CacheObservedCore(
+            paths,
+            adapterName,
+            displayWidth,
+            displayHeight,
+            result,
+            invalidateOtherResolutions,
+            expectedGeneration: null,
+            refreshTicket: null);
+
+    private static void CacheObservedCore(
+        EditorOptionalRuntimePaths paths,
+        string? adapterName,
+        int displayWidth,
+        int displayHeight,
+        EditorPreviewCapabilities result,
+        bool invalidateOtherResolutions,
+        long? expectedGeneration,
+        long? refreshTicket)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(result);
+        // Validate display dimensions before acquiring CacheGate so out-of-range dimensions
+        // never invalidate existing valid cache entries or advance cache epochs.
+        if (!IsValidDisplayDimensions(displayWidth, displayHeight))
             return;
 
-        CapabilityCache[MakeCacheKey(paths, adapterName)] = result;
-        if (!string.IsNullOrWhiteSpace(result.AdapterName))
-            CapabilityCache[MakeCacheKey(paths, result.AdapterName)] = result;
+        string fsr = NormalizeKeyPart(paths.FsrLoaderPath);
+        string xess = NormalizeKeyPart(paths.XessLibraryPath);
+        string requestedAdapter = NormalizeKeyPart(adapterName);
+        string? observedAdapter = string.IsNullOrWhiteSpace(result.AdapterName) ? null : NormalizeKeyPart(result.AdapterName);
+
+        bool hasObservedCapabilities = !(result.PathTracingSoftwareAvailability == EditorCapabilityAvailability.Unknown
+            && !result.SpatialUpscalingAvailable
+            && result.FsrStatus is null
+            && result.XeSs is null);
+
+        var requestedScope = new CapabilityRefreshScopeKey(fsr, xess, requestedAdapter);
+        CapabilityRefreshScopeKey? observedScope = observedAdapter is not null && observedAdapter != requestedAdapter
+            ? new CapabilityRefreshScopeKey(fsr, xess, observedAdapter)
+            : null;
+
+        lock (CacheGate)
+        {
+            if (invalidateOtherResolutions)
+            {
+                long effectiveTicket;
+                if (refreshTicket is { } ticket)
+                {
+                    if (IsStaleRefreshTicketLocked(ticket, requestedScope, observedScope))
+                        return;
+                    effectiveTicket = ticket;
+                }
+                else
+                {
+                    effectiveTicket = ++_refreshTicketSequence;
+                }
+
+                RecordScopeRefreshTicketLocked(requestedScope, effectiveTicket);
+                if (observedScope is { } observed)
+                    RecordScopeRefreshTicketLocked(observed, effectiveTicket);
+
+                InvalidateAdapterEntriesLocked(fsr, xess, requestedAdapter, observedAdapter);
+            }
+            else if (expectedGeneration is { } expected && _cacheGeneration != expected)
+            {
+                return;
+            }
+
+            // When invalidateOtherResolutions is true for valid dimensions, stale entries were
+            // already invalidated above even if the probe returned an unobserved/empty result.
+            if (!hasObservedCapabilities)
+                return;
+
+            var primaryKey = new CapabilityCacheKey(fsr, xess, requestedAdapter, displayWidth, displayHeight);
+            PutCacheEntryLocked(primaryKey, result);
+            if (observedAdapter is not null && observedAdapter != requestedAdapter)
+            {
+                var observedKey = new CapabilityCacheKey(fsr, xess, observedAdapter, displayWidth, displayHeight);
+                PutCacheEntryLocked(observedKey, result);
+            }
+        }
     }
 
-    /// <summary>Reuses session-cached capabilities unless <paramref name="forceRefresh"/> is requested.</summary>
+    private static void PutCacheEntryLocked(CapabilityCacheKey key, EditorPreviewCapabilities result)
+    {
+        if (CapabilityCache.TryGetValue(key, out var existing))
+        {
+            existing.Value = new CapabilityCacheEntry(key, result);
+            if (!ReferenceEquals(CapabilityCacheLru.First, existing))
+            {
+                CapabilityCacheLru.Remove(existing);
+                CapabilityCacheLru.AddFirst(existing);
+            }
+            return;
+        }
+
+        var node = new LinkedListNode<CapabilityCacheEntry>(new CapabilityCacheEntry(key, result));
+        CapabilityCacheLru.AddFirst(node);
+        CapabilityCache[key] = node;
+
+        while (CapabilityCache.Count > MaxCapabilityCacheEntries && CapabilityCacheLru.Last is { } oldest)
+        {
+            CapabilityCacheLru.RemoveLast();
+            CapabilityCache.Remove(oldest.Value.Key);
+        }
+    }
+
+    private static bool IsStaleRefreshTicketLocked(
+        long ticket,
+        CapabilityRefreshScopeKey requestedScope,
+        CapabilityRefreshScopeKey? observedScope)
+    {
+        if (ticket <= _clearBarrierTicket || ticket <= _evictedScopeTicketWatermark)
+            return true;
+        if (ScopeRefreshTickets.TryGetValue(requestedScope, out var requestedNode)
+            && ticket <= requestedNode.Value.Ticket)
+            return true;
+        if (observedScope is { } observed
+            && ScopeRefreshTickets.TryGetValue(observed, out var observedNode)
+            && ticket <= observedNode.Value.Ticket)
+            return true;
+        return false;
+    }
+
+    private static void RecordScopeRefreshTicketLocked(CapabilityRefreshScopeKey scope, long ticket)
+    {
+        if (ScopeRefreshTickets.TryGetValue(scope, out var existing))
+        {
+            long latestTicket = Math.Max(existing.Value.Ticket, ticket);
+            existing.Value = new ScopeRefreshTicketEntry(scope, latestTicket);
+            if (!ReferenceEquals(ScopeRefreshTicketsLru.First, existing))
+            {
+                ScopeRefreshTicketsLru.Remove(existing);
+                ScopeRefreshTicketsLru.AddFirst(existing);
+            }
+            return;
+        }
+
+        var node = new LinkedListNode<ScopeRefreshTicketEntry>(new ScopeRefreshTicketEntry(scope, ticket));
+        ScopeRefreshTicketsLru.AddFirst(node);
+        ScopeRefreshTickets[scope] = node;
+
+        while (ScopeRefreshTickets.Count > MaxCapabilityCacheEntries && ScopeRefreshTicketsLru.Last is { } oldest)
+        {
+            ScopeRefreshTicketsLru.RemoveLast();
+            ScopeRefreshTickets.Remove(oldest.Value.Scope);
+            _evictedScopeTicketWatermark = Math.Max(_evictedScopeTicketWatermark, oldest.Value.Ticket);
+        }
+    }
+
+    private static void InvalidateAdapterEntriesLocked(string fsr, string xess, string requestedAdapter, string? observedAdapter)
+    {
+        _cacheGeneration++;
+        for (var node = CapabilityCacheLru.First; node is not null;)
+        {
+            var next = node.Next;
+            var key = node.Value.Key;
+            if (key.FsrPath == fsr && key.XessPath == xess
+                && MatchesAdapter(key.AdapterName, node.Value.Capabilities.AdapterName, requestedAdapter, observedAdapter))
+            {
+                CapabilityCacheLru.Remove(node);
+                CapabilityCache.Remove(key);
+            }
+            node = next;
+        }
+    }
+
+    private static bool MatchesAdapter(string keyAdapter, string? entryObservedAdapter, string requestedAdapter, string? observedAdapter)
+    {
+        if (keyAdapter == requestedAdapter)
+            return true;
+        if (observedAdapter is not null && keyAdapter == observedAdapter)
+            return true;
+        if (!string.IsNullOrWhiteSpace(entryObservedAdapter))
+        {
+            string normalizedEntryObserved = NormalizeKeyPart(entryObservedAdapter);
+            if ((requestedAdapter.Length > 0 && normalizedEntryObserved == requestedAdapter)
+                || (observedAdapter is not null && normalizedEntryObserved == observedAdapter))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Reuses session-cached capabilities for the requested display size unless <paramref name="forceRefresh"/> is requested.</summary>
     public static EditorPreviewCapabilities QueryInstalledCached(int displayWidth, int displayHeight, string? adapterName,
         bool forceRefresh = false, CancellationToken cancellationToken = default)
+        => QueryInstalledCached(
+            displayWidth,
+            displayHeight,
+            EditorOptionalRuntimePaths.Resolve(),
+            adapterName,
+            QueryInstalled,
+            forceRefresh,
+            cancellationToken);
+
+    internal static EditorPreviewCapabilities QueryInstalledCached(
+        int displayWidth,
+        int displayHeight,
+        EditorOptionalRuntimePaths paths,
+        string? adapterName,
+        Func<int, int, EditorOptionalRuntimePaths, CancellationToken, EditorPreviewCapabilities> probe,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
     {
-        var paths = EditorOptionalRuntimePaths.Resolve();
-        if (!forceRefresh && TryGetCached(paths, adapterName, out var cached) && cached is not null)
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(probe);
+        ValidateDisplayDimensions(displayWidth, displayHeight);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var key = MakeCacheKey(paths, adapterName, displayWidth, displayHeight);
+        EditorPreviewCapabilities? cached = null;
+        long startGeneration = 0;
+        long? refreshTicket = null;
+        lock (CacheGate)
+        {
+            if (forceRefresh || !TryGetCachedLocked(key, out cached) || cached is null)
+            {
+                cached = null;
+                startGeneration = _cacheGeneration;
+                if (forceRefresh)
+                    refreshTicket = ++_refreshTicketSequence;
+            }
+        }
+
+        if (cached is not null)
         {
             if (cached.AdapterLuid is { } cachedLuid && cachedLuid != 0)
                 cached = cached with { LocalVideoMemoryBudgetBytes = QueryLocalVideoMemoryBudget(cachedLuid, cached.IsWarp) };
             return cached;
         }
 
-        var result = QueryInstalled(displayWidth, displayHeight, paths, cancellationToken);
+        var result = probe(displayWidth, displayHeight, paths, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        CacheObserved(paths, adapterName, result);
+        CacheObservedCore(
+            paths,
+            adapterName,
+            displayWidth,
+            displayHeight,
+            result,
+            invalidateOtherResolutions: forceRefresh,
+            expectedGeneration: forceRefresh ? null : startGeneration,
+            refreshTicket: refreshTicket);
         return result;
     }
 
@@ -136,8 +479,7 @@ public sealed record EditorPreviewCapabilities(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(paths);
-        if (displayWidth is < 1 or > 4096) throw new ArgumentOutOfRangeException(nameof(displayWidth));
-        if (displayHeight is < 1 or > 4096) throw new ArgumentOutOfRangeException(nameof(displayHeight));
+        ValidateDisplayDimensions(displayWidth, displayHeight);
         cancellationToken.ThrowIfCancellationRequested();
         var snapshot = D3D12ViewDeviceCapabilitiesService.Instance
             .ProbePreviewCapabilitiesAsync(
