@@ -122,7 +122,7 @@ public sealed record PmxPhysicsEditPatch : IPmxStructurePatch
         PmxHeader updatedHeader = PmxStructureEditValidation.WidenHeaderIndexSizes(
             source.Header,
             rigidBodyCount: sections.RigidBodies.Length);
-        return PmxStructureEditValidation.CloneModel(
+        return PmxModelCloner.CloneWith(
             source,
             header: updatedHeader,
             morphs: sections.Morphs,
@@ -191,7 +191,7 @@ public sealed record PmxPhysicsEditPatch : IPmxStructurePatch
             }
             else
             {
-                finalRigidBodies[newIndex] = PmxStructureEditValidation.CloneRigidBody(current);
+                finalRigidBodies[newIndex] = PmxModelCloner.CloneRigidBody(current);
             }
         }
 
@@ -200,7 +200,7 @@ public sealed record PmxPhysicsEditPatch : IPmxStructurePatch
             PmxRigidBody added = AddedRigidBodies[i]
                 ?? throw new ArgumentException($"AddedRigidBodies[{i}] must not be null.", nameof(AddedRigidBodies));
             ValidateRigidBody(added, source.Bones.Count, $"AddedRigidBodies[{i}]", requireNonWhitespaceName: true);
-            finalRigidBodies[survivingRbCount + i] = PmxStructureEditValidation.CloneRigidBody(added);
+            finalRigidBodies[survivingRbCount + i] = PmxModelCloner.CloneRigidBody(added);
         }
 
         int sourceJointCount = source.Joints.Count;
@@ -272,7 +272,7 @@ public sealed record PmxPhysicsEditPatch : IPmxStructurePatch
             PmxJoint added = AddedJoints[i]
                 ?? throw new ArgumentException($"AddedJoints[{i}] must not be null.", nameof(AddedJoints));
             ValidateJoint(added, finalRbCount, source.Header.IsVersion21, $"AddedJoints[{i}]", requireNonWhitespaceName: true);
-            finalJoints[jointCursor++] = PmxStructureEditValidation.CloneJoint(added);
+            finalJoints[jointCursor++] = PmxModelCloner.CloneJoint(added);
         }
 
         IReadOnlyList<PmxMorph>? finalMorphs = removedRbSet.Count == 0
@@ -416,7 +416,7 @@ public sealed record PmxPhysicsEditPatch : IPmxStructurePatch
             PmxMorph m = morphs[i];
             if (m.Type != PmxMorphType.Impulse || m.ImpulseOffsets.Count == 0)
             {
-                result[i] = PmxStructureEditValidation.CloneMorph(m);
+                result[i] = PmxModelCloner.CloneMorph(m);
                 continue;
             }
 
@@ -449,7 +449,7 @@ public sealed record PmxPhysicsEditPatch : IPmxStructurePatch
             PmxSoftBody sb = softBodies[i];
             if (sb.Anchors.Count == 0)
             {
-                result[i] = PmxStructureEditValidation.CloneSoftBody(sb);
+                result[i] = PmxModelCloner.CloneSoftBody(sb);
                 continue;
             }
 

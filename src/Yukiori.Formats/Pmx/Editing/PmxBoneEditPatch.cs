@@ -178,7 +178,7 @@ public sealed record PmxBoneEditPatch : IPmxStructurePatch
         PmxHeader updatedHeader = PmxStructureEditValidation.WidenHeaderIndexSizes(
             source.Header,
             boneCount: finalBones.Length);
-        return PmxStructureEditValidation.CloneModel(source, header: updatedHeader, bones: finalBones);
+        return PmxModelCloner.CloneWith(source, header: updatedHeader, bones: finalBones);
     }
 
     private PmxBone[] BuildFinalBones(PmxModel source)
@@ -210,7 +210,7 @@ public sealed record PmxBoneEditPatch : IPmxStructurePatch
             PmxBone current = source.Bones[i];
             if (!changesByIndex.TryGetValue(i, out PmxBoneChange? change))
             {
-                result[i] = PmxStructureEditValidation.CloneBone(current);
+                result[i] = PmxModelCloner.CloneBone(current);
                 continue;
             }
 
@@ -223,7 +223,7 @@ public sealed record PmxBoneEditPatch : IPmxStructurePatch
                 ?? throw new ArgumentException($"AddedBones[{i}] must not be null.", nameof(AddedBones));
             int boneIndex = sourceCount + i;
             ValidateCompleteBone(added, boneIndex, finalCount, $"AddedBones[{i}]");
-            result[boneIndex] = PmxStructureEditValidation.CloneBone(added);
+            result[boneIndex] = PmxModelCloner.CloneBone(added);
             dependencyEditedBones.Add(boneIndex);
         }
 

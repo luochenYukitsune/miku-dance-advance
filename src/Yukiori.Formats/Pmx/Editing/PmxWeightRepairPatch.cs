@@ -152,7 +152,7 @@ public sealed record PmxWeightRepairPatch : IPmxStructurePatch
 
             if (!shouldInspect)
             {
-                repairedVertices[i] = PmxStructureEditValidation.CloneVertex(original);
+                repairedVertices[i] = PmxModelCloner.CloneVertex(original);
                 continue;
             }
 
@@ -198,7 +198,7 @@ public sealed record PmxWeightRepairPatch : IPmxStructurePatch
             if (!AreWeightsIdentical(original, nextVertex)) modified++;
         }
 
-        PmxModel model = PmxStructureEditValidation.CloneModel(source, vertices: repairedVertices);
+        PmxModel model = PmxModelCloner.CloneWith(source, vertices: repairedVertices);
         var summary = new PmxWeightRepairSummary
         {
             InspectedVertices = inspected,

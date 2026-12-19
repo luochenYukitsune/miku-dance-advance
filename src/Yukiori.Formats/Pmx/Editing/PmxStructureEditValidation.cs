@@ -26,8 +26,12 @@ internal static class PmxStructureEditValidation
         PmxHeader header,
         int? boneCount = null,
         int? morphCount = null,
-        int? rigidBodyCount = null)
+        int? rigidBodyCount = null,
+        int? textureCount = null)
     {
+        int textureWidth = textureCount.HasValue
+            ? Math.Max(header.TextureIndexSize, ComputeMinimumSignedIndexSize(textureCount.Value))
+            : header.TextureIndexSize;
         int boneWidth = boneCount.HasValue
             ? Math.Max(header.BoneIndexSize, ComputeMinimumSignedIndexSize(boneCount.Value))
             : header.BoneIndexSize;
@@ -45,7 +49,7 @@ internal static class PmxStructureEditValidation
             TextEncoding = header.TextEncoding,
             AdditionalUvCount = header.AdditionalUvCount,
             VertexIndexSize = header.VertexIndexSize,
-            TextureIndexSize = header.TextureIndexSize,
+            TextureIndexSize = textureWidth,
             MaterialIndexSize = header.MaterialIndexSize,
             BoneIndexSize = boneWidth,
             MorphIndexSize = morphWidth,
@@ -192,246 +196,57 @@ internal static class PmxStructureEditValidation
         }
     }
 
-    public static PmxModel CloneModel(
-        PmxModel source,
-        PmxHeader? header = null,
-        IReadOnlyList<PmxVertex>? vertices = null,
-        IReadOnlyList<PmxTriangle>? faces = null,
-        IReadOnlyList<string>? textures = null,
-        IReadOnlyList<PmxMaterial>? materials = null,
-        IReadOnlyList<PmxBone>? bones = null,
-        IReadOnlyList<PmxMorph>? morphs = null,
-        IReadOnlyList<PmxDisplayFrame>? displayFrames = null,
-        IReadOnlyList<PmxRigidBody>? rigidBodies = null,
-        IReadOnlyList<PmxJoint>? joints = null,
-        IReadOnlyList<PmxSoftBody>? softBodies = null)
+    public static bool IsSafeRelativeTexturePath(string path)
     {
-        ArgumentNullException.ThrowIfNull(source);
-        return new PmxModel
+        if (string.IsNullOrWhiteSpace(path) || path[0] is '/' or '\\' || path.Contains(':'))
+            return false;
+
+        if (path.EndsWith('/') || path.EndsWith('\\'))
+            return false;
+
+        for (int i = 0; i < path.Length; i++)
         {
-            Header = CloneHeader(header ?? source.Header),
-            Name = source.Name,
-            EnglishName = source.EnglishName,
-            Comment = source.Comment,
-            EnglishComment = source.EnglishComment,
-            Vertices = CloneVertices(vertices ?? source.Vertices),
-            Faces = (faces ?? source.Faces).ToArray(),
-            Textures = (textures ?? source.Textures).ToArray(),
-            Materials = CloneMaterials(materials ?? source.Materials),
-            Bones = CloneBones(bones ?? source.Bones),
-            Morphs = CloneMorphs(morphs ?? source.Morphs),
-            DisplayFrames = CloneDisplayFrames(displayFrames ?? source.DisplayFrames),
-            RigidBodies = CloneRigidBodies(rigidBodies ?? source.RigidBodies),
-            Joints = CloneJoints(joints ?? source.Joints),
-            SoftBodies = CloneSoftBodies(softBodies ?? source.SoftBodies),
-        };
+            char c = path[i];
+            if (c < 0x20 || c is ':' or '?' or '*' or '"' or '<' or '>' or '|')
+                return false;
+        }
+
+        string[] segments = path.Split(['/', '\\'], StringSplitOptions.None);
+        bool hasFileSegment = false;
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string segment = segments[i];
+            if (segment.Length == 0 || segment == "..")
+                return false;
+
+            if (segment == ".")
+            {
+                if (i == segments.Length - 1)
+                    return false;
+                continue;
+            }
+
+            if (i == segments.Length - 1)
+                hasFileSegment = true;
+        }
+
+        return hasFileSegment;
     }
 
-    public static PmxHeader CloneHeader(PmxHeader header) => new()
+    public static string? TryResolveRelativeTexturePath(string baseDirectory, string relativeReference)
     {
-        Version = header.Version,
-        HeaderDataSize = header.HeaderDataSize,
-        TextEncoding = header.TextEncoding,
-        AdditionalUvCount = header.AdditionalUvCount,
-        VertexIndexSize = header.VertexIndexSize,
-        TextureIndexSize = header.TextureIndexSize,
-        MaterialIndexSize = header.MaterialIndexSize,
-        BoneIndexSize = header.BoneIndexSize,
-        MorphIndexSize = header.MorphIndexSize,
-        RigidBodyIndexSize = header.RigidBodyIndexSize,
-    };
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseDirectory);
+        if (!IsSafeRelativeTexturePath(relativeReference))
+            return null;
 
-    public static PmxVertex CloneVertex(PmxVertex vertex) => new()
-    {
-        Position = vertex.Position,
-        Normal = vertex.Normal,
-        Uv = vertex.Uv,
-        AdditionalUvs = vertex.AdditionalUvs.ToArray(),
-        WeightType = vertex.WeightType,
-        BoneIndices = vertex.BoneIndices.ToArray(),
-        BoneWeights = vertex.BoneWeights.ToArray(),
-        SdefC = vertex.SdefC,
-        SdefR0 = vertex.SdefR0,
-        SdefR1 = vertex.SdefR1,
-        EdgeScale = vertex.EdgeScale,
-    };
-
-    public static PmxMaterial CloneMaterial(PmxMaterial material) => new()
-    {
-        Name = material.Name,
-        EnglishName = material.EnglishName,
-        Diffuse = material.Diffuse,
-        Specular = material.Specular,
-        SpecularPower = material.SpecularPower,
-        Ambient = material.Ambient,
-        DrawMode = material.DrawMode,
-        EdgeColor = material.EdgeColor,
-        EdgeSize = material.EdgeSize,
-        TextureIndex = material.TextureIndex,
-        SphereTextureIndex = material.SphereTextureIndex,
-        SphereMode = material.SphereMode,
-        ToonMode = material.ToonMode,
-        ToonTextureIndex = material.ToonTextureIndex,
-        Memo = material.Memo,
-        FaceVertexCount = material.FaceVertexCount,
-    };
-
-    public static PmxBone CloneBone(PmxBone bone) => new()
-    {
-        Name = bone.Name,
-        EnglishName = bone.EnglishName,
-        Position = bone.Position,
-        ParentIndex = bone.ParentIndex,
-        DeformDepth = bone.DeformDepth,
-        Flags = bone.Flags,
-        PositionOffset = bone.PositionOffset,
-        LinkBoneIndex = bone.LinkBoneIndex,
-        AppendBoneIndex = bone.AppendBoneIndex,
-        AppendWeight = bone.AppendWeight,
-        FixedAxis = bone.FixedAxis,
-        LocalXAxis = bone.LocalXAxis,
-        LocalZAxis = bone.LocalZAxis,
-        ExternalParentKey = bone.ExternalParentKey,
-        IkTargetBoneIndex = bone.IkTargetBoneIndex,
-        IkIterationCount = bone.IkIterationCount,
-        IkLimit = bone.IkLimit,
-        IkLinks = bone.IkLinks.Count == 0 ? Array.Empty<PmxIkLink>() : bone.IkLinks.ToArray(),
-    };
-
-    public static PmxMorph CloneMorph(PmxMorph morph) => new()
-    {
-        Name = morph.Name,
-        EnglishName = morph.EnglishName,
-        ControlPanel = morph.ControlPanel,
-        Type = morph.Type,
-        GroupOffsets = morph.GroupOffsets.Count == 0 ? Array.Empty<PmxMorph.GroupOffset>() : morph.GroupOffsets.ToArray(),
-        PositionOffsets = morph.PositionOffsets.Count == 0 ? Array.Empty<PmxMorph.PositionOffset>() : morph.PositionOffsets.ToArray(),
-        BoneOffsets = morph.BoneOffsets.Count == 0 ? Array.Empty<PmxMorph.BoneOffset>() : morph.BoneOffsets.ToArray(),
-        UvOffsets = morph.UvOffsets.Count == 0 ? Array.Empty<PmxMorph.UvOffset>() : morph.UvOffsets.ToArray(),
-        MaterialOffsets = morph.MaterialOffsets.Count == 0 ? Array.Empty<PmxMorph.MaterialOffset>() : morph.MaterialOffsets.ToArray(),
-        FlipOffsets = morph.FlipOffsets.Count == 0 ? Array.Empty<PmxMorph.GroupOffset>() : morph.FlipOffsets.ToArray(),
-        ImpulseOffsets = morph.ImpulseOffsets.Count == 0 ? Array.Empty<PmxMorph.ImpulseOffset>() : morph.ImpulseOffsets.ToArray(),
-    };
-
-    public static PmxDisplayFrame CloneDisplayFrame(PmxDisplayFrame frame) => new()
-    {
-        Name = frame.Name,
-        EnglishName = frame.EnglishName,
-        Type = frame.Type,
-        Targets = frame.Targets.Count == 0 ? Array.Empty<PmxDisplayTarget>() : frame.Targets.ToArray(),
-    };
-
-    public static PmxRigidBody CloneRigidBody(PmxRigidBody rigidBody) => new()
-    {
-        Name = rigidBody.Name,
-        EnglishName = rigidBody.EnglishName,
-        BoneIndex = rigidBody.BoneIndex,
-        Group = rigidBody.Group,
-        CollisionGroup = rigidBody.CollisionGroup,
-        Shape = rigidBody.Shape,
-        ShapeSize = rigidBody.ShapeSize,
-        Translation = rigidBody.Translation,
-        Rotation = rigidBody.Rotation,
-        Mass = rigidBody.Mass,
-        TranslationDamping = rigidBody.TranslationDamping,
-        RotationDamping = rigidBody.RotationDamping,
-        Repulsion = rigidBody.Repulsion,
-        Friction = rigidBody.Friction,
-        Operation = rigidBody.Operation,
-    };
-
-    public static PmxJoint CloneJoint(PmxJoint joint) => new()
-    {
-        Name = joint.Name,
-        EnglishName = joint.EnglishName,
-        Type = joint.Type,
-        RigidBodyAIndex = joint.RigidBodyAIndex,
-        RigidBodyBIndex = joint.RigidBodyBIndex,
-        Translation = joint.Translation,
-        Rotation = joint.Rotation,
-        TranslationLowerLimit = joint.TranslationLowerLimit,
-        TranslationUpperLimit = joint.TranslationUpperLimit,
-        RotationLowerLimit = joint.RotationLowerLimit,
-        RotationUpperLimit = joint.RotationUpperLimit,
-        SpringTranslationFactor = joint.SpringTranslationFactor,
-        SpringRotationFactor = joint.SpringRotationFactor,
-    };
-
-    public static PmxSoftBody CloneSoftBody(PmxSoftBody softBody) => new()
-    {
-        Name = softBody.Name,
-        EnglishName = softBody.EnglishName,
-        Type = softBody.Type,
-        MaterialIndex = softBody.MaterialIndex,
-        Group = softBody.Group,
-        CollisionGroup = softBody.CollisionGroup,
-        Flags = softBody.Flags,
-        BLinkLength = softBody.BLinkLength,
-        ClusterCount = softBody.ClusterCount,
-        TotalMass = softBody.TotalMass,
-        CollisionMargin = softBody.CollisionMargin,
-        AeroModel = softBody.AeroModel,
-        Config = softBody.Config,
-        ClusterConfig = softBody.ClusterConfig,
-        Iterations = softBody.Iterations,
-        MaterialConfig = softBody.MaterialConfig,
-        Anchors = softBody.Anchors.Count == 0 ? Array.Empty<PmxSoftBodyAnchor>() : softBody.Anchors.ToArray(),
-        PinVertexIndices = softBody.PinVertexIndices.Count == 0 ? Array.Empty<int>() : softBody.PinVertexIndices.ToArray(),
-    };
-
-    private static PmxVertex[] CloneVertices(IReadOnlyList<PmxVertex> source)
-    {
-        var result = new PmxVertex[source.Count];
-        for (int i = 0; i < source.Count; i++) result[i] = CloneVertex(source[i]);
-        return result;
-    }
-
-    private static PmxMaterial[] CloneMaterials(IReadOnlyList<PmxMaterial> source)
-    {
-        var result = new PmxMaterial[source.Count];
-        for (int i = 0; i < source.Count; i++) result[i] = CloneMaterial(source[i]);
-        return result;
-    }
-
-    private static PmxBone[] CloneBones(IReadOnlyList<PmxBone> source)
-    {
-        var result = new PmxBone[source.Count];
-        for (int i = 0; i < source.Count; i++) result[i] = CloneBone(source[i]);
-        return result;
-    }
-
-    private static PmxMorph[] CloneMorphs(IReadOnlyList<PmxMorph> source)
-    {
-        var result = new PmxMorph[source.Count];
-        for (int i = 0; i < source.Count; i++) result[i] = CloneMorph(source[i]);
-        return result;
-    }
-
-    private static PmxDisplayFrame[] CloneDisplayFrames(IReadOnlyList<PmxDisplayFrame> source)
-    {
-        var result = new PmxDisplayFrame[source.Count];
-        for (int i = 0; i < source.Count; i++) result[i] = CloneDisplayFrame(source[i]);
-        return result;
-    }
-
-    private static PmxRigidBody[] CloneRigidBodies(IReadOnlyList<PmxRigidBody> source)
-    {
-        var result = new PmxRigidBody[source.Count];
-        for (int i = 0; i < source.Count; i++) result[i] = CloneRigidBody(source[i]);
-        return result;
-    }
-
-    private static PmxJoint[] CloneJoints(IReadOnlyList<PmxJoint> source)
-    {
-        var result = new PmxJoint[source.Count];
-        for (int i = 0; i < source.Count; i++) result[i] = CloneJoint(source[i]);
-        return result;
-    }
-
-    private static PmxSoftBody[] CloneSoftBodies(IReadOnlyList<PmxSoftBody> source)
-    {
-        var result = new PmxSoftBody[source.Count];
-        for (int i = 0; i < source.Count; i++) result[i] = CloneSoftBody(source[i]);
-        return result;
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDirectory)) + Path.DirectorySeparatorChar;
+        string normalized = relativeReference
+            .Replace('\\', Path.DirectorySeparatorChar)
+            .Replace('/', Path.DirectorySeparatorChar);
+        string fullPath = Path.GetFullPath(Path.Combine(root, normalized));
+        StringComparison comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        return fullPath.StartsWith(root, comparison) ? fullPath : null;
     }
 }

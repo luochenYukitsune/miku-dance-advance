@@ -74,7 +74,7 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
         PmxHeader updatedHeader = PmxStructureEditValidation.WidenHeaderIndexSizes(
             source.Header,
             morphCount: finalMorphs.Length);
-        return PmxStructureEditValidation.CloneModel(
+        return PmxModelCloner.CloneWith(
             source,
             header: updatedHeader,
             morphs: finalMorphs,
@@ -154,7 +154,7 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
                 ?? throw new ArgumentException($"AddedMorphs[{i}] must not be null.", nameof(AddedMorphs));
             int newIndex = survivingCount + i;
             ValidateMorph(added, newIndex, source, finalCount, $"AddedMorphs[{i}]", requireNonWhitespaceName: true);
-            finalMorphs[newIndex] = PmxStructureEditValidation.CloneMorph(added);
+            finalMorphs[newIndex] = PmxModelCloner.CloneMorph(added);
         }
 
         ValidateMorphCycles(finalMorphs);
@@ -261,7 +261,7 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
             };
         }
 
-        return PmxStructureEditValidation.CloneMorph(original);
+        return PmxModelCloner.CloneMorph(original);
     }
 
     private static PmxMorph.GroupOffset[] RemapGroupOffsets(
