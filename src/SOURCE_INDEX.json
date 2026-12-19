@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-19T08:44:09.5032354Z",
+    "generatedAtUtc":  "2026-12-19T08:44:47.3576744Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1891,
-                     "indexedCsharpAndProjectFiles":  1891,
+                     "expectedCsharpAndProjectFiles":  1896,
+                     "indexedCsharpAndProjectFiles":  1896,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  901,
-                     "testCsharpAndProjectFiles":  971,
+                     "srcCsharpAndProjectFiles":  905,
+                     "testCsharpAndProjectFiles":  972,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -203,7 +203,7 @@
                                                    ],
                          "purpose":  "D3D12完整基础帧、DXR/软BVH、可选GI/空间降噪/SMAA、GPU资源/展示",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  120,
+                         "sourceAndProjectFileCount":  124,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj"
                                                ],
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  598,
+                         "sourceAndProjectFileCount":  599,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -11234,6 +11234,19 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "src/Yukiori.Rendering.D3D12/ModernV2/ModernV2AuxiliaryModeRecorder.cs",
+                      "project":  "Yukiori.Rendering.D3D12",
+                      "role":  "product",
+                      "productModule":  "现代渲染引擎",
+                      "relatedProductModules":  [
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  29408,
+                      "sha256":  "2428ff92d90aa2a3e4502df6b61ac8ed10612b9006e1d2d52abf0c7992cacf9b",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Yukiori.Rendering.D3D12/ModernV2/ModernV2Bindless.cs",
                       "project":  "Yukiori.Rendering.D3D12",
                       "role":  "product",
@@ -11260,6 +11273,19 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "src/Yukiori.Rendering.D3D12/ModernV2/ModernV2FrameConstantsBuilder.cs",
+                      "project":  "Yukiori.Rendering.D3D12",
+                      "role":  "product",
+                      "productModule":  "现代渲染引擎",
+                      "relatedProductModules":  [
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  23687,
+                      "sha256":  "3fd1c3d5bb7ab7c97ee7ffa065332cc2d625a714593ab62aaf5be0147b14dc05",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Yukiori.Rendering.D3D12/ModernV2/ModernV2PluginSurfaceBridge.cs",
                       "project":  "Yukiori.Rendering.D3D12",
                       "role":  "product",
@@ -11281,8 +11307,21 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  146727,
-                      "sha256":  "3ebb7853640fd46c8375395c5a8a6ff4a85569db4d191791ebfb9f82b80c9e23",
+                      "bytes":  23320,
+                      "sha256":  "983be2b7da4a721cf36a325bc450ff3537b9c6e776550f016998ec36544a9f5c",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Rendering.D3D12/ModernV2/ModernV2RenderGraphComposer.cs",
+                      "project":  "Yukiori.Rendering.D3D12",
+                      "role":  "product",
+                      "productModule":  "现代渲染引擎",
+                      "relatedProductModules":  [
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  61548,
+                      "sha256":  "c18f4ac50a7a78f65f48f80818ba5e5c424047f20ef517d22de859a61491474e",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -11348,6 +11387,19 @@
                       "kind":  "csharp",
                       "bytes":  5674,
                       "sha256":  "6cfb9bb4e0bda168df4d51a014215b474f1d413c8b66962f3caf523b3fbf2630",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Rendering.D3D12/ModernV2/ModernV2VelocityHistory.cs",
+                      "project":  "Yukiori.Rendering.D3D12",
+                      "role":  "product",
+                      "productModule":  "现代渲染引擎",
+                      "relatedProductModules":  [
+                                                    "现代渲染引擎"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11566,
+                      "sha256":  "8f7dd9a52242aba9b6ce0cb6d2e92dc07abeaffc61559fb3f7735d32c00b39d7",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -17197,6 +17249,22 @@
                       "kind":  "csharp",
                       "bytes":  218911,
                       "sha256":  "b9ba21e90381e708c670cdae3ef69eaf143f645ce1722955ed56a9535eb5ba1f",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/ModernV2RendererCollaboratorsTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  11053,
+                      "sha256":  "e463e46ea2e271e9e87eac5cd6bcab0865c1e9733a4acc120cbc048edee4758e",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
