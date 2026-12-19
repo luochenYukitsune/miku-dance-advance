@@ -11,7 +11,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
-using Avalonia.VisualTree;
 using Mda.App.Controls;
 using Yukiori.Application;
 using System.Globalization;
@@ -283,8 +282,7 @@ public partial class EditorPreferencesWindow : Window
         SetSensitivity(PreferencesCameraOrbitSensitivityBox, PreferencesCameraOrbitSensitivitySlider, EditorPreferences.DefaultCameraSensitivity);
         SetSensitivity(PreferencesCameraPanSensitivityBox, PreferencesCameraPanSensitivitySlider, EditorPreferences.DefaultCameraSensitivity);
         SetSensitivity(PreferencesCameraZoomSensitivityBox, PreferencesCameraZoomSensitivitySlider, EditorPreferences.DefaultCameraSensitivity);
-        if (RecoveryIntervalBox.IsInputValid && RecoveryVersionsBox.IsInputValid && RecoveryBudgetBox.IsInputValid
-            && !EditorNumericUpDown.HasInvalidInputs(this))
+        if (EditorDialogValidation.FindFirstInvalidInput(this) is null)
             SetValidationMessage("");
     }
 
@@ -380,12 +378,7 @@ public partial class EditorPreferencesWindow : Window
     private void ApplyPreferences(object? sender, RoutedEventArgs args)
     {
         if (_browsing || _qualityOpen || _diagnosticsBusy) return;
-        if (!RecoveryIntervalBox.IsInputValid || !RecoveryVersionsBox.IsInputValid || !RecoveryBudgetBox.IsInputValid
-            || !PreferencesCameraOrbitSensitivityBox.IsInputValid
-            || !PreferencesCameraPanSensitivityBox.IsInputValid
-            || !PreferencesCameraZoomSensitivityBox.IsInputValid
-            || this.GetVisualDescendants().OfType<Control>().Any(control =>
-            control.IsEffectivelyEnabled && DataValidationErrors.GetHasErrors(control)))
+        if (EditorDialogValidation.TryRevealInvalidInput(this))
         { SetValidationMessage("请先修正标出的输入值，再应用设置。"); return; }
         try
         {

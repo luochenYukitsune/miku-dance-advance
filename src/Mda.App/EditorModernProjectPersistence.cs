@@ -67,6 +67,11 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
             removed.Add(D3D12MaterialBindingPma.ExtensionName);
         }
 
+        const string autoAa = PmaProjectStore.AutomaticExportAaExtensionName;
+        if (workspace.UsesAutomaticExportAaDefaults && !removed.Contains(autoAa)
+            && prepared.ContentSelection?.ExcludesExtension(autoAa) != true)
+            extensions.TryAdd(autoAa, JsonSerializer.SerializeToElement(true));
+
         if (workspace.StyleGlobalParameters.Count > 0)
         {
             var doc = new PmaStyleGlobalParametersDocument(

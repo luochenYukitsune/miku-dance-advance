@@ -70,6 +70,12 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         => EditorRenderEngineBinding.Require(RenderEngine, RenderEngine.Bind(this));
 
     private PmaLoadedProject? package;
+    // Existing PMAs (including current-format saves) and PMM conversions retain their export defaults.
+    // Only the default policy travels with the document. Actual output choices remain local.
+    internal bool UsesAutomaticExportAaDefaults => RenderEngine is EditorModernRenderEngine
+        && UpgradeSourcePath is null
+        && (package is null || (package.OptionalExtensions.TryGetValue(PmaProjectStore.AutomaticExportAaExtensionName, out var value)
+            && value.ValueKind == System.Text.Json.JsonValueKind.True));
     private readonly HashSet<Guid> portableUnbackedAccessories = [];
     private readonly object dirtySync = new();
     private long editVersion;

@@ -141,7 +141,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
             }
         }
 
-        var effectiveRole = ResolveEffectiveV2Role(context, semanticRole);
+        var effectiveRole = ResolveEffectiveV2Role(context, semanticRole, hasConservativeBodyBinding: body is not null || lightmapRamp is not null);
 
         if (face is not null
             && effectiveRole == StyleV2SemanticRole.Face
@@ -331,7 +331,10 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
             TextureBindings: textures);
     }
 
-    private static StyleV2SemanticRole ResolveEffectiveV2Role(StyleDrawContext context, StyleV2SemanticRole analyzerRole)
+    private static StyleV2SemanticRole ResolveEffectiveV2Role(
+        StyleDrawContext context,
+        StyleV2SemanticRole analyzerRole,
+        bool hasConservativeBodyBinding)
     {
         if (analyzerRole == StyleV2SemanticRole.Stage)
             return StyleV2SemanticRole.Stage;
@@ -340,7 +343,11 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
             StyleMaterialRole.Face => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Face,
             StyleMaterialRole.Eye => analyzerRole is StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash ? analyzerRole : StyleV2SemanticRole.Eye,
             StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
-            _ => analyzerRole,
+            _ => hasConservativeBodyBinding
+                && analyzerRole is StyleV2SemanticRole.Face or StyleV2SemanticRole.Eye
+                    or StyleV2SemanticRole.Eyebrow or StyleV2SemanticRole.Eyelash
+                ? StyleV2SemanticRole.Body
+                : analyzerRole,
         };
     }
 
@@ -406,7 +413,11 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
                     case ModeBody:
                     case ModeLightmapRamp:
                         if (context.GuessMaterialRoles && !string.IsNullOrWhiteSpace(context.MaterialName))
-                            return new StyleMaterialClassification(GuessMaterialRole(context.MaterialName));
+                        {
+                            var guessed = GuessMaterialRole(context.MaterialName);
+                            if (guessed is StyleMaterialRole.Body or StyleMaterialRole.Hair)
+                                return new StyleMaterialClassification(guessed);
+                        }
                         return new StyleMaterialClassification(StyleMaterialRole.Body);
                 }
             }

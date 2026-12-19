@@ -76,7 +76,6 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
         if (xessLibraryPath is not null && !Path.IsPathFullyQualified(xessLibraryPath))
             throw new ArgumentException("The optional XeSS library path must be absolute.", nameof(xessLibraryPath));
 
-        this.request = request;
         this.fsrLoaderPath = fsrLoaderPath;
         this.xessLibraryPath = xessLibraryPath;
         this.styleCatalog = styleCatalog ?? D3D12ViewStyleCatalog.Empty;
@@ -100,9 +99,28 @@ public sealed class D3D12ViewRenderer : IViewRenderer, IViewRenderingStylePrefli
             this.pluginBindings, this.styleCatalog, this.characterMaterials, this.boneIndicesByObject);
 
         session = new();
+        // Admit once on the capture adapter, before preflight. A sequence must not switch
+        // coverage patterns as in-flight allocations change from one frame to the next.
+        this.request = request.AllowMsaaFallback && request.EffectiveQuality.Antialiasing == FrameAntialiasing.Msaa4X
+            ? AdmitAutomaticMsaa(request, session.IsWarp ? 0 : D3D12SsaaGiMemoryBudget.Query(session.Runtime).AvailableBytes)
+            : request;
         queryCapabilities = session.QueryRayGiCapabilities;
         Capabilities = new(session.IsWarp ? "d3d12-warp" : "d3d12-hardware", 4096, 4096, true, false);
         DeviceInfo = new(Capabilities.BackendId, session.AdapterName, session.AdapterLuid, session.IsWarp);
+    }
+
+    internal static ViewRenderRequest AdmitAutomaticMsaa(ViewRenderRequest request, ulong availableBytes)
+    {
+        var quality = request.EffectiveQuality;
+        if (availableBytes > 0 && request.CaptureMemory != ViewCaptureMemoryMode.LowMemory)
+        {
+            if (!PreviewQualityResourceEstimator.Estimate(quality, request.Width, request.Height, availableBytes).IsOverBudget)
+                return request;
+            var reduced = quality with { Antialiasing = FrameAntialiasing.Msaa2X };
+            if (!PreviewQualityResourceEstimator.Estimate(reduced, request.Width, request.Height, availableBytes).IsOverBudget)
+                return request with { Quality = reduced };
+        }
+        return request with { Quality = quality with { Antialiasing = FrameAntialiasing.Off } };
     }
 
     public ValueTask<FrameBufferLease> CaptureAsync(OfflineFrame frame, CancellationToken cancellationToken = default)
