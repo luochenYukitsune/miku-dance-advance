@@ -57,6 +57,7 @@ public partial class EditorWindow : Window
             if (args.Property == Expander.IsExpandedProperty) RefreshLightingInspector();
         };
         InitializeFileDrop();
+        InitializeRecentProjects();
         InitializeClassicEffects();
         var modelBrowser = this.FindControl<EditorModelBrowser>("ModelBrowserSurface")!;
         modelBrowser.OpenModelPropertiesRequested += (_, _) => OpenModelProperties(this, new Avalonia.Interactivity.RoutedEventArgs());
