@@ -167,7 +167,7 @@ public sealed partial class ScenePmmControlState : IRuntimeSceneControlTrackProv
         ModelIndices = new ReadOnlyDictionary<Guid, byte>(actors.ToDictionary(a => a.ObjectId, a => a.ModelIndex));
         physics = new(document);
         scene = new(document);
-        modelKeys = document.Models.ToDictionary(m => m.Index, m => new[] { m.InitialModelKeyframe }.Concat(m.ModelKeyframes).OrderBy(k => k.Frame).ToArray());
+        modelKeys = document.Models.ToDictionary(m => m.Index, m => new[] { m.InitialModelKeyframe }.Concat(m.ModelKeyframes).GroupBy(k => k.Frame).Select(g => g.Last()).OrderBy(k => k.Frame).ToArray());
         var frames = document.Models.SelectMany(m => new[] { m.InitialModelKeyframe }.Concat(m.ModelKeyframes))
             .Select(k => k.Frame).Append(0).Distinct().Order().ToArray();
         BoundaryFrames = Array.AsReadOnly(frames);

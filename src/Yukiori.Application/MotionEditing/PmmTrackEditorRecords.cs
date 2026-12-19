@@ -184,7 +184,8 @@ internal static class PmmTrackEditorRecords
         }).ToArray();
         return CopyDocument(source, models, source.Gravity, source.Accessories);
     }
-    internal static PmmModelKeyframe ModelAt(PmmModel model, double frame) => At(new[] { model.InitialModelKeyframe }.Concat(model.ModelKeyframes).OrderBy(key => key.Frame).ToArray(), frame);
+    internal static PmmModelKeyframe ModelAt(PmmModel model, double frame)
+        => PmmMotionAdapter.EvaluateDiscreteKeyframe(model.InitialModelKeyframe, model.ModelKeyframes, frame);
     static bool SameParent(PmmOutsideParent a, PmmOutsideParent b) => a.ModelIndex == b.ModelIndex && (a.ModelIndex < 0 || a.BoneIndex == b.BoneIndex);
     static void ValidateOutsideParentCycles(PmmDocument source)
     {
