@@ -10,8 +10,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Styling;
-using Avalonia.VisualTree;
-using Mda.App.Controls;
 using Yukiori.ViewOutput;
 
 namespace Mda.App;
@@ -151,39 +149,18 @@ public partial class EditorPreviewSettingsWindow : Window
 
     private bool RejectInvalidInputs()
     {
-        Control? firstInvalid = null;
-        foreach (var control in this.GetLogicalDescendants().OfType<Control>()
-            .Concat(this.GetVisualDescendants().OfType<Control>()))
-        {
-            if (!control.IsEffectivelyEnabled) continue;
-            bool invalid = (control is EditorNumericUpDown numeric && !numeric.IsInputValid)
-                || DataValidationErrors.GetHasErrors(control);
-            if (!invalid) continue;
-            firstInvalid = control;
-            break;
-        }
-        if (firstInvalid is null) return false;
+        if (!EditorDialogValidation.TryRevealInvalidInput(
+            this,
+            ancestor =>
+            {
+                if (ancestor is Control panel && TryCategoryIndex(panel.Name, out int categoryIndex))
+                    ViewModel.SelectedCategoryIndex = categoryIndex;
+            },
+            ancestor => TryCategoryIndex(ancestor.Name, out _)))
+            return false;
 
-        RevealInvalidControl(firstInvalid);
         ViewModel.SetValidationMessage("请先修正标出的输入值，再应用设置。");
         return true;
-    }
-
-    private void RevealInvalidControl(Control control)
-    {
-        for (ILogical? ancestor = control; ancestor is not null; ancestor = ancestor.GetLogicalParent())
-            ApplyRevealToAncestor(ancestor);
-        for (Visual? ancestor = control; ancestor is not null; ancestor = ancestor.GetVisualParent())
-            ApplyRevealToAncestor(ancestor);
-        control.Focus();
-    }
-
-    private void ApplyRevealToAncestor(object ancestor)
-    {
-        if (ancestor is Expander expander && !expander.IsExpanded)
-            expander.IsExpanded = true;
-        if (ancestor is Control panel && TryCategoryIndex(panel.Name, out int categoryIndex))
-            ViewModel.SelectedCategoryIndex = categoryIndex;
     }
 
     private static bool TryCategoryIndex(string? panelName, out int categoryIndex)

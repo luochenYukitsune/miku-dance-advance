@@ -51,7 +51,7 @@ internal sealed record EditorFileDropPlan
             token.ThrowIfCancellationRequested();
             var request = EditorFileOpenRequest.Prepare([path], preferences, token)!;
             if (request.Kind == EditorFileOpenKind.Project && request.ProjectFormat != currentFormat)
-                throw new NotSupportedException(EditorLocalization.Text("Mda.Text.FileOpen.EngineMismatch"));
+                throw EditorLocalization.NotSupported("Mda.Text.FileOpen.EngineMismatch");
             requests.Add(request);
         }
         token.ThrowIfCancellationRequested();

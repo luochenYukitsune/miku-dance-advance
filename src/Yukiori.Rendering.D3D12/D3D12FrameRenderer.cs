@@ -183,15 +183,19 @@ public sealed partial class D3D12FrameRenderer : IDisposable
         if (requested <= 1) return 1;
         for (int count = requested; count >= 2; count /= 2)
         {
-            var colorLevels = new FeatureDataMultisampleQualityLevels { Format = colorFormat, SampleCount = count };
-            var depthLevels = new FeatureDataMultisampleQualityLevels { Format = depthFormat, SampleCount = count };
-            if (device.CheckFeatureSupport(Vortice.Direct3D12.Feature.MultisampleQualityLevels, ref colorLevels)
-                && colorLevels.NumQualityLevels > 0
-                && device.CheckFeatureSupport(Vortice.Direct3D12.Feature.MultisampleQualityLevels, ref depthLevels)
-                && depthLevels.NumQualityLevels > 0)
+            // All V2 attachments in the geometry pass must support the same sample count.
+            if (Supports(colorFormat, count) && Supports(depthFormat, count)
+                && Supports(Format.R32G32_Float, count) && Supports(Format.R8G8B8A8_UNorm, count))
                 return count;
         }
         return 1;
+
+        bool Supports(Format format, int count)
+        {
+            var levels = new FeatureDataMultisampleQualityLevels { Format = format, SampleCount = count };
+            return device.CheckFeatureSupport(Vortice.Direct3D12.Feature.MultisampleQualityLevels, ref levels)
+                && levels.NumQualityLevels > 0;
+        }
     }
 
     internal static void ValidateOutputModes(OriginalFrameScene frame, bool capture,

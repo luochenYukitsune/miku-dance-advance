@@ -70,7 +70,8 @@ public partial class EditorWindow
     private async Task ShowErrorAsync(Exception error, Window? owner = null)
     {
         _shell?.ReportActivityFailure(error);
-        string summary = _shell?.ActivityFailureSummary ?? EditorLocalization.Text("操作未完成。请查看技术详情。");
+        string summary = _shell?.ActivityFailureSummary
+            ?? EditorShellViewModel.DescribeActivityFailure(error, previewFailure: false);
         await ShowActivityDetailsAsync(summary, error.ToString(), owner?.IsVisible == true ? owner : this);
     }
 

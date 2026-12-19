@@ -57,6 +57,8 @@ static const uint MDA_MAT_PRESERVE_DIRECT_LIGHT_PALETTE = 1u << 20;
 static const uint MDA_MAT_OUT_OF_DOMAIN_PALETTE = 1u << 21;
 static const uint MDA_MAT_USE_SMOOTH_NORMAL_OUTLINE = 1u << 22;
 static const uint MDA_MAT_SKY_CHARACTER         = 1u << 23;
+static const uint MDA_MAT_GENERATED_COMMON_TOON = 1u << 24;
+static const uint MDA_MAT_SINGLE_SAMPLE_OUTLINE = 1u << 25;
 
 bool MdaV2SkyCharacter(uint materialFlags)
 {

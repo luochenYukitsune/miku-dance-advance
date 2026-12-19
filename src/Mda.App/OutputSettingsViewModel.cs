@@ -39,6 +39,9 @@ public sealed record OutputSettingsDraft(ViewOutputPresetDefinition Preset, Expo
     FfmpegOutputOptions? VideoOptions, bool EndFrameFollowsAnimation = false,
     EditorExportPluginOptions? PluginOptions = null)
 {
+    // Keep automatic intent distinct from both an explicit Off and null (inherit the scene).
+    internal bool AutomaticAntialiasing { get; init; }
+
     public void Validate()
     {
         ArgumentNullException.ThrowIfNull(Preset);
@@ -147,6 +150,8 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
     private readonly FrameAntialiasing? _inheritedAntialiasing;
     private readonly int? _inheritedSpatialSamples;
     private readonly FrameAntialiasing? _preservedAntialiasing;
+    private readonly FrameAntialiasing? _automaticAntialiasing;
+    private bool IsAutomaticAa => _automaticAntialiasing.HasValue && AntialiasingIndex == AntialiasingModes.Count - 1;
     private int _captureMemoryIndex;
     private int _mediaKindIndex = 2, _encoderIndex = 2, _rateControlIndex, _speedIndex = 1, _profileIndex, _levelIndex;
     private int _antialiasingIndex, _smaaIndex, _spatialIndex, _surfaceOrderIndex;
@@ -184,7 +189,8 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
         EditorPluginService? pluginService,
         bool hasPhysicalStageMaterial = false,
         FrameAntialiasing? inheritedAntialiasing = null,
-        int? inheritedSpatialSamples = null)
+        int? inheritedSpatialSamples = null,
+        FrameAntialiasing? automaticAntialiasing = null)
     {
         _pluginService = pluginService;
         _preservedPluginOptions = current?.PluginOptions;
@@ -230,7 +236,8 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
         _customKeyframeInterval = _sourceEncoding.KeyframeInterval.HasValue;
         _keyframeInterval = _sourceEncoding.KeyframeInterval ?? 60;
         if (current is null && _encoderIndex == 0) _destination = Path.ChangeExtension(_destination, ".avi");
-        _preservedAntialiasing = _sourceQuality.Antialiasing is { } sourceAa
+        bool useAutomatic = automaticAntialiasing.HasValue && current is not { AutomaticAntialiasing: false };
+        _preservedAntialiasing = !useAutomatic && _sourceQuality.Antialiasing is { } sourceAa
             && sourceAa is not (FrameAntialiasing.Off or FrameAntialiasing.Smaa1X)
             ? sourceAa
             : null;
@@ -242,8 +249,13 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
         };
         if (_preservedAntialiasing is { } preservedAa)
             aaModes.Add(new(() => PreservedAntialiasingLabel(preservedAa)));
+        if (automaticAntialiasing is { } preferred)
+        {
+            _automaticAntialiasing = hasPhysicalStageMaterial ? FrameAntialiasing.Off : preferred;
+            aaModes.Add(new(() => Text("自动")));
+        }
         AntialiasingModes = aaModes.AsReadOnly();
-        _antialiasingIndex = _sourceQuality.Antialiasing switch
+        _antialiasingIndex = useAutomatic ? aaModes.Count - 1 : _sourceQuality.Antialiasing switch
         {
             null => 0,
             FrameAntialiasing.Off => 1,
@@ -603,7 +615,7 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
             return;
         var resolved = eval.CreateResolvedQuality(BuildConflictProbeQuality());
         _sourceQuality = resolved;
-        if (resolved.Antialiasing == FrameAntialiasing.Off)
+        if (resolved.Antialiasing == FrameAntialiasing.Off && !IsAutomaticAa)
             _antialiasingIndex = 1;
         if (resolved.SpatialSamples == 1)
             _spatialIndex = 1;
@@ -614,16 +626,20 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
             PropertyChanged?.Invoke(this, new(derived));
     }
 
+    private FrameAntialiasing? SelectedAntialiasing => AntialiasingIndex switch
+    {
+        0 => null,
+        1 => FrameAntialiasing.Off,
+        2 => FrameAntialiasing.Smaa1X,
+        3 when _preservedAntialiasing is { } preserved => preserved,
+        _ when IsAutomaticAa => _automaticAntialiasing,
+        _ => throw Error("请选择抗锯齿模式。")
+    };
+
     private ViewQualityOptions BuildConflictProbeQuality()
     {
-        var aa = AntialiasingIndex switch
-        {
-            0 => null,
-            1 => FrameAntialiasing.Off,
-            2 => FrameAntialiasing.Smaa1X,
-            3 when _preservedAntialiasing is { } preserved => preserved,
-            _ => _sourceQuality.Antialiasing
-        };
+        var aa = AntialiasingIndex >= 0 && AntialiasingIndex < AntialiasingModes.Count
+            ? SelectedAntialiasing : _sourceQuality.Antialiasing;
         int? spatialSamples = SpatialIndex == 0 ? null : SpatialIndex > 0 && SpatialIndex <= SpatialValues.Length
             ? SpatialValues[SpatialIndex - 1]
             : _sourceQuality.SpatialSamples;
@@ -690,14 +706,7 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
             var quality = _sourceQuality with
             {
                 Gi = gi == _sourceQuality.EffectiveGi ? _sourceQuality.Gi : gi,
-                Antialiasing = AntialiasingIndex switch
-                {
-                    0 => null,
-                    1 => FrameAntialiasing.Off,
-                    2 => FrameAntialiasing.Smaa1X,
-                    3 when _preservedAntialiasing is { } preserved => preserved,
-                    _ => throw Error("请选择抗锯齿模式。")
-                },
+                Antialiasing = SelectedAntialiasing,
                 SmaaQuality = SmaaIndex == 0 ? null : Choice<SmaaQuality>(SmaaIndex - 1, "SMAA 质量"),
                 SpatialSamples = SpatialIndex == 0 ? null : SpatialIndex > 0 && SpatialIndex <= SpatialValues.Length
                     ? SpatialValues[SpatialIndex - 1] : throw Error("请选择 SSAA 采样数。"),
@@ -710,8 +719,11 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
                 Bloom = (_hasExplicitBloom || bloom != _sourceQuality.EffectiveBloom) ? bloom : _sourceQuality.Bloom,
                 AutoEmissive = (_hasExplicitAutoEmissive || autoEmissive != _sourceQuality.EffectiveAutoEmissive) ? autoEmissive : _sourceQuality.AutoEmissive
             };
-            quality.Validate();
             var captureMemory = Choice<ViewCaptureMemoryMode>(CaptureMemoryIndex, "Mda.Text.CaptureMemory.Label");
+            if (IsAutomaticAa && _automaticAntialiasing is { } preferred)
+                quality = EditorRenderEngineOptions.WithAutomaticExportAa(quality, preferred,
+                    captureMemory, _inheritedSpatialSamples);
+            quality.Validate();
             if (!SupportsCaptureMemory && captureMemory != ViewCaptureMemoryMode.Auto)
                 throw Error("Mda.Text.CaptureMemory.ModernOnly");
             var request = new ExportRequest(plan, quality, captureMemory); request.Validate();
@@ -782,7 +794,7 @@ public sealed class OutputSettingsViewModel : INotifyPropertyChanged
             // A hidden background must round-trip exactly, without quantizing the source RGB to codec bytes.
             var draft = new OutputSettingsDraft(preset, request, kind, destination, TransparentBackground,
                 new(_sourceBackground.X, _sourceBackground.Y, _sourceBackground.Z, TransparentBackground ? 0 : 1), video,
-                _endFrameFollowsAnimation, pluginOptions);
+                _endFrameFollowsAnimation, pluginOptions) { AutomaticAntialiasing = IsAutomaticAa };
             draft.Validate(); result = draft; ValidationMessage = string.Empty; return true;
         }
         catch (Exception error) when (error is ArgumentException or NotSupportedException or OverflowException)

@@ -232,6 +232,8 @@ public sealed class ModernV2ShaderContractStaticTests
             [ModernV2MaterialFlags.OutOfDomainPalette] = "MDA_MAT_OUT_OF_DOMAIN_PALETTE",
             [ModernV2MaterialFlags.UseSmoothNormalOutline] = "MDA_MAT_USE_SMOOTH_NORMAL_OUTLINE",
             [ModernV2MaterialFlags.SkyCharacter] = "MDA_MAT_SKY_CHARACTER",
+            [ModernV2MaterialFlags.GeneratedCommonToon] = "MDA_MAT_GENERATED_COMMON_TOON",
+            [ModernV2MaterialFlags.SingleSampleOutline] = "MDA_MAT_SINGLE_SAMPLE_OUTLINE",
         };
         AssertFlagsEnumMatchesHlslPrefix(materialFlagsMap, interopConsts, "MDA_MAT_", static v => (uint)v);
 
