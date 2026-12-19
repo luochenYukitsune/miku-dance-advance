@@ -30,31 +30,17 @@ public sealed partial class ScenePmmControlState
             Fov = (int)pose.Fov, Perspective = pose.Perspective, ParentModelIndex = pose.ParentModelIndex,
             ParentBoneIndex = pose.ParentBoneIndex, Interpolation = anchor.Interpolation.ToArray(), Selected = anchor.Selected,
         }).OrderBy(k => k.Frame).Select(k => CloneCameraKeyframe(k)).ToArray();
-        var s = source.Settings;
-        var settings = new PmmSettings
-        {
-            Offset = s.Offset, HorizontalScroll = s.HorizontalScroll, HorizontalScrollThumb = s.HorizontalScrollThumb,
-            EditingMode = s.EditingMode, CameraLookMode = s.CameraLookMode, LoopEnabled = s.LoopEnabled,
-            BeginFrameEnabled = s.BeginFrameEnabled, EndFrameEnabled = s.EndFrameEnabled, BeginFrame = s.BeginFrame, EndFrame = s.EndFrame,
-            AudioEnabled = s.AudioEnabled, AudioPath = s.AudioPath, VideoOffsetX = s.VideoOffsetX, VideoOffsetY = s.VideoOffsetY,
-            VideoScale = s.VideoScale, VideoPath = s.VideoPath, VideoEnabledRaw = s.VideoEnabledRaw,
-            ImageOffsetX = s.ImageOffsetX, ImageOffsetY = s.ImageOffsetY, ImageScale = s.ImageScale, ImagePath = s.ImagePath, ImageEnabled = s.ImageEnabled,
-            InformationShown = s.InformationShown, GridAndAxisShown = s.GridAndAxisShown, GroundShadowShown = s.GroundShadowShown,
-            PreferredFps = s.PreferredFps, ScreenCaptureMode = s.ScreenCaptureMode, AccessoryIndexAfterModels = s.AccessoryIndexAfterModels,
-            GroundShadowBrightness = s.GroundShadowBrightness, TranslucentGroundShadowEnabled = s.TranslucentGroundShadowEnabled,
-            PhysicsSimulationMode = s.PhysicsSimulationMode, EdgeColorRgb = s.EdgeColorRgb, BlackBackgroundEnabled = s.BlackBackgroundEnabled,
-            CameraLookAtModelIndex = pose.ParentModelIndex, CameraLookAtBoneIndex = pose.ParentBoneIndex, UnknownMatrix = s.UnknownMatrix,
-            FollowingLookAtRaw = s.FollowingLookAtRaw, UnknownBooleanRaw = s.UnknownBooleanRaw,
-            PhysicsGroundEnabled = s.PhysicsGroundEnabled, CurrentFrameText = s.CurrentFrameText,
-            SelectionTrailerFlag = s.SelectionTrailerFlag, ModelSelections = s.ModelSelections,
-        };
+        var settings = WithSavedCameraParent(source.Settings, pose.ParentModelIndex, pose.ParentBoneIndex);
         return RebuildCameraTrack(source, records, pose.LookAt, pose.Angle, new(pose.ViewOffset, pose.Distance),
             pose.Perspective, pose.Fov, (int)frame, settings);
     }
 
     /// <summary>Removes any authored PMM camera parent record at <paramref name="frame"/> in one immutable candidate.
-    /// Frame 0 retains the mandatory PMM initial record with its parent detached (-1, -1); later frames remove the record.</summary>
-    public ScenePmmControlState WithoutCameraParent(uint frame)
+    /// Frame 0 retains the mandatory PMM initial record with its parent detached (-1, -1); later frames remove the record.
+    /// When <paramref name="clearSavedParent"/> is true or detaching leaves only the detached frame-0 record,
+    /// the retained saved camera parent (<see cref="PmmSettings.CameraLookAtModelIndex"/> and
+    /// <see cref="PmmSettings.CameraLookAtBoneIndex"/>) is also reset to (-1, -1).</summary>
+    public ScenePmmControlState WithoutCameraParent(uint frame, bool clearSavedParent = false)
     {
         if (frame > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(frame));
         int target = (int)frame;
@@ -62,19 +48,59 @@ public sealed partial class ScenePmmControlState
         var old = new[] { source.Camera.InitialKeyframe }.Concat(source.Camera.Keyframes).OrderBy(k => k.Frame).ToArray();
         if (target == 0)
         {
-            if (old.Length > 0 && old[0].Frame == 0 && old[0].ParentModelIndex < 0 && !old.Skip(1).Any(k => k.Frame == 0))
-                return this;
             var initial = old.FirstOrDefault(k => k.Frame == 0) ?? old[0];
             var detached = CloneCameraKeyframe(initial, frame: 0, parentModelIndex: -1, parentBoneIndex: -1);
             var records = new[] { detached }.Concat(old.Where(k => k.Frame != 0).Select(k => CloneCameraKeyframe(k))).ToArray();
+            bool resetSaved = clearSavedParent || records.Length == 1;
+            bool keyUnchanged = old.Length > 0 && old[0].Frame == 0 && old[0].ParentModelIndex < 0 && !old.Skip(1).Any(k => k.Frame == 0);
+            bool savedUnchanged = !resetSaved || HasClearedSavedCameraParent(source.Settings);
+            if (keyUnchanged && savedUnchanged)
+                return this;
+            var settings = resetSaved && !HasClearedSavedCameraParent(source.Settings)
+                ? WithSavedCameraParent(source.Settings, -1, -1)
+                : source.Settings;
             return RebuildCameraTrack(source, records, source.Camera.LookAt, source.Camera.Angle, source.Camera.Position,
-                source.Camera.Perspective, source.CameraFov, source.CurrentFrame, source.Settings);
+                source.Camera.Perspective, source.CameraFov, source.CurrentFrame, settings);
         }
-        if (!old.Any(k => k.Frame == target)) return this;
+        if (!old.Any(k => k.Frame == target))
+        {
+            if (!clearSavedParent || HasClearedSavedCameraParent(source.Settings))
+                return this;
+            return WithSceneState(source, settings: WithSavedCameraParent(source.Settings, -1, -1));
+        }
         var remaining = old.Where(k => k.Frame != target).Select(k => CloneCameraKeyframe(k)).ToArray();
-        if (remaining.Length == 0) return this;
+        if (remaining.Length == 0)
+        {
+            if (!clearSavedParent || HasClearedSavedCameraParent(source.Settings))
+                return this;
+            return WithSceneState(source, settings: WithSavedCameraParent(source.Settings, -1, -1));
+        }
+        bool clearSaved = clearSavedParent || (remaining.Length == 1 && remaining[0].Frame == 0 && remaining[0].ParentModelIndex < 0);
+        var updatedSettings = clearSaved && !HasClearedSavedCameraParent(source.Settings)
+            ? WithSavedCameraParent(source.Settings, -1, -1)
+            : source.Settings;
         return RebuildCameraTrack(source, remaining, source.Camera.LookAt, source.Camera.Angle, source.Camera.Position,
-            source.Camera.Perspective, source.CameraFov, source.CurrentFrame, source.Settings);
+            source.Camera.Perspective, source.CameraFov, source.CurrentFrame, updatedSettings);
+    }
+
+    /// <summary>Detaches every retained PMM camera parent record and clears the saved camera parent
+    /// (<see cref="PmmSettings.CameraLookAtModelIndex"/> and <see cref="PmmSettings.CameraLookAtBoneIndex"/>)
+    /// so emptying the camera track does not resurrect stale camera parents on export.</summary>
+    public ScenePmmControlState WithoutCameraTrack()
+    {
+        var source = ExportDocument();
+        var initial = source.Camera.InitialKeyframe;
+        if (source.Camera.Keyframes.Count == 0
+            && initial.Frame == 0
+            && initial.ParentModelIndex < 0
+            && HasClearedSavedCameraParent(source.Settings))
+            return this;
+        var detached = CloneCameraKeyframe(initial, frame: 0, parentModelIndex: -1, parentBoneIndex: -1);
+        var settings = HasClearedSavedCameraParent(source.Settings)
+            ? source.Settings
+            : WithSavedCameraParent(source.Settings, -1, -1);
+        return RebuildCameraTrack(source, [detached], source.Camera.LookAt, source.Camera.Angle, source.Camera.Position,
+            source.Camera.Perspective, source.CameraFov, source.CurrentFrame, settings);
     }
 
     /// <summary>Resets the retained PMM light track to a single neutral frame-0 default record so
@@ -113,6 +139,27 @@ public sealed partial class ScenePmmControlState
         };
         return WithSceneState(source, light: light);
     }
+
+    private static bool HasClearedSavedCameraParent(PmmSettings s)
+        => s.CameraLookAtModelIndex == -1 && s.CameraLookAtBoneIndex == -1;
+
+    private static PmmSettings WithSavedCameraParent(PmmSettings s, int modelIndex, int boneIndex) => new()
+    {
+        Offset = s.Offset, HorizontalScroll = s.HorizontalScroll, HorizontalScrollThumb = s.HorizontalScrollThumb,
+        EditingMode = s.EditingMode, CameraLookMode = s.CameraLookMode, LoopEnabled = s.LoopEnabled,
+        BeginFrameEnabled = s.BeginFrameEnabled, EndFrameEnabled = s.EndFrameEnabled, BeginFrame = s.BeginFrame, EndFrame = s.EndFrame,
+        AudioEnabled = s.AudioEnabled, AudioPath = s.AudioPath, VideoOffsetX = s.VideoOffsetX, VideoOffsetY = s.VideoOffsetY,
+        VideoScale = s.VideoScale, VideoPath = s.VideoPath, VideoEnabledRaw = s.VideoEnabledRaw,
+        ImageOffsetX = s.ImageOffsetX, ImageOffsetY = s.ImageOffsetY, ImageScale = s.ImageScale, ImagePath = s.ImagePath, ImageEnabled = s.ImageEnabled,
+        InformationShown = s.InformationShown, GridAndAxisShown = s.GridAndAxisShown, GroundShadowShown = s.GroundShadowShown,
+        PreferredFps = s.PreferredFps, ScreenCaptureMode = s.ScreenCaptureMode, AccessoryIndexAfterModels = s.AccessoryIndexAfterModels,
+        GroundShadowBrightness = s.GroundShadowBrightness, TranslucentGroundShadowEnabled = s.TranslucentGroundShadowEnabled,
+        PhysicsSimulationMode = s.PhysicsSimulationMode, EdgeColorRgb = s.EdgeColorRgb, BlackBackgroundEnabled = s.BlackBackgroundEnabled,
+        CameraLookAtModelIndex = modelIndex, CameraLookAtBoneIndex = boneIndex, UnknownMatrix = s.UnknownMatrix,
+        FollowingLookAtRaw = s.FollowingLookAtRaw, UnknownBooleanRaw = s.UnknownBooleanRaw,
+        PhysicsGroundEnabled = s.PhysicsGroundEnabled, CurrentFrameText = s.CurrentFrameText,
+        SelectionTrailerFlag = s.SelectionTrailerFlag, ModelSelections = s.ModelSelections,
+    };
 
     private static PmmCameraKeyframe CloneCameraKeyframe(PmmCameraKeyframe key, int? frame = null, int? parentModelIndex = null, int? parentBoneIndex = null) => new()
     {

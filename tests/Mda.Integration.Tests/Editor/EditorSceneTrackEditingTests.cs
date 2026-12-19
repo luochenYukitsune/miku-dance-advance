@@ -859,7 +859,142 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
         return true;
     }, Token);
 
-    private static EditorPmmCandidate CreatePmmCameraParentCandidate(PmmLight? light = null)
+    [Fact]
+    public async Task DeletingAllPmmCameraKeyframesClearsSavedCameraParentForExportReopenAndAtomicUndoRedo() => await session.Dispatch(async () =>
+    {
+        // Step 1: single-keyframe PMM with camera parent at frame 0 and Settings.CameraLookAtModelIndex/BoneIndex = (0, 0).
+        using var shell = new EditorShellViewModel();
+        using var candidate = CreatePmmCameraParentCandidate(singleCameraKey: true);
+        shell.Workspace.Adopt(candidate);
+        var scene = shell.SceneInspector;
+
+        Assert.Equal(new uint[] { 0 }, SceneMotion(shell).CameraKeyframes.Select(k => k.Frame));
+        Assert.Equal(0, shell.Workspace.Session!.PmmControls!.CameraParentAt(0)!.BoneIndex);
+        Assert.Equal(0, shell.Workspace.Session.PmmControls.CameraParentAt(0, saved: true)!.BoneIndex);
+        Assert.Equal(0, shell.Workspace.Session.PmmControls.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(0, shell.Workspace.Session.PmmControls.ExportDocument().Settings.CameraLookAtBoneIndex);
+
+        // Retain an unrelated unregistered main light draft to ensure deleting the final camera key never discards it.
+        shell.SceneSelectionIndex = 2;
+        scene.LightColorR = 0.77m;
+        Assert.True(scene.HasLightDraft);
+
+        // Delete the final camera keyframe at frame 0 -> camera track empties and SavedCamera parent is cleared atomically.
+        shell.SceneSelectionIndex = 1;
+        shell.CurrentFrame = 0;
+        await scene.DeleteCameraKeyframeAsync();
+        Assert.Empty(SceneMotion(shell).CameraKeyframes);
+        Assert.True(scene.HasLightDraft);
+        Assert.Equal(0.77m, scene.LightColorR);
+        Assert.False(scene.HasCameraParent);
+        Assert.Null(shell.Workspace.Session.PmmControls.CameraParentAt(0));
+        Assert.Null(shell.Workspace.Session.PmmControls.CameraParentAt(0, saved: true));
+
+        // Export via Session.ExportPmm(), round-trip PMM binary bytes, and reopen through candidate.SavedCamera.
+        var exported = shell.Workspace.Session.ExportPmm();
+        var reread = PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(exported)), new() { AnsiCodePage = exported.AnsiCodePage });
+        Assert.Empty(reread.Camera.Keyframes);
+        Assert.Equal(-1, reread.Camera.InitialKeyframe.ParentModelIndex);
+        Assert.Equal(-1, reread.Camera.InitialKeyframe.ParentBoneIndex);
+        Assert.Equal(-1, reread.Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, reread.Settings.CameraLookAtBoneIndex);
+
+        using var reopenedShell = new EditorShellViewModel();
+        using var reopenedCandidate = CreatePmmCandidateFromDocument(reread);
+        Assert.Equal(-1, reopenedCandidate.SavedCamera.ParentModelIndex);
+        Assert.Equal(-1, reopenedCandidate.SavedCamera.ParentBoneIndex);
+        reopenedShell.Workspace.Adopt(reopenedCandidate);
+        reopenedShell.SceneInspector.SetCameraDraft(reopenedCandidate.SavedCamera);
+        Assert.False(reopenedShell.SceneInspector.HasCameraParent);
+        Assert.False(reopenedShell.Workspace.Session!.PmmControls!.HasRegisteredCameraParent);
+        Assert.Null(reopenedShell.Workspace.Session.PmmControls.CameraParentAt(0));
+        Assert.Null(reopenedShell.Workspace.Session.PmmControls.CameraParentAt(0, saved: true));
+
+        // Single-step Undo restores both the camera keyframe and SavedCamera parent binding atomically.
+        Assert.True(shell.Workspace.Undo());
+        Assert.Equal(new uint[] { 0 }, SceneMotion(shell).CameraKeyframes.Select(k => k.Frame));
+        Assert.Equal(0, shell.Workspace.Session.PmmControls.CameraParentAt(0)!.BoneIndex);
+        Assert.Equal(0, shell.Workspace.Session.PmmControls.CameraParentAt(0, saved: true)!.BoneIndex);
+        var exportedAfterUndo = shell.Workspace.Session.ExportPmm();
+        var rereadAfterUndo = PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(exportedAfterUndo)), new() { AnsiCodePage = exportedAfterUndo.AnsiCodePage });
+        Assert.Equal(0, rereadAfterUndo.Camera.InitialKeyframe.ParentModelIndex);
+        Assert.Equal(0, rereadAfterUndo.Camera.InitialKeyframe.ParentBoneIndex);
+        Assert.Equal(0, rereadAfterUndo.Settings.CameraLookAtModelIndex);
+        Assert.Equal(0, rereadAfterUndo.Settings.CameraLookAtBoneIndex);
+        using var reopenedUndoCandidate = CreatePmmCandidateFromDocument(rereadAfterUndo);
+        Assert.Equal(0, reopenedUndoCandidate.SavedCamera.ParentModelIndex);
+        Assert.Equal(0, reopenedUndoCandidate.SavedCamera.ParentBoneIndex);
+
+        // Single-step Redo clears both camera keyframe and SavedCamera parent again.
+        Assert.True(shell.Workspace.Redo());
+        Assert.Empty(SceneMotion(shell).CameraKeyframes);
+        Assert.Null(shell.Workspace.Session.PmmControls.CameraParentAt(0, saved: true));
+        var exportedAfterRedo = shell.Workspace.Session.ExportPmm();
+        Assert.Equal(-1, exportedAfterRedo.Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, exportedAfterRedo.Settings.CameraLookAtBoneIndex);
+
+        // Step 2: multi-frame PMM — deleting a single frame preserves remaining parented frames on export;
+        // deleting the final remaining non-zero frame clears SavedCamera parent and single-step Undo restores it.
+        using var multiShell = new EditorShellViewModel();
+        using var multiCandidate = CreatePmmCameraParentCandidate();
+        multiShell.Workspace.Adopt(multiCandidate);
+        multiShell.SceneSelectionIndex = 1;
+        multiShell.CurrentFrame = 10;
+        await multiShell.SceneInspector.DeleteCameraKeyframeAsync();
+        multiShell.CurrentFrame = 0;
+        await multiShell.SceneInspector.DeleteCameraKeyframeAsync();
+        Assert.Equal(new uint[] { 5 }, SceneMotion(multiShell).CameraKeyframes.Select(k => k.Frame));
+        multiShell.CurrentFrame = 5;
+        var partialMultiExport = multiShell.Workspace.Session!.ExportPmm();
+        Assert.Equal(0, partialMultiExport.Settings.CameraLookAtModelIndex);
+        Assert.Equal(1, partialMultiExport.Settings.CameraLookAtBoneIndex);
+        Assert.Equal(1, Assert.Single(partialMultiExport.Camera.Keyframes).ParentBoneIndex);
+
+        await multiShell.SceneInspector.DeleteCameraKeyframeAsync();
+        Assert.Empty(SceneMotion(multiShell).CameraKeyframes);
+        var emptiedMultiExport = multiShell.Workspace.Session.ExportPmm();
+        Assert.Empty(emptiedMultiExport.Camera.Keyframes);
+        Assert.Equal(-1, emptiedMultiExport.Camera.InitialKeyframe.ParentModelIndex);
+        Assert.Equal(-1, emptiedMultiExport.Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, emptiedMultiExport.Settings.CameraLookAtBoneIndex);
+        using var reopenedMultiCandidate = CreatePmmCandidateFromDocument(
+            PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(emptiedMultiExport)), new() { AnsiCodePage = emptiedMultiExport.AnsiCodePage }));
+        Assert.Equal(-1, reopenedMultiCandidate.SavedCamera.ParentModelIndex);
+        Assert.Equal(-1, reopenedMultiCandidate.SavedCamera.ParentBoneIndex);
+
+        Assert.True(multiShell.Workspace.Undo());
+        Assert.Equal(new uint[] { 5 }, SceneMotion(multiShell).CameraKeyframes.Select(k => k.Frame));
+        Assert.Equal(1, multiShell.Workspace.Session.PmmControls!.CameraParentAt(5)!.BoneIndex);
+        Assert.Equal(0, multiShell.Workspace.Session.PmmControls.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(0, multiShell.Workspace.Session.PmmControls.ExportDocument().Settings.CameraLookAtBoneIndex);
+
+        // Step 3: batch clearing all scene tracks in one CommitSceneMotion(new VmdMotion()) clears all camera parents
+        // and SavedCamera settings, and single-step Undo restores them completely.
+        using var batchShell = new EditorShellViewModel();
+        using var batchCandidate = CreatePmmCameraParentCandidate();
+        batchShell.Workspace.Adopt(batchCandidate);
+        batchShell.Workspace.CommitSceneMotion(new VmdMotion());
+        Assert.Null(batchShell.Workspace.Session!.CaptureAuthoredContent().SceneMotion);
+        var batchExport = batchShell.Workspace.Session.ExportPmm();
+        Assert.Empty(batchExport.Camera.Keyframes);
+        Assert.Equal(-1, batchExport.Camera.InitialKeyframe.ParentModelIndex);
+        Assert.Equal(-1, batchExport.Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, batchExport.Settings.CameraLookAtBoneIndex);
+        using var reopenedBatchCandidate = CreatePmmCandidateFromDocument(
+            PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(batchExport)), new() { AnsiCodePage = batchExport.AnsiCodePage }));
+        Assert.Equal(-1, reopenedBatchCandidate.SavedCamera.ParentModelIndex);
+        Assert.Equal(-1, reopenedBatchCandidate.SavedCamera.ParentBoneIndex);
+
+        Assert.True(batchShell.Workspace.Undo());
+        Assert.Equal(new uint[] { 0, 5, 10 }, SceneMotion(batchShell).CameraKeyframes.Select(k => k.Frame));
+        Assert.Equal(0, batchShell.Workspace.Session.PmmControls!.CameraParentAt(0)!.BoneIndex);
+        Assert.Equal(1, batchShell.Workspace.Session.PmmControls.CameraParentAt(5)!.BoneIndex);
+        Assert.Equal(0, batchShell.Workspace.Session.PmmControls.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(0, batchShell.Workspace.Session.PmmControls.ExportDocument().Settings.CameraLookAtBoneIndex);
+        return true;
+    }, Token);
+
+    private static EditorPmmCandidate CreatePmmCameraParentCandidate(PmmLight? light = null, bool singleCameraKey = false)
     {
         byte[] boneCurve = Enumerable.Repeat(new byte[] { 20, 20, 107, 107 }, 4).SelectMany(x => x).ToArray();
         byte[] linearCamera = Enumerable.Repeat(new byte[] { 20, 20, 107, 107 }, 6).SelectMany(x => x).ToArray();
@@ -893,12 +1028,13 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
             Camera = new()
             {
                 Position = new(0, 0, -4), LookAt = new(0, 0, -4), Perspective = true,
-                InitialKeyframe = new() { ObjectIndex = 0, RecordIndex = 0, NextIndex = 1, Frame = 0, LookAt = new(0, 0, -4), Distance = -4, Fov = 45, Perspective = true, ParentModelIndex = 0, ParentBoneIndex = 0, Interpolation = linearCamera },
-                Keyframes =
-                [
-                    new() { ObjectIndex = 1, RecordIndex = 1, PreviousIndex = 0, NextIndex = 2, Frame = 5, LookAt = new(1, 2, -6), Distance = -6, Fov = 40, Perspective = true, ParentModelIndex = 0, ParentBoneIndex = 1, Interpolation = linearCamera },
-                    new() { ObjectIndex = 2, RecordIndex = 2, PreviousIndex = 1, NextIndex = 0, Frame = 10, LookAt = new(12, 3, 1), Distance = -20, Fov = 32, Perspective = true, ParentModelIndex = -1, ParentBoneIndex = -1, Interpolation = customCamera }
-                ]
+                InitialKeyframe = new() { ObjectIndex = 0, RecordIndex = 0, NextIndex = singleCameraKey ? 0 : 1, Frame = 0, LookAt = new(0, 0, -4), Distance = -4, Fov = 45, Perspective = true, ParentModelIndex = 0, ParentBoneIndex = 0, Interpolation = linearCamera },
+                Keyframes = singleCameraKey
+                    ? []
+                    : [
+                        new() { ObjectIndex = 1, RecordIndex = 1, PreviousIndex = 0, NextIndex = 2, Frame = 5, LookAt = new(1, 2, -6), Distance = -6, Fov = 40, Perspective = true, ParentModelIndex = 0, ParentBoneIndex = 1, Interpolation = linearCamera },
+                        new() { ObjectIndex = 2, RecordIndex = 2, PreviousIndex = 1, NextIndex = 0, Frame = 10, LookAt = new(12, 3, 1), Distance = -20, Fov = 32, Perspective = true, ParentModelIndex = -1, ParentBoneIndex = -1, Interpolation = customCamera }
+                    ]
             }
         };
         var document = PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(rawDoc)), new() { AnsiCodePage = rawDoc.AnsiCodePage });

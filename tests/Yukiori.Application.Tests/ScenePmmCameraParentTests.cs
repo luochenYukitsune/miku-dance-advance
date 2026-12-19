@@ -265,6 +265,147 @@ public sealed partial class ScenePmmCameraParentTests : IDisposable
         Assert.Equal(new Vector3(-0.5f, -1f, 0.5f), exported.Light.InitialKeyframe.Direction);
     }
 
+    [Fact]
+    public void WithoutCameraParentClearsSavedSettingsWhenTrackEmptiedAndPreservesSingleFrameBoundary()
+    {
+        var f = Fixture();
+
+        // 1) Multi-frame track: clearing a single frame preserves remaining parents and SavedCamera settings.
+        var without5 = f.Controls.WithoutCameraParent(5);
+        Assert.Equal(f.Controls.OriginSha256, without5.OriginSha256);
+        Assert.Equal(f.Controls.CameraParentAt(0), without5.CameraParentAt(0));
+        Assert.Equal(f.Controls.CameraParentAt(15), without5.CameraParentAt(15));
+        Assert.Equal(f.Controls.CameraParentAt(0, saved: true), without5.CameraParentAt(0, saved: true));
+        Assert.Equal(42, without5.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(0, without5.ExportDocument().Settings.CameraLookAtBoneIndex);
+        Assert.Same(without5, without5.WithoutCameraParent(5));
+
+        var without0 = f.Controls.WithoutCameraParent(0);
+        Assert.Null(without0.CameraParentAt(0));
+        Assert.Equal(f.Controls.CameraParentAt(5), without0.CameraParentAt(5));
+        Assert.Equal(42, without0.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(0, without0.ExportDocument().Settings.CameraLookAtBoneIndex);
+        Assert.Same(without0, without0.WithoutCameraParent(0));
+
+        // 2) Sequential deletion of every remaining frame clears Settings once only detached frame 0 remains.
+        var after15 = without0.WithoutCameraParent(5).WithoutCameraParent(10).WithoutCameraParent(15);
+        Assert.Equal(42, after15.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(0, after15.ExportDocument().Settings.CameraLookAtBoneIndex);
+        var emptied = after15.WithoutCameraParent(20);
+        Assert.Equal(f.Controls.OriginSha256, emptied.OriginSha256);
+        Assert.Empty(emptied.ExportDocument().Camera.Keyframes);
+        Assert.Null(emptied.CameraParentAt(0));
+        Assert.Null(emptied.CameraParentAt(0, saved: true));
+        Assert.Equal(-1, emptied.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, emptied.ExportDocument().Settings.CameraLookAtBoneIndex);
+        Assert.Same(emptied, emptied.WithoutCameraParent(20));
+        Assert.Same(emptied, emptied.WithoutCameraParent(0));
+
+        // 3) Single-keyframe PMM: detaching frame 0 clears SavedCamera settings while original state stays immutable.
+        var singleKeyRaw = Document(savedModel: 42, savedBone: 1);
+        var singleKeyDoc = new PmmDocument
+        {
+            Version = singleKeyRaw.Version, AnsiCodePage = singleKeyRaw.AnsiCodePage, HeaderBytes = singleKeyRaw.HeaderBytes,
+            OutputWidth = singleKeyRaw.OutputWidth, OutputHeight = singleKeyRaw.OutputHeight, TimelineWidth = singleKeyRaw.TimelineWidth,
+            CameraFov = singleKeyRaw.CameraFov, PanelStates = singleKeyRaw.PanelStates, SelectedModelIndex = singleKeyRaw.SelectedModelIndex,
+            Models = singleKeyRaw.Models, V1ModelNames = singleKeyRaw.V1ModelNames,
+            Camera = new PmmCamera
+            {
+                LookAt = singleKeyRaw.Camera.LookAt, Position = singleKeyRaw.Camera.Position,
+                Angle = singleKeyRaw.Camera.Angle, Perspective = singleKeyRaw.Camera.Perspective,
+                InitialKeyframe = new PmmCameraKeyframe
+                {
+                    ObjectIndex = 0, RecordIndex = 0, PreviousIndex = 0, NextIndex = 0, Frame = 0,
+                    LookAt = singleKeyRaw.Camera.InitialKeyframe.LookAt, Angle = singleKeyRaw.Camera.InitialKeyframe.Angle,
+                    Distance = singleKeyRaw.Camera.InitialKeyframe.Distance, Fov = singleKeyRaw.Camera.InitialKeyframe.Fov,
+                    Perspective = singleKeyRaw.Camera.InitialKeyframe.Perspective, Interpolation = singleKeyRaw.Camera.InitialKeyframe.Interpolation,
+                    ParentModelIndex = 7, ParentBoneIndex = 0
+                },
+                Keyframes = []
+            },
+            Light = singleKeyRaw.Light, SelectedAccessoryIndex = singleKeyRaw.SelectedAccessoryIndex,
+            AccessoryHorizontalScroll = singleKeyRaw.AccessoryHorizontalScroll, AccessoryNames = singleKeyRaw.AccessoryNames,
+            Accessories = singleKeyRaw.Accessories, CurrentFrame = singleKeyRaw.CurrentFrame,
+            Settings = singleKeyRaw.Settings, Gravity = singleKeyRaw.Gravity, SelfShadow = singleKeyRaw.SelfShadow,
+            UnknownTail = singleKeyRaw.UnknownTail, Diagnostics = singleKeyRaw.Diagnostics
+        };
+        var singleControls = ScenePmmControlState.Create(singleKeyDoc, f.Sources);
+        var clearedSingle = singleControls.WithoutCameraParent(0);
+        Assert.Equal(singleControls.OriginSha256, clearedSingle.OriginSha256);
+        Assert.Equal(7, singleControls.CameraParentAt(0)!.PmmModelIndex);
+        Assert.Equal(42, singleControls.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(1, singleControls.ExportDocument().Settings.CameraLookAtBoneIndex);
+        Assert.Null(clearedSingle.CameraParentAt(0));
+        Assert.Null(clearedSingle.CameraParentAt(0, saved: true));
+        var clearedSingleDoc = clearedSingle.ExportDocument();
+        Assert.Equal(-1, clearedSingleDoc.Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, clearedSingleDoc.Settings.CameraLookAtBoneIndex);
+        var savedPose = new PmmSceneTracks(clearedSingleDoc).SavedCamera;
+        Assert.Equal(-1, savedPose.ParentModelIndex);
+        Assert.Equal(-1, savedPose.ParentBoneIndex);
+        Assert.Same(clearedSingle, clearedSingle.WithoutCameraParent(0));
+
+        // 4) Single-keyframe PMM where frame 0 was already unparented but SavedCamera was still parented.
+        var detachedFrameDoc = new PmmDocument
+        {
+            Version = singleKeyDoc.Version, AnsiCodePage = singleKeyDoc.AnsiCodePage, HeaderBytes = singleKeyDoc.HeaderBytes,
+            OutputWidth = singleKeyDoc.OutputWidth, OutputHeight = singleKeyDoc.OutputHeight, TimelineWidth = singleKeyDoc.TimelineWidth,
+            CameraFov = singleKeyDoc.CameraFov, PanelStates = singleKeyDoc.PanelStates, SelectedModelIndex = singleKeyDoc.SelectedModelIndex,
+            Models = singleKeyDoc.Models, V1ModelNames = singleKeyDoc.V1ModelNames,
+            Camera = new PmmCamera
+            {
+                LookAt = singleKeyDoc.Camera.LookAt, Position = singleKeyDoc.Camera.Position,
+                Angle = singleKeyDoc.Camera.Angle, Perspective = singleKeyDoc.Camera.Perspective,
+                InitialKeyframe = new PmmCameraKeyframe
+                {
+                    ObjectIndex = 0, RecordIndex = 0, PreviousIndex = 0, NextIndex = 0, Frame = 0,
+                    LookAt = singleKeyDoc.Camera.InitialKeyframe.LookAt, Angle = singleKeyDoc.Camera.InitialKeyframe.Angle,
+                    Distance = singleKeyDoc.Camera.InitialKeyframe.Distance, Fov = singleKeyDoc.Camera.InitialKeyframe.Fov,
+                    Perspective = singleKeyDoc.Camera.InitialKeyframe.Perspective, Interpolation = singleKeyDoc.Camera.InitialKeyframe.Interpolation,
+                    ParentModelIndex = -1, ParentBoneIndex = -1
+                },
+                Keyframes = []
+            },
+            Light = singleKeyDoc.Light, SelectedAccessoryIndex = singleKeyDoc.SelectedAccessoryIndex,
+            AccessoryHorizontalScroll = singleKeyDoc.AccessoryHorizontalScroll, AccessoryNames = singleKeyDoc.AccessoryNames,
+            Accessories = singleKeyDoc.Accessories, CurrentFrame = singleKeyDoc.CurrentFrame,
+            Settings = singleKeyDoc.Settings, Gravity = singleKeyDoc.Gravity, SelfShadow = singleKeyDoc.SelfShadow,
+            UnknownTail = singleKeyDoc.UnknownTail, Diagnostics = singleKeyDoc.Diagnostics
+        };
+        var detachedFrameControls = ScenePmmControlState.Create(detachedFrameDoc, f.Sources);
+        Assert.Equal(42, detachedFrameControls.CameraParentAt(0, saved: true)!.PmmModelIndex);
+        var clearedDetached = detachedFrameControls.WithoutCameraParent(0);
+        Assert.NotSame(detachedFrameControls, clearedDetached);
+        Assert.Null(clearedDetached.CameraParentAt(0, saved: true));
+        Assert.Equal(-1, clearedDetached.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, clearedDetached.ExportDocument().Settings.CameraLookAtBoneIndex);
+        Assert.Same(clearedDetached, clearedDetached.WithoutCameraParent(0));
+
+        // 5) Explicit clearSavedParent=true on multi-frame track clears Settings without dropping remaining parent frames,
+        //    and WithoutCameraTrack clears all camera parents + Settings atomically with idempotency.
+        var explicitCleared = f.Controls.WithoutCameraParent(0, clearSavedParent: true);
+        Assert.Null(explicitCleared.CameraParentAt(0));
+        Assert.Equal(f.Controls.CameraParentAt(5), explicitCleared.CameraParentAt(5));
+        Assert.Null(explicitCleared.CameraParentAt(0, saved: true));
+        Assert.Equal(-1, explicitCleared.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, explicitCleared.ExportDocument().Settings.CameraLookAtBoneIndex);
+        Assert.Same(explicitCleared, explicitCleared.WithoutCameraParent(0, clearSavedParent: true));
+
+        var clearedTrack = f.Controls.WithoutCameraTrack();
+        Assert.Equal(f.Controls.OriginSha256, clearedTrack.OriginSha256);
+        Assert.Equal(42, f.Controls.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.False(clearedTrack.HasRegisteredCameraParent);
+        Assert.Empty(clearedTrack.ExportDocument().Camera.Keyframes);
+        Assert.Null(clearedTrack.CameraParentAt(0));
+        Assert.Null(clearedTrack.CameraParentAt(0, saved: true));
+        Assert.Equal(-1, clearedTrack.ExportDocument().Settings.CameraLookAtModelIndex);
+        Assert.Equal(-1, clearedTrack.ExportDocument().Settings.CameraLookAtBoneIndex);
+        Assert.Equal(30, clearedTrack.ExportDocument().Settings.PreferredFps);
+        Assert.Same(clearedTrack, clearedTrack.WithoutCameraTrack());
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => f.Controls.WithoutCameraParent((uint)int.MaxValue + 1));
+    }
+
     private (SceneCompositionEditor Layout, SceneActorMotion[] Motions, ScenePmmActorSource[] Sources,
         ScenePmmControlState Controls, SceneMotionAsset Scene) Fixture(string? displayName = null, PmmString? alias = null)
     {

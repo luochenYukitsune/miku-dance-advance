@@ -220,6 +220,7 @@ public sealed partial class EditorProjectWorkspace
             ? SceneMotionAsset.FromMotion(motion, old?.Name ?? "scene.vmd",
                 new VmdWriteOptions { AnsiCodePage = old?.AnsiCodePage ?? 932 })
             : null;
+        bool clearedCameraTrack = old?.Motion.CameraKeyframes.Count > 0 && motion.CameraKeyframes.Count == 0;
         bool clearedLightTrack = old?.Motion.LightKeyframes.Count > 0 && motion.LightKeyframes.Count == 0;
         Edit(edit =>
         {
@@ -228,6 +229,8 @@ public sealed partial class EditorProjectWorkspace
             if (cameraPose is { } camera)
                 controls = controls.WithCameraParent(cameraFrame,
                     RegisteredCamera(asset?.Motion, cameraFrame, camera));
+            else if (clearedCameraTrack)
+                controls = controls.WithoutCameraTrack();
             else if (clearCameraParent)
             {
                 controls = asset?.Motion.CameraKeyframes.Any(key => key.Frame == cameraFrame) == true
