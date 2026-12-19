@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-19T07:29:30.9673589Z",
+    "generatedAtUtc":  "2026-12-19T07:35:25.4810613Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,15 +58,15 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1861,
-                     "indexedCsharpAndProjectFiles":  1861,
+                     "expectedCsharpAndProjectFiles":  1864,
+                     "indexedCsharpAndProjectFiles":  1864,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  883,
+                     "srcCsharpAndProjectFiles":  886,
                      "testCsharpAndProjectFiles":  959,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
@@ -590,7 +590,7 @@
                                                    ],
                          "purpose":  "插件清单／版本／依赖与加载、启停、注册回滚",
                          "status":  "implemented; scoped CPU and headless verification",
-                         "sourceAndProjectFileCount":  20,
+                         "sourceAndProjectFileCount":  23,
                          "projectReferences":  [
                                                    "src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj"
                                                ],
@@ -9685,8 +9685,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  29219,
-                      "sha256":  "ed8c9d5b113be7042c46698b57e50cbd8dc448fb9d8284d83500e36e15bb728e",
+                      "bytes":  20989,
+                      "sha256":  "bda721c79523d0c33767c63114f8ec883492ac855d262c8dce6c2af2817030be",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -9698,8 +9698,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  41594,
-                      "sha256":  "db4bd700cb2569bb6b26344d9614c9f19e7ecca99610fbad6dd69e8886acf007",
+                      "bytes":  37700,
+                      "sha256":  "7c333488035e9297e09b1bafea35533306e08e77034a9a98bb5239f6c900e566",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -9711,8 +9711,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  10473,
-                      "sha256":  "afbc42a0c131c187a30e310da41f0270d4633da6b55131360b5dc5f24b3c225e",
+                      "bytes":  10633,
+                      "sha256":  "801647564d22391a351cc5d6969c3a9f2941074c5ada863c48acee6ae59d1795",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -9752,6 +9752,32 @@
                       "kind":  "csharp",
                       "bytes":  6876,
                       "sha256":  "090dd877e313fb3035ded53a1778f1a28dc26510bf8da5af913c3e438087255c",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/PluginCatalogDiscovery.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  8832,
+                      "sha256":  "578d2cb76aa359afe85346f5603e290fdb55aaa2b13a3e4fd9af3a49ae9b8571",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/PluginDependencyValidator.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  4412,
+                      "sha256":  "96cc9cd4d89a3bcdf7a4084d1bedd1316a49e4c9fa284dfc140d52fd318d7fff",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -9815,8 +9841,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  29386,
-                      "sha256":  "e941064c94502d17a61abbd8f0cdeb4c27f9f275e2b940ec2391de0633f7190d",
+                      "bytes":  16727,
+                      "sha256":  "137cc998148a3d1df013ed2baa566ab09f3a459070fac907e372f59bdcb0e627",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -9882,6 +9908,19 @@
                       "kind":  "csharp",
                       "bytes":  20132,
                       "sha256":  "7eb2d485e279bbf96e6e0355dca7cb208727b7498ac724c334b6b45b7e80b32f",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/PluginRuntimeActivator.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  7680,
+                      "sha256":  "6f4234840516c4c44d601069386e0e3f4d55ee269a97458281ab66cf2e204b17",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -22408,8 +22447,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  37313,
-                      "sha256":  "b2684b5df05925e64f79dde81f7be3edfa66af644fe5999eaccddf0172d8bd15",
+                      "bytes":  37324,
+                      "sha256":  "06e37d514187644741ba7b2cdc920bf61f8051f968511bd57194f1a7969dd798",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -22663,8 +22702,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  50369,
-                      "sha256":  "c4175e0abaa49d0ec533910b9c6ff3460633187c71dd014c90f2f5a4a725b3e0",
+                      "bytes":  50380,
+                      "sha256":  "1c0293dd68f5f531dedba0697e7d87c2230436bfbed573275f6a1167c0c9926f",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -26379,8 +26418,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  27177,
-                      "sha256":  "9381711ed22542953b1450ec303721a925db26032d18ce495cecb6e6d7d1314d",
+                      "bytes":  33374,
+                      "sha256":  "591b7ea7ceae15bb624011b4e4bbcfebbb9360c31e9e5e2ed3347b1033a5a7c6",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

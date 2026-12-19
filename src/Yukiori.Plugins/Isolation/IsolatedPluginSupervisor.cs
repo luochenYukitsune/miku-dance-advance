@@ -29,8 +29,6 @@ public sealed class IsolatedPluginFaultEventArgs(
 /// </summary>
 public sealed class IsolatedPluginSupervisor : IAsyncDisposable
 {
-    private const int MaximumPlugins = 1024;
-
     private readonly PluginHostInfo _host;
     private readonly IsolatedPluginWorkerLaunchSpec _launchSpec;
     private readonly PluginExecutionPolicy _policy;
@@ -207,116 +205,20 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
             lock (_stateSync)
                 activeSnapshot = _activationOrder.ToArray();
 
-            if (!preserveActive && activeSnapshot.Length != 0)
-                return (Failure("Disable all active plugins before refreshing the plugin list."), false);
+            var outcome = await PluginCatalogDiscovery.DiscoverAndValidateAsync(
+                roots,
+                preserveActive,
+                activeSnapshot,
+                static (directory, manifest) => new Entry(directory, manifest),
+                ValidateCompatibility,
+                cancellationToken).ConfigureAwait(false);
+            if (!outcome.Succeeded)
+                return (Failure(outcome.Diagnostic), false);
 
-            ArgumentNullException.ThrowIfNull(roots);
-            var discovered = new List<Entry>();
-            var seenDirectories = new HashSet<string>(PluginPaths.Comparer);
-
-            foreach (var root in roots)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                string[] directories;
-                try
-                {
-                    string fullRoot = Path.GetFullPath(root);
-                    if (!Directory.Exists(fullRoot) && !File.Exists(fullRoot))
-                        continue;
-                    directories = Directory.GetDirectories(fullRoot, "*", SearchOption.TopDirectoryOnly);
-                    Array.Sort(directories, PluginPaths.Comparer);
-                }
-                catch (Exception ex)
-                {
-                    discovered.Add(InvalidEntry(root ?? string.Empty, Describe(ex)));
-                    continue;
-                }
-
-                foreach (var directory in directories)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!seenDirectories.Add(directory))
-                        continue;
-                    if (discovered.Count >= MaximumPlugins)
-                        return (Failure($"Plugin discovery exceeds the limit of {MaximumPlugins} directories."), false);
-
-                    try
-                    {
-                        var manifest = await PluginManifest.ReadAsync(directory, cancellationToken).ConfigureAwait(false);
-                        discovered.Add(new Entry(directory, manifest));
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        discovered.Add(InvalidEntry(directory, Describe(ex)));
-                    }
-                }
-            }
-
-            if (preserveActive && activeSnapshot.Length != 0)
-            {
-                var byDirectory = discovered.Where(e => e.Manifest is not null)
-                    .ToDictionary(e => e.Directory, PluginPaths.Comparer);
-                foreach (var active in activeSnapshot)
-                {
-                    if (!byDirectory.TryGetValue(active.Directory, out var candidate)
-                        || candidate.Manifest is null
-                        || active.Manifest!.Package.Digest != candidate.Manifest.Package.Digest)
-                    {
-                        return (Failure($"Active plugin '{active.Id}' is missing or its manifest changed. Disable it before refreshing."), false);
-                    }
-                }
-
-                var activeByDirectory = activeSnapshot.ToDictionary(e => e.Directory, PluginPaths.Comparer);
-                for (int i = 0; i < discovered.Count; i++)
-                {
-                    if (activeByDirectory.TryGetValue(discovered[i].Directory, out var active))
-                        discovered[i] = active;
-                }
-            }
-
-            var byId = new Dictionary<string, Entry>(StringComparer.Ordinal);
-            foreach (var group in discovered.Where(e => e.Manifest is not null).GroupBy(e => e.Manifest!.Id, StringComparer.Ordinal))
-            {
-                var matches = group.ToArray();
-                if (matches.Length > 1)
-                {
-                    if (matches.Any(e => e.Session is not null))
-                        return (Failure($"Duplicate plugin id '{group.Key}' conflicts with an active plugin. Disable it before refreshing."), false);
-                    foreach (var duplicate in matches)
-                        duplicate.Reject($"Duplicate plugin id '{group.Key}'.");
-                    continue;
-                }
-
-                var entry = matches[0];
-                byId.Add(group.Key, entry);
-                if (entry.Session is null)
-                    ValidateCompatibility(entry);
-            }
-
-            var validated = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var active in activeSnapshot)
-            {
-                string? diag = ValidateGraph(active, byId, new HashSet<string>(StringComparer.Ordinal), null, validated);
-                if (diag is not null)
-                    return (Failure(diag), false);
-            }
-
-            foreach (var entry in discovered.Where(e => e.Manifest is not null && e.Session is null && e.State != PluginState.Incompatible))
-            {
-                string? diag = ValidateGraph(entry, byId, new HashSet<string>(StringComparer.Ordinal), null, validated);
-                if (diag is not null)
-                    entry.Reject(diag);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
             lock (_stateSync)
             {
-                _entries = discovered;
-                _byId = byId;
+                _entries = outcome.Entries!;
+                _byId = outcome.ById!;
                 PublishLocked();
             }
 
@@ -328,7 +230,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            return (Failure(Describe(ex)), false);
+            return (Failure(PluginRuntimeActivator.Describe(ex)), false);
         }
     }
 
@@ -352,17 +254,17 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
             }
 
             var plan = new List<Entry>();
-            string? diagnostic = ValidateGraph(target, byIdSnapshot, new HashSet<string>(StringComparer.Ordinal), plan);
+            string? diagnostic = PluginDependencyValidator.ValidateGraph(
+                target,
+                byIdSnapshot,
+                new HashSet<string>(StringComparer.Ordinal),
+                plan);
             if (diagnostic is not null)
                 return (Failure(diagnostic), false);
 
-            foreach (var entry in plan)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!approved(DescribePlugin(entry)))
-                    return (Failure($"Plugin '{entry.Id}' needs explicit approval for this package."), false);
-                entry.Manifest!.Package.Verify(entry.Directory, cancellationToken);
-            }
+            string? approvalDiagnostic = PluginDependencyValidator.ValidateActivationPlan(plan, approved, cancellationToken);
+            if (approvalDiagnostic is not null)
+                return (Failure(approvalDiagnostic), false);
 
             foreach (var entry in plan)
             {
@@ -387,7 +289,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
                         PublishLocked();
                     }
 
-                    return (Failure(Combine(startResult.Diagnostic, rollback)), true);
+                    return (Failure(PluginRuntimeActivator.Combine(startResult.Diagnostic, rollback)), true);
                 }
 
                 newlyStarted.Add(entry);
@@ -404,7 +306,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         {
             string diagnostic = ex is OperationCanceledException && cancellationToken.IsCancellationRequested
                 ? "Isolated plugin activation was canceled."
-                : Describe(ex);
+                : PluginRuntimeActivator.Describe(ex);
             string? rollback = await RollbackAsync(newlyStarted).ConfigureAwait(false);
             bool changed = newlyStarted.Count > 0;
             lock (_stateSync)
@@ -419,7 +321,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
                     PublishLocked();
             }
 
-            return (Failure(Combine(diagnostic, rollback)), changed);
+            return (Failure(PluginRuntimeActivator.Combine(diagnostic, rollback)), changed);
         }
     }
 
@@ -438,10 +340,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
                     return (Failure($"Plugin '{id}' was not found or its identifier is ambiguous."), false);
 
                 hasSession = entry.Session is not null;
-                dependents = _activationOrder
-                    .Where(e => e != entry && e.Manifest!.Dependencies.Any(d => d.Id == id))
-                    .Select(e => e.Manifest!.Id)
-                    .ToArray();
+                dependents = PluginDependencyValidator.FindActiveDependents(_activationOrder, id);
             }
 
             if (!hasSession)
@@ -460,7 +359,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         {
             return (Failure(ex is OperationCanceledException && cancellationToken.IsCancellationRequested
                 ? "Isolated plugin deactivation was canceled."
-                : Describe(ex)), false);
+                : PluginRuntimeActivator.Describe(ex)), false);
         }
     }
 
@@ -590,7 +489,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
     {
         string? diagnostic = null;
         for (int i = newlyStarted.Count - 1; i >= 0; i--)
-            diagnostic = Combine(diagnostic, await StopEntryAsync(newlyStarted[i]).ConfigureAwait(false));
+            diagnostic = PluginRuntimeActivator.Combine(diagnostic, await StopEntryAsync(newlyStarted[i]).ConfigureAwait(false));
         return diagnostic;
     }
 
@@ -630,59 +529,12 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         });
     }
 
-    private void ValidateCompatibility(Entry entry)
-    {
-        var manifest = entry.Manifest!;
-        if (manifest.ApiVersion != _host.ApiVersion)
-        {
-            entry.Reject($"Plugin API version {manifest.ApiVersion} is incompatible with host API version {_host.ApiVersion}.");
-        }
-        else if (_host.ApplicationVersion < manifest.MinimumHostVersion)
-        {
-            entry.Reject($"Plugin requires host version {manifest.MinimumHostVersion} or newer.");
-        }
-        else if (!_policy.CanIsolate(manifest.Capabilities, out string? unsupported))
-        {
-            entry.Reject($"Capability '{unsupported}' is not supported by the current out-of-process execution policy.");
-        }
-    }
-
-    private static string? ValidateGraph(
-        Entry entry,
-        IReadOnlyDictionary<string, Entry> byId,
-        HashSet<string> visiting,
-        List<Entry>? plan,
-        HashSet<string>? completed = null)
-    {
-        completed ??= new HashSet<string>(StringComparer.Ordinal);
-        if (entry.State == PluginState.Incompatible)
-            return Limit($"Plugin '{entry.Id}' is incompatible: {entry.Diagnostic}");
-
-        var manifest = entry.Manifest!;
-        if (completed.Contains(manifest.Id))
-            return null;
-        if (!visiting.Add(manifest.Id))
-            return $"Plugin dependency cycle detected at '{manifest.Id}'.";
-
-        foreach (var dep in manifest.Dependencies)
-        {
-            if (!byId.TryGetValue(dep.Id, out var required))
-                return $"Plugin '{manifest.Id}' requires missing or ambiguous dependency '{dep.Id}'.";
-
-            var version = required.Manifest!.Version;
-            if (version < dep.MinimumVersion || (dep.MaximumVersion is not null && version > dep.MaximumVersion))
-                return $"Dependency '{dep.Id}' version {version} is outside the range required by '{manifest.Id}'.";
-
-            string? diag = ValidateGraph(required, byId, visiting, plan, completed);
-            if (diag is not null)
-                return diag;
-        }
-
-        visiting.Remove(manifest.Id);
-        completed.Add(manifest.Id);
-        plan?.Add(entry);
-        return null;
-    }
+    private void ValidateCompatibility(Entry entry) =>
+        PluginDependencyValidator.ValidateHostCompatibility(
+            entry,
+            _host,
+            _policy.IsCapabilitySupported,
+            static unsupported => $"Capability '{unsupported}' is not supported by the current out-of-process execution policy.");
 
     private void OnPluginsChanged()
     {
@@ -691,63 +543,15 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
     }
 
     private void PublishLocked() =>
-        Volatile.Write(ref _snapshot, Array.AsReadOnly(_entries.Select(DescribePlugin).ToArray()));
+        Volatile.Write(ref _snapshot, PluginCatalogDiscovery.CreateSnapshot(_entries));
 
-    private static PluginInfo DescribePlugin(Entry e) => new(
-        e.Id,
-        e.Name,
-        e.Version,
-        e.Directory,
-        e.State,
-        e.Diagnostic,
-        e.Capabilities,
-        e.Manifest?.Description,
-        e.Manifest?.Author,
-        e.Manifest?.ProvidedStyles,
-        e.Manifest?.LocalizedNames,
-        e.Manifest?.LocalizedDescriptions)
-    {
-        Package = e.Manifest?.Package
-    };
-
-    private static Entry InvalidEntry(string directory, string diagnostic) => new(directory, null)
-    {
-        State = PluginState.Incompatible,
-        Diagnostic = diagnostic
-    };
-
-    private static string Describe(Exception exception)
-    {
-        var actual = exception.GetBaseException();
-        return Limit($"{actual.GetType().Name}: {actual.Message}");
-    }
-
-    private static string? Combine(string? first, string? second) =>
-        string.IsNullOrEmpty(first) ? second : string.IsNullOrEmpty(second) ? first : Limit(first + " " + second);
-
-    private static string Limit(string value) => value.Length <= 2048 ? value : value[..2048];
     private static PluginOperationResult Success() => new(true);
     private static PluginOperationResult Failure(string? diagnostic) => new(false, diagnostic);
 
-    private sealed class Entry(string directory, PluginManifest? manifest)
+    private sealed class Entry(string directory, PluginManifest? manifest) : PluginCatalogEntry(directory, manifest)
     {
-        internal string Directory { get; } = directory;
-        internal PluginManifest? Manifest { get; } = manifest;
-        internal IReadOnlyList<string>? Capabilities { get; } = manifest is null
-            ? null
-            : Array.AsReadOnly(manifest.Capabilities.ToArray());
-        internal string Id => Manifest?.Id ?? "invalid:" + Directory;
-        internal string Name => Manifest?.Name ?? Path.GetFileName(Directory);
-        internal Version Version => Manifest?.Version ?? new Version(0, 0);
-        internal PluginState State { get; set; } = PluginState.Disabled;
-        internal string? Diagnostic { get; set; }
         internal string? LastStderr { get; set; }
         internal IsolatedPluginSession? Session { get; set; }
-
-        internal void Reject(string diagnostic)
-        {
-            State = PluginState.Incompatible;
-            Diagnostic = diagnostic;
-        }
+        internal override bool HasActiveRuntime => Session is not null;
     }
 }

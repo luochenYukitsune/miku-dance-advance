@@ -7,7 +7,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
-using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
 using Yukiori.Plugins.Contracts;
@@ -161,7 +160,7 @@ public sealed class IsolatedPluginWorkerHost
     private readonly ConcurrentQueue<PluginLogEntry> _pendingLogs = new();
     private readonly SemaphoreSlim _logFlushGate = new(1, 1);
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
-    private ActivePluginRuntime? _activeRuntime;
+    private PluginRuntimeHandle? _activeRuntime;
     private volatile Dictionary<string, IPluginCommand> _commands = new(StringComparer.Ordinal);
     private Task? _hostMonitorTask;
     private int _hostExited;
@@ -531,31 +530,21 @@ public sealed class IsolatedPluginWorkerHost
             }
             catch (Exception ex)
             {
-                await SendStartFailureAsync(envelope.RequestId, $"Worker package verification failed: {Describe(ex)}").ConfigureAwait(false);
+                await SendStartFailureAsync(envelope.RequestId, $"Worker package verification failed: {PluginRuntimeActivator.Describe(ex)}").ConfigureAwait(false);
                 return;
             }
 
             var hostInfo = new PluginHostInfo(hostVersion, request.HostApiVersion, request.HostLanguage ?? "en");
-            if (manifest.ApiVersion != hostInfo.ApiVersion)
-            {
-                await SendStartFailureAsync(envelope.RequestId, $"Plugin API version {manifest.ApiVersion} is incompatible with host API version {hostInfo.ApiVersion}.").ConfigureAwait(false);
-                return;
-            }
-
-            if (hostInfo.ApplicationVersion < manifest.MinimumHostVersion)
-            {
-                await SendStartFailureAsync(envelope.RequestId, $"Plugin requires host version {manifest.MinimumHostVersion} or newer.").ConfigureAwait(false);
-                return;
-            }
-
             var allowedSet = new HashSet<string>(request.AllowedCapabilities ?? [], StringComparer.Ordinal);
-            foreach (string capability in manifest.Capabilities)
+            string? compatibilityError = PluginDependencyValidator.CheckHostCompatibility(
+                manifest,
+                hostInfo,
+                allowedSet.Contains,
+                static capability => $"Plugin capability '{capability}' is not permitted for out-of-process worker execution.");
+            if (compatibilityError is not null)
             {
-                if (!allowedSet.Contains(capability))
-                {
-                    await SendStartFailureAsync(envelope.RequestId, $"Plugin capability '{capability}' is not permitted for out-of-process worker execution.").ConfigureAwait(false);
-                    return;
-                }
+                await SendStartFailureAsync(envelope.RequestId, compatibilityError).ConfigureAwait(false);
+                return;
             }
 
             Dictionary<string, PluginCapability> capabilityMap;
@@ -563,53 +552,43 @@ public sealed class IsolatedPluginWorkerHost
             try
             {
                 var hostCapabilities = BuildHostCapabilities(allowedSet);
-                capabilityMap = new Dictionary<string, PluginCapability>(StringComparer.Ordinal);
-                sharedAssemblies = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
-                AddSharedAssembly(typeof(IMdaPlugin).Assembly, sharedAssemblies);
-                foreach (var capability in hostCapabilities)
-                {
-                    capabilityMap.Add(capability.Id, capability);
-                    if (capability.ContractType is not null)
-                        AddSharedAssembly(capability.ContractType.Assembly, sharedAssemblies);
-                }
+                (capabilityMap, sharedAssemblies) = PluginRuntimeActivator.BuildCapabilitiesAndSharedAssemblies(
+                    hostCapabilities,
+                    nameof(request.AllowedCapabilities));
             }
             catch (Exception ex)
             {
-                await SendStartFailureAsync(envelope.RequestId, Describe(ex)).ConfigureAwait(false);
+                await SendStartFailureAsync(envelope.RequestId, PluginRuntimeActivator.Describe(ex)).ConfigureAwait(false);
                 return;
             }
 
-            PluginLoadContext? loadContext = null;
-            IMdaPlugin? plugin = null;
-            PluginStartContext? context = null;
-            PluginServiceRegistry? services = null;
+            var activation = await PluginRuntimeActivator.ActivateAsync(
+                manifest,
+                fullPluginDir,
+                hostInfo,
+                capabilityMap,
+                sharedAssemblies,
+                EmptyServiceRegistrations,
+                EnqueueLog,
+                canceledDiagnostic: "Worker plugin activation was canceled.",
+                _workerCts.Token).ConfigureAwait(false);
+            if (!activation.Succeeded)
+            {
+                _activeRuntime = null;
+                _commands = new Dictionary<string, IPluginCommand>(StringComparer.Ordinal);
+                await FlushPendingLogsAsync(CancellationToken.None).ConfigureAwait(false);
+                await SendStartFailureAsync(envelope.RequestId, activation.Diagnostic ?? "Worker plugin activation failed.").ConfigureAwait(false);
+                return;
+            }
+
+            var runtime = activation.Runtime!;
             try
             {
-                _workerCts.Token.ThrowIfCancellationRequested();
-                loadContext = new PluginLoadContext(manifest.Id, fullPluginDir, manifest.EntryAssembly, sharedAssemblies, manifest.Package);
-                var assembly = loadContext.LoadVerified(manifest.EntryAssembly);
-                var type = assembly.GetType(manifest.EntryType, throwOnError: true, ignoreCase: false)!;
-                if (!type.IsVisible || type.IsAbstract || !typeof(IMdaPlugin).IsAssignableFrom(type))
-                    throw new InvalidDataException("entryType must be a public, concrete IMdaPlugin implementation.");
-
-                plugin = Activator.CreateInstance(type) as IMdaPlugin
-                    ?? throw new InvalidDataException("entryType requires a public parameterless constructor.");
-
-                services = new PluginServiceRegistry(
-                    new PluginServiceScope(manifest.Id, hostInfo, manifest.Capabilities),
-                    EmptyServiceRegistrations);
-                var log = new PluginDiagnosticLog(manifest.Id, EnqueueLog);
-                context = new PluginStartContext(manifest, hostInfo, capabilityMap, services, log);
-
-                await plugin.StartAsync(context, _workerCts.Token).ConfigureAwait(false);
-                _workerCts.Token.ThrowIfCancellationRequested();
-
-                var registrations = context.Close(keepRegistrations: true);
                 await FlushPendingLogsAsync(_workerCts.Token).ConfigureAwait(false);
 
                 var commandMap = new Dictionary<string, IPluginCommand>(StringComparer.Ordinal);
                 var descriptors = new List<PluginCommandDescriptorDto>();
-                foreach (var reg in registrations)
+                foreach (var reg in activation.Registrations!)
                 {
                     if (reg.CapabilityId == PluginCapabilities.EditorCommands && reg.Value is IPluginCommand cmd)
                     {
@@ -620,8 +599,6 @@ public sealed class IsolatedPluginWorkerHost
                             cmd.Description is { } desc ? PluginLocalizedTextDto.FromLocalizedText(desc) : null));
                     }
                 }
-
-                var runtime = new ActivePluginRuntime(manifest.Id, plugin, loadContext, services);
 
                 await _channel.SendAsync(
                     PluginIpcProtocol.CreateEnvelope(
@@ -637,10 +614,11 @@ public sealed class IsolatedPluginWorkerHost
             {
                 _activeRuntime = null;
                 _commands = new Dictionary<string, IPluginCommand>(StringComparer.Ordinal);
-                context?.Close(keepRegistrations: false);
-                string? cleanupDiag = await CleanupPluginRuntimeAsync(plugin, loadContext, services).ConfigureAwait(false);
+                string? cleanupDiag = await PluginRuntimeActivator.CleanupAsync(runtime).ConfigureAwait(false);
                 await FlushPendingLogsAsync(CancellationToken.None).ConfigureAwait(false);
-                await SendStartFailureAsync(envelope.RequestId, Combine(Describe(ex), cleanupDiag) ?? Describe(ex)).ConfigureAwait(false);
+                string errorDiag = PluginRuntimeActivator.Combine(PluginRuntimeActivator.Describe(ex), cleanupDiag)
+                    ?? PluginRuntimeActivator.Describe(ex);
+                await SendStartFailureAsync(envelope.RequestId, errorDiag).ConfigureAwait(false);
             }
         }
         finally
@@ -762,7 +740,7 @@ public sealed class IsolatedPluginWorkerHost
                     new ExecuteCommandResponsePayload(
                         false,
                         ErrorType: actual.GetType().Name,
-                        ErrorMessage: Limit(actual.Message),
+                        ErrorMessage: PluginRuntimeActivator.Limit(actual.Message),
                         WasCanceled: false)),
                 _workerCts.Token).ConfigureAwait(false);
         }
@@ -807,7 +785,7 @@ public sealed class IsolatedPluginWorkerHost
             _activeRuntime = null;
             _commands = new Dictionary<string, IPluginCommand>(StringComparer.Ordinal);
 
-            string? diagnostic = await CleanupPluginRuntimeAsync(runtime.Plugin, runtime.LoadContext, runtime.Services).ConfigureAwait(false);
+            string? diagnostic = await PluginRuntimeActivator.CleanupAsync(runtime).ConfigureAwait(false);
             await FlushPendingLogsAsync(_workerCts.Token).ConfigureAwait(false);
 
             await SendSafeAsync(
@@ -889,7 +867,7 @@ public sealed class IsolatedPluginWorkerHost
             _activeRuntime = null;
             _commands = new Dictionary<string, IPluginCommand>(StringComparer.Ordinal);
             if (runtime is not null)
-                await CleanupPluginRuntimeAsync(runtime.Plugin, runtime.LoadContext, runtime.Services).ConfigureAwait(false);
+                await PluginRuntimeActivator.CleanupAsync(runtime).ConfigureAwait(false);
         }
         finally
         {
@@ -897,56 +875,12 @@ public sealed class IsolatedPluginWorkerHost
         }
     }
 
-    private static async Task<string?> CleanupPluginRuntimeAsync(
-        IMdaPlugin? plugin,
-        PluginLoadContext? loadContext,
-        PluginServiceRegistry? services)
-    {
-        string? diagnostic = null;
-        if (plugin is not null)
-        {
-            try { await plugin.StopAsync(CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception ex) { diagnostic = $"StopAsync failed: {Describe(ex)}"; }
-            try { await plugin.DisposeAsync().ConfigureAwait(false); }
-            catch (Exception ex) { diagnostic = Combine(diagnostic, $"DisposeAsync failed: {Describe(ex)}"); }
-        }
-
-        if (services is not null)
-        {
-            try { await services.DisposeAsync().ConfigureAwait(false); }
-            catch (Exception ex) { diagnostic = Combine(diagnostic, $"Service cleanup failed: {Describe(ex)}"); }
-        }
-
-        try { loadContext?.Unload(); }
-        catch (Exception ex) { diagnostic = Combine(diagnostic, $"Unload request failed: {Describe(ex)}"); }
-        return diagnostic;
-    }
-
-    private static void AddSharedAssembly(Assembly assembly, Dictionary<string, Assembly> shared)
-    {
-        if (AssemblyLoadContext.GetLoadContext(assembly) != AssemblyLoadContext.Default)
-            throw new ArgumentException("Shared plugin contracts must belong to the default assembly load context.");
-        var name = assembly.GetName().Name ?? throw new ArgumentException("A shared contract assembly must be named.");
-        if (shared.TryGetValue(name, out var existing) && existing != assembly)
-            throw new ArgumentException($"Shared contract assembly '{name}' is ambiguous.");
-        shared[name] = assembly;
-    }
-
-    private static string? Combine(string? first, string? second) =>
-        string.IsNullOrEmpty(first) ? second : string.IsNullOrEmpty(second) ? first : Limit(first + " " + second);
-
-    private sealed record ActivePluginRuntime(
-        string PluginId,
-        IMdaPlugin Plugin,
-        PluginLoadContext LoadContext,
-        PluginServiceRegistry Services);
-
     private Task SendStartFailureAsync(string requestId, string diagnostic) =>
         SendSafeAsync(
             PluginIpcProtocol.CreateEnvelope(
                 PluginIpcMessageKind.StartPluginResponse,
                 requestId,
-                new StartPluginResponsePayload(false, Limit(diagnostic), [])),
+                new StartPluginResponsePayload(false, PluginRuntimeActivator.Limit(diagnostic), [])),
             _workerCts.Token);
 
     private async Task SendSafeAsync(PluginIpcEnvelope envelope, CancellationToken cancellationToken)
@@ -1022,12 +956,4 @@ public sealed class IsolatedPluginWorkerHost
 
         return true;
     }
-
-    private static string Describe(Exception exception)
-    {
-        var actual = exception.GetBaseException();
-        return Limit($"{actual.GetType().Name}: {actual.Message}");
-    }
-
-    private static string Limit(string value) => value.Length <= 2048 ? value : value[..2048];
 }

@@ -526,6 +526,123 @@ public sealed class IsolatedPluginProtocolAndStateMachineTests
         Assert.Equal(IsolatedPluginWorkerHost.ExitCodeSuccess, await workerTask.WaitAsync(TimeSpan.FromSeconds(5), Token));
     }
 
+    [Fact(Timeout = 15_000)]
+    public void LaunchSpec_requires_explicit_host_name_and_uses_yukiori_dotnet_env_var()
+    {
+        Assert.Equal("YUKIORI_DOTNET_EXE", IsolatedPluginWorkerLaunchSpec.DotnetExecutableEnvVar);
+
+        var forAppDir = typeof(IsolatedPluginWorkerLaunchSpec).GetMethod(nameof(IsolatedPluginWorkerLaunchSpec.ForAppDirectory));
+        Assert.NotNull(forAppDir);
+        var parameters = forAppDir!.GetParameters();
+        Assert.Equal("appBaseName", parameters[1].Name);
+        Assert.False(parameters[1].HasDefaultValue);
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), "yukiori-launch-spec-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string dllPath = Path.Combine(tempRoot, "CustomHost.dll");
+            string fakeDotnet = Path.Combine(tempRoot, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+            File.WriteAllText(dllPath, string.Empty);
+            File.WriteAllText(fakeDotnet, string.Empty);
+
+            var explicitSpec = IsolatedPluginWorkerLaunchSpec.ForAppDirectory(tempRoot, "CustomHost", fakeDotnet);
+            Assert.Equal(Path.GetFullPath(fakeDotnet), explicitSpec.FileName);
+            Assert.Equal(["exec", Path.GetFullPath(dllPath)], explicitSpec.BaseArguments);
+            Assert.Equal(Path.GetFullPath(tempRoot), explicitSpec.WorkingDirectory);
+
+            string? previousEnv = Environment.GetEnvironmentVariable(IsolatedPluginWorkerLaunchSpec.DotnetExecutableEnvVar);
+            try
+            {
+                Environment.SetEnvironmentVariable(IsolatedPluginWorkerLaunchSpec.DotnetExecutableEnvVar, fakeDotnet);
+                var envSpec = IsolatedPluginWorkerLaunchSpec.ForAppDirectory(tempRoot, "CustomHost");
+                Assert.Equal(Path.GetFullPath(fakeDotnet), envSpec.FileName);
+                Assert.Equal(["exec", Path.GetFullPath(dllPath)], envSpec.BaseArguments);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(IsolatedPluginWorkerLaunchSpec.DotnetExecutableEnvVar, previousEnv);
+            }
+
+            Assert.Throws<ArgumentException>(() => IsolatedPluginWorkerLaunchSpec.ForAppDirectory(tempRoot, "   "));
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); }
+            catch { }
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Manager_and_supervisor_produce_identical_discovery_dedup_and_dependency_diagnostics()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "yukiori-catalog-parity-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            static void WritePluginDir(string parent, string folder, string id, string version, string dependenciesJson = "[]", int apiVersion = PluginHostInfo.CurrentApiVersion)
+            {
+                string dir = Path.Combine(parent, folder);
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(Path.Combine(dir, "Sample.dll"), [1, 2, 3, 4]);
+                string manifest = $$"""
+                {
+                  "id": "{{id}}",
+                  "name": "{{id}}",
+                  "version": "{{version}}",
+                  "apiVersion": {{apiVersion}},
+                  "minimumHostVersion": "1.0.0",
+                  "entryAssembly": "Sample.dll",
+                  "entryType": "Sample.Plugin",
+                  "capabilities": ["{{PluginCapabilities.EditorCommands}}"],
+                  "dependencies": {{dependenciesJson}}
+                }
+                """;
+                File.WriteAllText(Path.Combine(dir, "plugin.json"), manifest, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            }
+
+            WritePluginDir(tempRoot, "01-base", "demo.base", "1.0.0");
+            WritePluginDir(tempRoot, "02-dup-a", "demo.dup", "1.0.0");
+            WritePluginDir(tempRoot, "03-dup-b", "demo.dup", "1.1.0");
+            WritePluginDir(tempRoot, "04-bad-range", "demo.badrange", "1.0.0", """[{"id":"demo.base","minimumVersion":"2.0.0"}]""");
+            WritePluginDir(tempRoot, "05-cycle-a", "demo.cycle.a", "1.0.0", """[{"id":"demo.cycle.b","minimumVersion":"1.0.0"}]""");
+            WritePluginDir(tempRoot, "06-cycle-b", "demo.cycle.b", "1.0.0", """[{"id":"demo.cycle.a","minimumVersion":"1.0.0"}]""");
+            WritePluginDir(tempRoot, "07-missing-dep", "demo.missing", "1.0.0", """[{"id":"demo.absent","minimumVersion":"1.0.0"}]""");
+            WritePluginDir(tempRoot, "08-bad-api", "demo.badapi", "1.0.0", "[]", apiVersion: PluginHostInfo.CurrentApiVersion + 1);
+
+            var host = new PluginHostInfo(new Version(1, 0, 0), PluginHostInfo.CurrentApiVersion, "en");
+            await using var manager = new PluginManager(
+                host,
+                [new PluginCapability(PluginCapabilities.EditorCommands, typeof(IPluginCommand))]);
+            await using var supervisor = new IsolatedPluginSupervisor(
+                host,
+                new IsolatedPluginWorkerLaunchSpec("unused-worker", []),
+                PluginExecutionPolicy.OutOfProcessDefault);
+
+            var managerRefresh = await manager.RefreshAsync([tempRoot], Token);
+            var supervisorRefresh = await supervisor.RefreshAsync([tempRoot], Token);
+            Assert.True(managerRefresh.Succeeded, managerRefresh.Diagnostic);
+            Assert.True(supervisorRefresh.Succeeded, supervisorRefresh.Diagnostic);
+
+            Assert.Equal(manager.Plugins.Count, supervisor.Plugins.Count);
+            for (int i = 0; i < manager.Plugins.Count; i++)
+            {
+                var left = manager.Plugins[i];
+                var right = supervisor.Plugins[i];
+                Assert.Equal(left.Directory, right.Directory);
+                Assert.Equal(left.Id, right.Id);
+                Assert.Equal(left.Version, right.Version);
+                Assert.Equal(left.State, right.State);
+                Assert.Equal(left.Diagnostic, right.Diagnostic);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); }
+            catch { }
+        }
+    }
+
     private sealed class SingleByteReadStream(Stream inner) : Stream
     {
         public override bool CanRead => inner.CanRead;

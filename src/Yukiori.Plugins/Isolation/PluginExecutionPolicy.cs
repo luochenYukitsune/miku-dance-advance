@@ -56,6 +56,8 @@ public sealed record IsolatedPluginWorkerLaunchSpec(
     IReadOnlyList<string> BaseArguments,
     string? WorkingDirectory = null)
 {
+    public const string DotnetExecutableEnvVar = "YUKIORI_DOTNET_EXE";
+
     public static IsolatedPluginWorkerLaunchSpec FromExecutable(string executablePath, string? workingDirectory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
@@ -80,7 +82,10 @@ public sealed record IsolatedPluginWorkerLaunchSpec(
             workingDirectory ?? Path.GetDirectoryName(fullAssembly));
     }
 
-    public static IsolatedPluginWorkerLaunchSpec ForAppDirectory(string appDirectory, string appBaseName = "Mda.App")
+    public static IsolatedPluginWorkerLaunchSpec ForAppDirectory(
+        string appDirectory,
+        string appBaseName,
+        string? dotnetExecutable = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(appDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(appBaseName);
@@ -95,7 +100,7 @@ public sealed record IsolatedPluginWorkerLaunchSpec(
         string dllPath = Path.Combine(fullDir, appBaseName + ".dll");
         if (!File.Exists(dllPath))
             throw new FileNotFoundException($"Could not locate worker host executable or assembly under '{fullDir}'.", dllPath);
-        return FromDotnetAssembly(dllPath, workingDirectory: fullDir);
+        return FromDotnetAssembly(dllPath, dotnetExecutable: dotnetExecutable, workingDirectory: fullDir);
     }
 
     private static string ResolveDotnetExecutable(string? explicitPath)
@@ -104,7 +109,7 @@ public sealed record IsolatedPluginWorkerLaunchSpec(
             return Path.GetFullPath(explicitPath);
 
         string exeName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
-        string? envDotnet = Environment.GetEnvironmentVariable("MDA_DOTNET_EXE");
+        string? envDotnet = Environment.GetEnvironmentVariable(DotnetExecutableEnvVar);
         if (!string.IsNullOrWhiteSpace(envDotnet) && File.Exists(envDotnet))
             return Path.GetFullPath(envDotnet);
 

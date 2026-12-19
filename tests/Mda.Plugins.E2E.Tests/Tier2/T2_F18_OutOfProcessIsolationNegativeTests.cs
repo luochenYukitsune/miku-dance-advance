@@ -21,7 +21,7 @@ public sealed class T2_F18_OutOfProcessIsolationNegativeTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     private static IsolatedPluginWorkerLaunchSpec ResolveWorkerLaunchSpec() =>
-        IsolatedPluginWorkerLaunchSpec.ForAppDirectory(RepoGateRunner.ResolveAppOutputDirectory());
+        IsolatedPluginWorkerLaunchSpec.ForAppDirectory(RepoGateRunner.ResolveAppOutputDirectory(), "Mda.App");
 
     private static PluginHostInfo CreateHostInfo() =>
         new(new Version(1, 0, 0), PluginHostInfo.CurrentApiVersion, "en");
