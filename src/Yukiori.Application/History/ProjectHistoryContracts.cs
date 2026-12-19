@@ -50,7 +50,7 @@ public readonly record struct CheckpointId : IComparable<CheckpointId>
 
     public static bool TryParse(string? value, out CheckpointId id)
     {
-        if (HistoryValidation.IsCanonicalSha256(value))
+        if (AssetContentFingerprint.IsValidSha256Hex(value))
         {
             id = new CheckpointId(value!);
             return true;
@@ -777,6 +777,13 @@ public sealed record ProjectHistoryStoreOptions
     public Func<Stream, CancellationToken, string>? ComputeSha256 { get; init; }
 
     /// <summary>
+    /// Optional custom file-attribute reader used when inspecting paths for reparse points.
+    /// Combined additively with real OS file attributes so OS-reported reparse points can never be suppressed.
+    /// Defaults to <see cref="File.GetAttributes(string)"/> when null.
+    /// </summary>
+    public Func<string, FileAttributes>? FileAttributeReader { get; init; }
+
+    /// <summary>
     /// Optional UTC clock provider for deterministic timestamps in tests.
     /// </summary>
     public Func<DateTimeOffset>? UtcNow { get; init; }
@@ -791,28 +798,9 @@ internal static class HistoryValidation
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
 
-    public static bool IsCanonicalSha256(string? value)
-    {
-        if (value is not { Length: 64 })
-        {
-            return false;
-        }
-
-        for (int i = 0; i < value.Length; i++)
-        {
-            char c = value[i];
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     public static void ValidateSha256(string? value, string paramName)
     {
-        if (!IsCanonicalSha256(value))
+        if (!AssetContentFingerprint.IsValidSha256Hex(value))
         {
             throw new ArgumentException("SHA-256 digest must be 64 lowercase hexadecimal characters.", paramName);
         }

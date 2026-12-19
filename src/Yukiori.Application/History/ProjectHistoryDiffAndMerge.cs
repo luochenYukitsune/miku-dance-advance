@@ -9,6 +9,8 @@ namespace Yukiori.Application.History;
 /// <summary>
 /// Pure GUI- and GPU-independent diff and selective 3-way merge engine operating across
 /// Character, Motion, Lighting, Material, and Extension domains.
+/// Belongs to the MDA project history and asset safety subdomain (non-SDK contract; not part of the
+/// single-character 1.0.0 SDK stability guarantee, scheduled for gradual extraction from Yukiori.Application under 3E).
 /// </summary>
 public static class ProjectHistoryDiffAndMerge
 {

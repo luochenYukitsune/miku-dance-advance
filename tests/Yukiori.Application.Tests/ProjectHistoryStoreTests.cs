@@ -568,25 +568,18 @@ public sealed class ProjectHistoryStoreTests : IDisposable
     [Fact]
     public void ReparsePointProtection_RejectsStoreRootSubdirectoriesAndInputFiles()
     {
-        // All platforms: exercise all four reparse-point rejection paths via the additive AsyncLocal test seam
-        // without spawning shell subprocesses or requiring elevated Windows symlink privileges.
+        // All platforms: exercise all four reparse-point rejection paths plus post-read TOCTOU detection via
+        // ProjectHistoryStoreOptions.FileAttributeReader (reusing AssetPathSafety) without spawning shell subprocesses
+        // or requiring elevated Windows symlink privileges.
 
         // 1. Reparse point at store root.
         string simulatedStoreRoot = Path.Combine(workRoot, "simulated-reparse-store-root");
         Directory.CreateDirectory(simulatedStoreRoot);
-        using (SimulateReparsePoints(simulatedStoreRoot))
-        {
-            var ex = Assert.Throws<IOException>(() => ProjectHistoryStore.Open(simulatedStoreRoot));
-            Assert.Contains("reparse points", ex.Message, StringComparison.OrdinalIgnoreCase);
+        var rootReparseOptions = CreateReparseOptions(simulatedStoreRoot);
+        var ex = Assert.Throws<IOException>(() => ProjectHistoryStore.Open(simulatedStoreRoot, rootReparseOptions));
+        Assert.Contains("reparse points", ex.Message, StringComparison.OrdinalIgnoreCase);
 
-            // Additive-only guarantee: a nested detector returning false must never suppress an outer detection.
-            using (ProjectHistoryStore.PushAdditionalReparsePointDetectorForTests(static _ => false))
-            {
-                Assert.Throws<IOException>(() => ProjectHistoryStore.Open(simulatedStoreRoot));
-            }
-        }
-
-        // Disposing the AsyncLocal scope cleanly restores normal validation.
+        // Without simulated reparse attributes, opening the same normal directory succeeds cleanly.
         var restoredRootStore = ProjectHistoryStore.Open(simulatedStoreRoot);
         Assert.Equal("main", restoredRootStore.ActiveBranchName);
 
@@ -594,39 +587,57 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         string storeWithBadObjects = Path.Combine(workRoot, "store-bad-objects");
         string badObjectsDir = Path.Combine(storeWithBadObjects, "objects");
         Directory.CreateDirectory(badObjectsDir);
-        using (SimulateReparsePoints(badObjectsDir))
-        {
-            Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadObjects));
-        }
+        Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadObjects, CreateReparseOptions(badObjectsDir)));
 
         // 3. Reparse point at checkpoints/ subdirectory.
         string storeWithBadCheckpoints = Path.Combine(workRoot, "store-bad-checkpoints");
         string badCheckpointsDir = Path.Combine(storeWithBadCheckpoints, "checkpoints");
         Directory.CreateDirectory(badCheckpointsDir);
-        using (SimulateReparsePoints(badCheckpointsDir))
-        {
-            Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadCheckpoints));
-        }
+        Assert.Throws<IOException>(() => ProjectHistoryStore.Open(storeWithBadCheckpoints, CreateReparseOptions(badCheckpointsDir)));
 
-        // 4. Reparse point in source file directory passed to HistoryEntryInput.FromFile.
+        // 4. Reparse point in source file directory passed to HistoryEntryInput.FromFile (pre-open and post-read TOCTOU).
         string cleanStoreDir = Path.Combine(workRoot, "store-clean-reparse-input");
-        var store = ProjectHistoryStore.Open(cleanStoreDir);
         string simulatedInputDir = Path.Combine(workRoot, "simulated-reparse-input-dir");
         Directory.CreateDirectory(simulatedInputDir);
         string inputAssetPath = Path.Combine(simulatedInputDir, "asset.bin");
         File.WriteAllBytes(inputAssetPath, [1, 2, 3, 4]);
 
-        using (SimulateReparsePoints(simulatedInputDir))
-        {
-            Assert.Throws<IOException>(() => store.CreateCheckpoint(
-                "Reject reparse input",
-                [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a", inputAssetPath)],
-                cancellationToken: Token));
-        }
+        var inputReparseStore = ProjectHistoryStore.Open(cleanStoreDir, CreateReparseOptions(simulatedInputDir));
+        Assert.Throws<IOException>(() => inputReparseStore.CreateCheckpoint(
+            "Reject reparse input",
+            [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a", inputAssetPath)],
+            cancellationToken: Token));
 
-        // After releasing the simulated reparse point, committing the exact same file succeeds.
+        // Post-read TOCTOU: input directory becomes a reparse point after the stream is opened.
+        StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        string trimmedInputDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(simulatedInputDir));
+        int inputDirInspections = 0;
+        var toctouStore = ProjectHistoryStore.Open(
+            cleanStoreDir,
+            new ProjectHistoryStoreOptions
+            {
+                FileAttributeReader = candidate =>
+                {
+                    FileAttributes attributes = File.GetAttributes(candidate);
+                    string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                    if (pathComparer.Equals(trimmed, trimmedInputDir) && ++inputDirInspections >= 2)
+                    {
+                        return attributes | FileAttributes.ReparsePoint;
+                    }
+
+                    return attributes;
+                },
+            });
+        Assert.Throws<IOException>(() => toctouStore.CreateCheckpoint(
+            "Reject post-read TOCTOU reparse input",
+            [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a-toctou", inputAssetPath)],
+            cancellationToken: Token));
+        Assert.True(inputDirInspections >= 2);
+
+        // Normal store without simulated reparse reader commits the exact same file cleanly.
+        var store = ProjectHistoryStore.Open(cleanStoreDir);
         var committed = store.CreateCheckpoint(
-            "Accept normal input after scope disposal",
+            "Accept normal input without simulated reparse point",
             [HistoryEntryInput.FromFile(ProjectHistoryDomain.Character, "char/a", inputAssetPath)],
             cancellationToken: Token);
         Assert.Single(committed.Entries);
@@ -640,11 +651,10 @@ public sealed class ProjectHistoryStoreTests : IDisposable
             CreateNonWindowsDirectorySymlink(rootLink, realTarget);
             Assert.Throws<IOException>(() => ProjectHistoryStore.Open(rootLink));
 
-            // Additive-only guarantee against real OS reparse points: a false-returning hook must not suppress OS detection.
-            using (ProjectHistoryStore.PushAdditionalReparsePointDetectorForTests(static _ => false))
-            {
-                Assert.Throws<IOException>(() => ProjectHistoryStore.Open(rootLink));
-            }
+            // Additive-only guarantee against real OS reparse points: a reader returning Normal must not suppress OS detection.
+            Assert.Throws<IOException>(() => ProjectHistoryStore.Open(
+                rootLink,
+                new ProjectHistoryStoreOptions { FileAttributeReader = static _ => FileAttributes.Normal }));
 
             string osStoreWithBadObjects = Path.Combine(workRoot, "os-store-bad-objects");
             Directory.CreateDirectory(osStoreWithBadObjects);
@@ -1069,16 +1079,24 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         Assert.Equal(new[] { c1.Id }, c2.ParentIds);
     }
 
-    private static IDisposable SimulateReparsePoints(params string[] reparsePaths)
+    private static ProjectHistoryStoreOptions CreateReparseOptions(params string[] reparsePaths)
     {
-        var targets = new HashSet<string>(ProjectHistoryStore.PathComparer);
+        StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var targets = new HashSet<string>(pathComparer);
         foreach (string path in reparsePaths)
         {
             targets.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
         }
 
-        return ProjectHistoryStore.PushAdditionalReparsePointDetectorForTests(
-            candidate => targets.Contains(Path.TrimEndingDirectorySeparator(candidate)));
+        return new ProjectHistoryStoreOptions
+        {
+            FileAttributeReader = candidate =>
+            {
+                FileAttributes attributes = File.GetAttributes(candidate);
+                string trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                return targets.Contains(trimmed) ? attributes | FileAttributes.ReparsePoint : attributes;
+            },
+        };
     }
 
     private void CreateNonWindowsDirectorySymlink(string linkPath, string targetPath)
