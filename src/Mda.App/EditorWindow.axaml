@@ -620,8 +620,14 @@
               <WrapPanel Grid.Row="1" IsVisible="{Binding IsSceneInspector}" Margin="8,4">
                 <Button Name="TimelineRegisterCamera" Classes="action accentAction" Height="25" MinHeight="22" Padding="8,0" FontSize="12" Content="{DynamicResource Mda.Text.a619bd96a115}"
                     IsVisible="{Binding IsCameraInspector}" Command="{Binding SceneInspector.RegisterCameraKeyframeCommand}" />
+                <Button Name="TimelineDeleteCamera" Classes="action" Height="25" MinHeight="22" Padding="8,0" Margin="6,0,0,0" FontSize="12" Content="{DynamicResource Mda.Text.2f9daa828907}"
+                    ToolTip.Tip="{DynamicResource Mda.Text.SceneTrack.DeleteCameraTip}" AutomationProperties.Name="{DynamicResource Mda.Text.SceneTrack.DeleteCameraTip}"
+                    IsVisible="{Binding IsCameraInspector}" Command="{Binding SceneInspector.DeleteCameraKeyframeCommand}" />
                 <Button Name="TimelineRegisterMainLight" Classes="action accentAction" Height="25" MinHeight="22" Padding="8,0" FontSize="12" Content="{DynamicResource Mda.Text.e4b84a93325e}"
                     IsVisible="{Binding SceneInspector.ShowsPrimaryLightTrack}" Command="{Binding SceneInspector.RegisterLightKeyframeCommand}" />
+                <Button Name="TimelineDeleteMainLight" Classes="action" Height="25" MinHeight="22" Padding="8,0" Margin="6,0,0,0" FontSize="12" Content="{DynamicResource Mda.Text.2f9daa828907}"
+                    ToolTip.Tip="{DynamicResource Mda.Text.SceneTrack.DeleteLightTip}" AutomationProperties.Name="{DynamicResource Mda.Text.SceneTrack.DeleteLightTip}"
+                    IsVisible="{Binding SceneInspector.ShowsPrimaryLightTrack}" Command="{Binding SceneInspector.DeleteLightKeyframeCommand}" />
               </WrapPanel>
               <Border Grid.Row="1" Name="TimelineBatchTools" IsVisible="{Binding IsAnimationInspector}" Padding="8,6"
                       Background="{DynamicResource EditorSubtleSurface}" BorderBrush="{DynamicResource EditorSectionRule}" BorderThickness="0,0,0,1">
@@ -1300,7 +1306,7 @@
         <TextBlock Name="PreviewSamplingStatus" Grid.Column="4" Text="{Binding PreviewSamplingSummary}" IsVisible="{Binding HasPreviewSamplingAdjustment}" ToolTip.Tip="{Binding PreviewSamplingHint}" Classes="caption" Margin="12,0" VerticalAlignment="Center" />
         <Button Name="FrameRateSettingsButton" Grid.Column="5" Click="OpenPreviewSettings" IsVisible="{Binding HasPreviewFrameRate}" ToolTip.Tip="{Binding PreviewFrameRateHint}"><TextBlock Name="PreviewFrameRateStatus" Text="{Binding PreviewFrameRateSummary}" IsVisible="{Binding HasPreviewFrameRate}"
                    ToolTip.Tip="{Binding PreviewFrameRateHint}" Classes="caption" MinWidth="90" Margin="4,0" VerticalAlignment="Center" /></Button>
-        <TextBlock Grid.Column="6" Text="{Binding Animation.FrameSummary}" Classes="caption" Margin="12,0" VerticalAlignment="Center" />
+        <TextBlock Name="StatusBarFrameSummary" Grid.Column="6" Text="{Binding ActiveFrameSummary}" Classes="caption" Margin="12,0" VerticalAlignment="Center" />
         <TextBlock Grid.Column="7" Text="MikuDance Advance" Classes="caption" VerticalAlignment="Center" />
       </Grid>
     </Border>

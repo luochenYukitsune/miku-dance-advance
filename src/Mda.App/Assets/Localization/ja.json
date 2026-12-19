@@ -2300,5 +2300,13 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "物理ステージ頂灯を再生成",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "以前自動生成された物理ステージ頂灯（手動ライトは保持）を置き換え、現在のステージ形状と注視点から再配置します。",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "{0} 灯の物理ステージ頂灯を再生成しました。",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "物理ステージ頂灯を生成できませんでした（ライト上限またはステージ形状を確認してください）。"
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "物理ステージ頂灯を生成できませんでした（ライト上限またはステージ形状を確認してください）。",
+  "Mda.Text.SceneTrack.DeleteCameraTip": "現在のフレームのカメラキーフレームを削除",
+  "Mda.Text.SceneTrack.DeleteLightTip": "現在のフレームのメインライトキーフレームを削除",
+  "Mda.Text.SceneTrack.DeletedCamera": "カメラキーフレームを削除しました。",
+  "Mda.Text.SceneTrack.DeletedLight": "メインライトキーフレームを削除しました。",
+  "Mda.Text.SceneTrack.CopiedCamera": "現在のフレームのカメラキーフレームをコピーしました。",
+  "Mda.Text.SceneTrack.CopiedLight": "現在のフレームのメインライトキーフレームをコピーしました。",
+  "Mda.Text.SceneTrack.PastedCamera": "カメラキーフレームを貼り付けました。",
+  "Mda.Text.SceneTrack.PastedLight": "メインライトキーフレームを貼り付けました。"
 }
