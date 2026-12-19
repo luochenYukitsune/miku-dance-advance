@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-19T09:20:18.8515957Z",
+    "generatedAtUtc":  "2026-12-19T09:20:43.9574722Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,15 +58,15 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1857,
-                     "indexedCsharpAndProjectFiles":  1857,
+                     "expectedCsharpAndProjectFiles":  1858,
+                     "indexedCsharpAndProjectFiles":  1858,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  878,
+                     "srcCsharpAndProjectFiles":  879,
                      "testCsharpAndProjectFiles":  960,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
@@ -222,7 +222,7 @@
                                                    ],
                          "purpose":  "Avalonia/MVVM、视口/导入/播放/镜头/截图和当前光源/Demo编排",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  266,
+                         "sourceAndProjectFileCount":  267,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -3383,8 +3383,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  23520,
-                      "sha256":  "cd6ee58cf7160bd23c0e80e4eced406254db1174c1a1dc4855eae6f962c8f88b",
+                      "bytes":  29760,
+                      "sha256":  "f437a8f64392a949bb0a4bc77e1c4cc7ffe0b73b7d88cc39edb5535e8bd02f91",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3396,8 +3396,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  4208,
-                      "sha256":  "a3b71a428b4b23c3c7c8dc61422d2c7772fbc3c24c356f73fa9be72cf1964f53",
+                      "bytes":  4992,
+                      "sha256":  "c84fd34c021b394b34dfe0289beb5ea5e136103c12c2780b4b114f167644185e",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3409,8 +3409,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  13016,
-                      "sha256":  "09527087989e1c99a45208d1c21bd8d464cd1e26f183c437b1920b941bd5c94a",
+                      "bytes":  13432,
+                      "sha256":  "084fb01b397f6346d0775fa577246d45f16b079faced56ec1462fade2bbc7cac",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3435,8 +3435,21 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11943,
-                      "sha256":  "af8c10c2b28c4500c4dee3bcb5f85e18f29da5da02ad79a2933f2b141fe444f9",
+                      "bytes":  12094,
+                      "sha256":  "893f26792cbeba7e338d5b2f8c2aa025db5e90aa04b4e3debf83fd9692c2d867",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.App/EditorStartupSurfaceReadiness.cs",
+                      "project":  "Mda.App",
+                      "role":  "product",
+                      "productModule":  "GUI",
+                      "relatedProductModules":  [
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  9844,
+                      "sha256":  "7ff14b1d40ebfe1249b8a7d568b23d8279376a544f57664f0dd78b5cf6af2c13",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3448,8 +3461,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7739,
-                      "sha256":  "d80cf9645ce4cb48d707f67eb2379300bc0d738025134b48c3c4bbe72e8d354c",
+                      "bytes":  8366,
+                      "sha256":  "c28e20ec9fdd264829365343b1f2f149770461e69ec3e57ba6867aaebe7ae128",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14694,8 +14707,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  93523,
-                      "sha256":  "104bb5f807618807c63737dd9d1700ebb58d5d4ba23e66ec3a4e9a1f2f4dbbe2",
+                      "bytes":  155904,
+                      "sha256":  "6ad022be386624aeb3e7e13cb1729c0d228c72da7280cd900be320e90c4fb657",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

@@ -105,10 +105,10 @@ internal sealed class EditorStartupMetricsRecorder
         lock (gate)
         {
             if (terminalElapsedMs is not null) return;
-            double nowMs = ElapsedMillisecondsLocked();
+            double nowMs = MonotonicElapsedMillisecondsLocked();
             if (IsTerminalPhase(phase))
             {
-                double terminalMs = Math.Max(nowMs, MaxRecordedTimestampLocked());
+                double terminalMs = nowMs;
                 CloseCurrentPhaseLocked(terminalMs);
                 currentPhase = phase;
                 if (phase == EditorStartupPhase.Ready)
@@ -153,7 +153,7 @@ internal sealed class EditorStartupMetricsRecorder
         lock (gate)
         {
             if (terminalElapsedMs is not null) return;
-            firstPaintMs ??= ElapsedMillisecondsLocked();
+            firstPaintMs ??= MonotonicElapsedMillisecondsLocked();
         }
     }
 
@@ -163,7 +163,7 @@ internal sealed class EditorStartupMetricsRecorder
         lock (gate)
         {
             if (terminalElapsedMs is not null || firstInteractiveMs is not null) return;
-            firstInteractiveMs = ElapsedMillisecondsLocked();
+            firstInteractiveMs = MonotonicElapsedMillisecondsLocked();
             firstInteractiveSource = source;
         }
     }
@@ -182,7 +182,7 @@ internal sealed class EditorStartupMetricsRecorder
         lock (gate)
         {
             if (terminalElapsedMs is not null || brandAnimationFinishedAtMs is not null) return;
-            brandAnimationFinishedAtMs = ElapsedMillisecondsLocked();
+            brandAnimationFinishedAtMs = MonotonicElapsedMillisecondsLocked();
             brandAnimationInterruptedBeforeEntranceComplete = interruptedBeforeEntranceComplete;
         }
     }
@@ -223,7 +223,7 @@ internal sealed class EditorStartupMetricsRecorder
         lock (gate)
         {
             if (terminalElapsedMs is not null) return;
-            viewportFirstPresentationMs ??= ElapsedMillisecondsLocked();
+            viewportFirstPresentationMs ??= MonotonicElapsedMillisecondsLocked();
         }
     }
 
@@ -231,7 +231,7 @@ internal sealed class EditorStartupMetricsRecorder
     {
         lock (gate)
         {
-            double effectiveNowMs = terminalElapsedMs ?? ElapsedMillisecondsLocked();
+            double effectiveNowMs = terminalElapsedMs ?? MonotonicElapsedMillisecondsLocked();
             var phaseTimings = new EditorStartupPhaseTiming[phases.Count];
             for (int i = 0; i < phases.Count; i++)
             {
@@ -286,6 +286,9 @@ internal sealed class EditorStartupMetricsRecorder
 
     private double ElapsedMillisecondsLocked() =>
         Math.Max(0d, clock.GetElapsedTime(startedTimestamp).TotalMilliseconds);
+
+    private double MonotonicElapsedMillisecondsLocked() =>
+        Math.Max(ElapsedMillisecondsLocked(), MaxRecordedTimestampLocked());
 
     private double MaxRecordedTimestampLocked()
     {
