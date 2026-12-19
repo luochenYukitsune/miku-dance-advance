@@ -2300,5 +2300,13 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "Regenerate Stage Area Lights",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "Replaces previously auto-generated physical stage area lights (preserving manual lights) based on the current stage geometry and focus.",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "Regenerated {0} physical stage area light(s).",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "No physical stage area lights were created (check light capacity or stage geometry)."
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "No physical stage area lights were created (check light capacity or stage geometry).",
+  "Mda.Text.SceneTrack.DeleteCameraTip": "Delete camera keyframe at the current frame",
+  "Mda.Text.SceneTrack.DeleteLightTip": "Delete main light keyframe at the current frame",
+  "Mda.Text.SceneTrack.DeletedCamera": "Camera keyframe deleted.",
+  "Mda.Text.SceneTrack.DeletedLight": "Main light keyframe deleted.",
+  "Mda.Text.SceneTrack.CopiedCamera": "Copied camera keyframe at the current frame.",
+  "Mda.Text.SceneTrack.CopiedLight": "Copied main light keyframe at the current frame.",
+  "Mda.Text.SceneTrack.PastedCamera": "Camera keyframe pasted.",
+  "Mda.Text.SceneTrack.PastedLight": "Main light keyframe pasted."
 }

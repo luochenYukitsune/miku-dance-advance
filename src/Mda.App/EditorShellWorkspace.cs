@@ -133,17 +133,23 @@ public sealed partial class EditorShellViewModel : IDisposable
             if (!refreshingFrame) ViewStateChanged?.Invoke(this, EventArgs.Empty);
         };
         Animation.PropertyChanged += (_, args) =>
-        { if (args.PropertyName is null or nameof(EditorAnimationViewModel.SelectionLabel)) OnPropertyChanged(nameof(AnimationSelectionLabel)); };
+        {
+            if (args.PropertyName is null or nameof(EditorAnimationViewModel.SelectionLabel)) OnPropertyChanged(nameof(AnimationSelectionLabel));
+            if (!IsSceneInspector && args.PropertyName is null or nameof(EditorAnimationViewModel.FrameSummary)) OnPropertyChanged(nameof(ActiveFrameSummary));
+        };
         Animation.DraftContentEdited += (_, _) => { if (Workspace.HasNumberHistory) RefreshHistoryCommands(); };
         SceneInspector.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(EditorSceneInspectorViewModel.HasDraft) && Workspace.HasNumberHistory)
                 RefreshHistoryCommands();
+            if (IsSceneInspector && args.PropertyName is null or nameof(EditorSceneInspectorViewModel.FrameSummary))
+                OnPropertyChanged(nameof(ActiveFrameSummary));
         };
         SceneInspector.ReportStatus = message => { OperationStatus = message; operationStatusSource = () => SceneInspector.Status; };
         SceneInspector.CanMutateProject = () => HasProject && !IsBusy && !IsPlaying;
         SceneInspector.CommitSceneMotion = motion => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion); };
         SceneInspector.CommitSceneMotionWithCameraParent = (motion, frame, camera) => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion, frame, camera); };
+        SceneInspector.CommitSceneMotionClearingCameraParent = (motion, frame) => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion, frame, null, clearCameraParent: true); };
         Workspace.Changed += (_, args) =>
         {
             bool preservePoseDrafts = args is EditorWorkspaceChangedEventArgs { PreservePoseDrafts: true };

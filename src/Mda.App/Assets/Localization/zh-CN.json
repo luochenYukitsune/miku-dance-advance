@@ -2300,5 +2300,13 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "重新生成物理舞台顶灯",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "清除先前的自动舞台顶灯（保留手动灯光），并根据当前焦点与舞台尺寸重新布设可编辑面光源。",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "已重新生成 {0} 盏物理舞台顶灯。",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "未能生成新的物理舞台顶灯（请检查灯光上限或舞台几何体）。"
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "未能生成新的物理舞台顶灯（请检查灯光上限或舞台几何体）。",
+  "Mda.Text.SceneTrack.DeleteCameraTip": "删除当前帧的相机关键帧",
+  "Mda.Text.SceneTrack.DeleteLightTip": "删除当前帧的主光关键帧",
+  "Mda.Text.SceneTrack.DeletedCamera": "已删除相机关键帧。",
+  "Mda.Text.SceneTrack.DeletedLight": "已删除主光关键帧。",
+  "Mda.Text.SceneTrack.CopiedCamera": "已复制当前帧相机关键帧。",
+  "Mda.Text.SceneTrack.CopiedLight": "已复制当前帧主光关键帧。",
+  "Mda.Text.SceneTrack.PastedCamera": "已粘贴相机关键帧。",
+  "Mda.Text.SceneTrack.PastedLight": "已粘贴主光关键帧。"
 }
