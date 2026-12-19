@@ -224,6 +224,39 @@ public sealed class EditorVpdImportTests : IAsyncDisposable
         finally { File.Delete(path); }
     }
 
+    [Fact]
+    public void PrepareVpdAndPrepareVpdDisambiguatedEnforceNullModelZeroLimitAndElementCount()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.vpd");
+        var model = Model(Both);
+        var token = TestContext.Current.CancellationToken;
+        try
+        {
+            File.WriteAllBytes(path, Ambiguous);
+
+            Assert.Throws<ArgumentNullException>("model", () => EditorProjectInterchange.PrepareVpd(path, null!, 17, token: token));
+            Assert.Throws<ArgumentNullException>("model", () => EditorProjectInterchange.PrepareVpdDisambiguated(path, null!, 17, token: token));
+
+            // Exceeding MaxInputBytes (including MaxInputBytes == 0 on a non-empty file) fails during byte freezing with InvalidDataException.
+            Assert.Throws<InvalidDataException>(() => EditorProjectInterchange.PrepareVpd(path, model, 17, new() { MaxInputBytes = 16 }, token));
+            Assert.Throws<InvalidDataException>(() => EditorProjectInterchange.PrepareVpdDisambiguated(path, model, 17, new() { MaxInputBytes = 16 }, token));
+            Assert.Throws<InvalidDataException>(() => EditorProjectInterchange.PrepareVpdDisambiguated(path, model, 17, new() { MaxInputBytes = 0 }, token));
+
+            // MaxElementCount is forwarded into VpdMotionAdapter (Ambiguous contains 2 bones).
+            Assert.Throws<VpdFormatException>(() => EditorProjectInterchange.PrepareVpdDisambiguated(path, model, 17, new() { MaxElementCount = 1 }, token));
+            var prepared = EditorProjectInterchange.PrepareVpdDisambiguated(path, model, 17, new() { MaxElementCount = 2 }, token);
+            Assert.True(prepared.RequiresDisambiguation);
+            Assert.Equal([UtfLeft, UtfRight], prepared.Automatic!.BoneKeyframes.Select(k => k.BoneName));
+            Assert.Equal([CpLeft, CpRight], prepared.Alternative!.BoneKeyframes.Select(k => k.BoneName));
+
+            // Empty file with MaxInputBytes == 0 passes freezing (EOF confirmed) and reaches VpdReader validation.
+            File.WriteAllBytes(path, []);
+            Assert.Throws<VpdFormatException>(() => EditorProjectInterchange.PrepareVpdDisambiguated(path, model, 17, new() { MaxInputBytes = 0 }, token));
+            Assert.Throws<OperationCanceledException>(() => EditorProjectInterchange.PrepareVpdDisambiguated(path, model, 17, new() { MaxInputBytes = 0 }, new(canceled: true)));
+        }
+        finally { File.Delete(path); }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

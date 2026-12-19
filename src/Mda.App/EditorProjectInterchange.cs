@@ -499,6 +499,8 @@ public static class EditorProjectInterchange
 
     /// <summary>Returns named records for the existing MotionEditor.PrepareRegister conflict and Undo transaction
     /// using explicit read options without interactive encoding disambiguation.</summary>
+    /// <exception cref="InvalidDataException">Thrown while freezing input bytes when the file exceeds
+    /// <see cref="VpdReadOptions.MaxInputBytes"/> or changes concurrently during reading.</exception>
     public static VmdMotion PrepareVpd(string path, PmxModel model, uint frame,
         VpdReadOptions? options = null, CancellationToken token = default)
     {
@@ -509,6 +511,8 @@ public static class EditorProjectInterchange
     }
 
     /// <summary>Reads bounded VPD bytes from disk and delegates UTF-8/CP932 binding disambiguation to <see cref="VpdMotionAdapter"/>.</summary>
+    /// <exception cref="InvalidDataException">Thrown while freezing input bytes when the file exceeds
+    /// <see cref="VpdReadOptions.MaxInputBytes"/> or changes concurrently during reading.</exception>
     public static VpdPreparedMotion PrepareVpdDisambiguated(string path, PmxModel model, uint frame,
         VpdReadOptions? options = null, CancellationToken token = default)
     {
@@ -526,8 +530,9 @@ public static class EditorProjectInterchange
         {
             token.ThrowIfCancellationRequested();
             using var input = File.OpenRead(path);
-            if (input.Length > 0)
+            if (input.Length > 0 || input.ReadByte() != -1)
                 throw new InvalidDataException("VPD import resource exceeds its byte limit: " + path);
+            token.ThrowIfCancellationRequested();
             return [];
         }
         return ReadImportBytes(path, maxInputBytes, token, "VPD");

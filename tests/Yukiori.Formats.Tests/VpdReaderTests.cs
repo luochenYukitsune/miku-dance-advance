@@ -108,6 +108,25 @@ public sealed class VpdReaderTests
     }
 
     [Fact]
+    public void WithEncodingPreservesLimitsWithoutMutatingOriginalOptions()
+    {
+        var original = new VpdReadOptions
+        {
+            Encoding = VpdTextEncoding.Auto,
+            MaxInputBytes = 4096,
+            MaxElementCount = 7
+        };
+
+        var cp932 = original.WithEncoding(VpdTextEncoding.Cp932);
+
+        Assert.NotSame(original, cp932);
+        Assert.Equal(VpdTextEncoding.Auto, original.Encoding);
+        Assert.Equal(VpdTextEncoding.Cp932, cp932.Encoding);
+        Assert.Equal(4096, cp932.MaxInputBytes);
+        Assert.Equal(7, cp932.MaxElementCount);
+    }
+
+    [Fact]
     public void SupportsNonSeekableCurrentPositionAndDoesNotChangeInput()
     {
         byte[] bytes = Input("prefix" + One).ToArray();

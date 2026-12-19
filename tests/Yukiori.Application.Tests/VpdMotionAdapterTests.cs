@@ -340,6 +340,148 @@ public sealed class VpdMotionAdapterTests
             AmbiguousBoneAndMorphVpd, model, frame: 1, cancellationToken: new CancellationToken(canceled: true)));
     }
 
+    [Fact]
+    public void ValidateNameReportsPoseParamNameAcrossConvertPrepareAndPrepareDisambiguated()
+    {
+        var model = PmmMotionAdapterTests.Pmx([UtfLeft, UtfRight, CpLeft, CpRight], [UtfLeft, CpLeft]);
+
+        var dupBonePose = new VpdPose
+        {
+            Bones = [new() { Index = 0, BoneName = UtfLeft }, new() { Index = 1, BoneName = UtfLeft }]
+        };
+        var dupMorphPose = new VpdPose
+        {
+            Morphs = [new() { Index = 0, MorphName = UtfLeft, Weight = 1 }, new() { Index = 1, MorphName = UtfLeft, Weight = 0.5f }]
+        };
+        var blankBonePose = new VpdPose
+        {
+            Bones = [new() { Index = 0, BoneName = "   " }]
+        };
+
+        Assert.Throws<ArgumentException>("pose", () => VpdMotionAdapter.Convert(dupBonePose, model));
+        Assert.Throws<ArgumentException>("pose", () => VpdMotionAdapter.Convert(dupMorphPose, model));
+        Assert.Throws<ArgumentException>("pose", () => VpdMotionAdapter.Convert(blankBonePose, model));
+
+        // Non-ASCII valid UTF-8 whose bytes are also valid CP932: PrepareDisambiguated enters the
+        // CP932 alternative Convert(...) first; ValidateName must report "pose" (never leak "name").
+        byte[] dupNonAsciiVpd =
+            "Vocaloid Pose Data file\r\n\r\n;\r\n2;\r\n\r\nBone0{L±\r\n  1,0,0;\r\n  0,0,0,1;\r\n}\r\n\r\nBone1{L±\r\n  2,0,0;\r\n  0,0,0,1;\r\n}\r\n\r\n"u8.ToArray();
+        Assert.Throws<ArgumentException>("pose", () => VpdMotionAdapter.Prepare(
+            dupNonAsciiVpd, model, frame: 3, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Throws<ArgumentException>("pose", () => VpdMotionAdapter.PrepareDisambiguated(
+            dupNonAsciiVpd, model, frame: 3, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void PrepareDisambiguatedFallsBackToUtf8WhenCp932AlternativeFoldsOrConflicts()
+    {
+        // ACP R1 counterexample: C3 81 E1 87 9B ("Á\u11DB") and C3 81 E1 81 BF ("Á\u107F") are distinct valid UTF-8 names.
+        // Under default best-fit CP932 both fold to "\uFF83\u226A\u2229" (NEC 87 9B vs JIS 81 BF); under VpdReader's strict
+        // DecoderFallback.ExceptionFallback, 87 9B raises VpdFormatException. Either way, UTF-8 import must succeed cleanly.
+        byte[] bone0NameBytes = [0xC3, 0x81, 0xE1, 0x87, 0x9B];
+        byte[] bone1NameBytes = [0xC3, 0x81, 0xE1, 0x81, 0xBF];
+        string utfName0 = System.Text.Encoding.UTF8.GetString(bone0NameBytes);
+        string utfName1 = System.Text.Encoding.UTF8.GetString(bone1NameBytes);
+        Assert.NotEqual(utfName0, utfName1);
+
+        byte[] vpdBytes =
+        [
+            .."Vocaloid Pose Data file\r\n\r\n;\r\n2;\r\n\r\nBone0{"u8, ..bone0NameBytes,
+            .."\r\n  5,0,0;\r\n  0,0,0,1;\r\n}\r\n\r\nBone1{"u8, ..bone1NameBytes,
+            .."\r\n  -9,0,0;\r\n  0,0,0,1;\r\n}\r\n\r\nMorph0{"u8, ..bone0NameBytes,
+            .."\r\n  0.5;\r\n}\r\n\r\nMorph1{"u8, ..bone1NameBytes,
+            .."\r\n  0.25;\r\n}\r\n\r\n"u8
+        ];
+
+        // Confirm default CP932 collapses both byte sequences while strict VpdReader rejects 87 9B as VpdFormatException.
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var bestFitCp932 = System.Text.Encoding.GetEncoding(932);
+        Assert.Equal("\uFF83\u226A\u2229", bestFitCp932.GetString(bone0NameBytes));
+        Assert.Equal(bestFitCp932.GetString(bone0NameBytes), bestFitCp932.GetString(bone1NameBytes));
+        Assert.Throws<VpdFormatException>(() => VpdReader.Read(
+            new MemoryStream(vpdBytes, writable: false), new() { Encoding = VpdTextEncoding.Cp932 }));
+
+        var model = EvaluableModel(
+            [utfName0, utfName1, "restA", "restB"],
+            [
+                new PmxMorph
+                {
+                    Name = utfName0, EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Position,
+                    PositionOffsets = [new(0, new(0, 0, 2))]
+                },
+                new PmxMorph
+                {
+                    Name = utfName1, EnglishName = "", ControlPanel = 0, Type = PmxMorphType.Position,
+                    PositionOffsets = [new(1, new(0, 4, 0))]
+                }
+            ]);
+
+        var prepared = VpdMotionAdapter.PrepareDisambiguated(
+            vpdBytes, model, frame: 13, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(prepared.RequiresDisambiguation);
+        Assert.NotNull(prepared.Automatic);
+        Assert.Null(prepared.Alternative);
+        Assert.Null(prepared.AutomaticDifference);
+        Assert.Null(prepared.AlternativeDifference);
+        Assert.Equal([utfName0, utfName1], prepared.Automatic!.BoneKeyframes.Select(k => k.BoneName));
+        Assert.Equal((13u, new Vector3(5, 0, 0)), (prepared.Automatic.BoneKeyframes[0].Frame, prepared.Automatic.BoneKeyframes[0].Translation));
+        Assert.Equal((13u, new Vector3(-9, 0, 0)), (prepared.Automatic.BoneKeyframes[1].Frame, prepared.Automatic.BoneKeyframes[1].Translation));
+        Assert.Equal([(utfName0, 13u, 0.5f), (utfName1, 13u, 0.25f)],
+            prepared.Automatic.MorphKeyframes.Select(k => (k.MorphName, k.Frame, k.Weight)));
+
+        // Verify final observable deformed pose directly via CharacterAnimationController (headless).
+        var rest = EditedMotionProjectTests.Rest(model);
+        using var controller = new CharacterAnimationController(model, prepared.Automatic, rest.Surface, rest.Outline!);
+        var sample = controller.Sample(13);
+        Assert.Equal(new Vector3(5f, 0f, 1f), sample.Surface.Snapshot.Vertices[0].Position);
+        Assert.Equal(new Vector3(-8f, 1f, 0f), sample.Surface.Snapshot.Vertices[1].Position);
+        Assert.Equal(new Vector3(0f, 1f, 0f), sample.Surface.Snapshot.Vertices[2].Position);
+        Assert.Equal(new Vector3(1f, 1f, 0f), sample.Surface.Snapshot.Vertices[3].Position);
+
+        // Also confirm CP932 hitting ambiguous duplicate PMX model names (ParamName == "model") safely falls back to UTF-8.
+        var modelWithDuplicateCpBone = PmmMotionAdapterTests.Pmx([UtfLeft, UtfRight, CpLeft, CpLeft], [UtfLeft]);
+        Assert.Throws<ArgumentException>("model", () => VpdMotionAdapter.Prepare(
+            AmbiguousBoneAndMorphVpd, modelWithDuplicateCpBone, frame: 17,
+            new() { Encoding = VpdTextEncoding.Cp932 }, TestContext.Current.CancellationToken));
+        var fallbackOnModelConflict = VpdMotionAdapter.PrepareDisambiguated(
+            AmbiguousBoneAndMorphVpd, modelWithDuplicateCpBone, frame: 17, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.False(fallbackOnModelConflict.RequiresDisambiguation);
+        Assert.NotNull(fallbackOnModelConflict.Automatic);
+        Assert.Null(fallbackOnModelConflict.Alternative);
+        Assert.Equal([UtfLeft, UtfRight], fallbackOnModelConflict.Automatic!.BoneKeyframes.Select(k => k.BoneName));
+    }
+
+    [Fact]
+    public void PrepareAndPrepareDisambiguatedValidateNullModelAndForwardMaxElementCount()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var model = PmmMotionAdapterTests.Pmx([UtfLeft, UtfRight, CpLeft, CpRight], [UtfLeft, CpLeft]);
+
+        Assert.Throws<ArgumentNullException>("model", () => VpdMotionAdapter.Prepare(AmbiguousBoneAndMorphVpd, null!, 1, cancellationToken: token));
+        Assert.Throws<ArgumentNullException>("model", () => VpdMotionAdapter.PrepareDisambiguated(AmbiguousBoneAndMorphVpd, null!, 1, cancellationToken: token));
+
+        // AmbiguousBoneAndMorphVpd contains 2 bones + 1 morph = 3 elements.
+        Assert.Throws<VpdFormatException>(() => VpdMotionAdapter.Prepare(
+            AmbiguousBoneAndMorphVpd, model, frame: 5, options: new() { MaxElementCount = 2 }, cancellationToken: token));
+        Assert.Throws<VpdFormatException>(() => VpdMotionAdapter.PrepareDisambiguated(
+            AmbiguousBoneAndMorphVpd, model, frame: 5, options: new() { MaxElementCount = 2 }, cancellationToken: token));
+
+        var atLimit = VpdMotionAdapter.PrepareDisambiguated(
+            AmbiguousBoneAndMorphVpd, model, frame: 5, options: new() { MaxElementCount = 3 }, cancellationToken: token);
+        Assert.True(atLimit.RequiresDisambiguation);
+        Assert.Equal([UtfLeft, UtfRight], atLimit.Automatic!.BoneKeyframes.Select(k => k.BoneName));
+        Assert.Equal([CpLeft, CpRight], atLimit.Alternative!.BoneKeyframes.Select(k => k.BoneName));
+        Assert.Equal(UtfLeft, Assert.Single(atLimit.Automatic.MorphKeyframes).MorphName);
+        Assert.Equal(CpLeft, Assert.Single(atLimit.Alternative.MorphKeyframes).MorphName);
+
+        // Negative limits are caller bugs and must never be swallowed by the CP932 fallback.
+        Assert.Throws<ArgumentOutOfRangeException>(() => VpdMotionAdapter.PrepareDisambiguated(
+            AmbiguousBoneAndMorphVpd, model, frame: 5, options: new() { MaxInputBytes = -1 }, cancellationToken: token));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VpdMotionAdapter.PrepareDisambiguated(
+            AmbiguousBoneAndMorphVpd, model, frame: 5, options: new() { MaxElementCount = -1 }, cancellationToken: token));
+    }
+
     private static PmxModel EvaluableModel(string[] boneNames, PmxMorph[] morphs)
     {
         Vector3[] positions = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0)];

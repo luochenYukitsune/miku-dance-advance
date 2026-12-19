@@ -66,12 +66,7 @@ public static class VpdMotionAdapter
         if (span.StartsWith("\uFEFF"u8) || Ascii.IsValid(span) || !Utf8.IsValid(span))
             return new(Convert(primary, model, frame));
 
-        var cp932Options = new VpdReadOptions
-        {
-            Encoding = VpdTextEncoding.Cp932,
-            MaxInputBytes = effective.MaxInputBytes,
-            MaxElementCount = effective.MaxElementCount
-        };
+        var cp932Options = effective.WithEncoding(VpdTextEncoding.Cp932);
         VpdPose alternate;
         VmdMotion cp932;
         try
@@ -80,7 +75,7 @@ public static class VpdMotionAdapter
             cp932 = Convert(alternate, model, frame);
         }
         catch (Exception error) when (error is VpdFormatException or NotSupportedException
-            or ArgumentException { ParamName: "pose" or "model" })
+            || (error.GetType() == typeof(ArgumentException) && ((ArgumentException)error).ParamName is "pose" or "model"))
         {
             // An invalid or unmatched alternative cannot replace the normal import or mask its errors.
             return new(Convert(primary, model, frame));
@@ -113,7 +108,7 @@ public static class VpdMotionAdapter
         {
             if (bone is null || bone.Index < 0 || !indices.Add(bone.Index))
                 throw new ArgumentException("VPD bone records need distinct nonnegative indices.", nameof(pose));
-            ValidateName(bone.BoneName, names, "bone");
+            ValidateName(bone.BoneName, names, "bone", nameof(pose));
             var t = bone.Translation; var q = bone.Rotation;
             if (!float.IsFinite(t.X) || !float.IsFinite(t.Y) || !float.IsFinite(t.Z)
                 || !float.IsFinite(q.X) || !float.IsFinite(q.Y) || !float.IsFinite(q.Z) || !float.IsFinite(q.W)
@@ -125,7 +120,7 @@ public static class VpdMotionAdapter
         {
             if (morph is null || morph.Index < 0 || !indices.Add(morph.Index) || !float.IsFinite(morph.Weight))
                 throw new ArgumentException("VPD morph records need distinct nonnegative indices and finite weights.", nameof(pose));
-            ValidateName(morph.MorphName, names, "morph");
+            ValidateName(morph.MorphName, names, "morph", nameof(pose));
         }
         if (model.Bones is null || model.Morphs is null)
             throw new ArgumentException("Target model requires bone and morph collections.", nameof(model));
@@ -157,10 +152,10 @@ public static class VpdMotionAdapter
         };
     }
 
-    private static void ValidateName(string name, HashSet<string> names, string kind)
+    private static void ValidateName(string name, HashSet<string> names, string kind, string paramName)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Contains('\0') || !names.Add(name))
-            throw new ArgumentException($"VPD {kind} names must be nonempty, NUL-free and distinct.", nameof(name));
+            throw new ArgumentException($"VPD {kind} names must be nonempty, NUL-free and distinct.", paramName);
     }
 
     private static Dictionary<string, int> Counts(IEnumerable<string?> names, string kind)
