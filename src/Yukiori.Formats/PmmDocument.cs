@@ -291,4 +291,63 @@ public sealed class PmmSettings
     public int CurrentFrameText { get; init; }
     public byte? SelectionTrailerFlag { get; init; }
     public IReadOnlyList<PmmModelSelection> ModelSelections { get; init; } = [];
+
+    /// <summary>Creates a shallow copy of all PMM settings fields with optional targeted overrides.</summary>
+    public PmmSettings With(
+        float? preferredFps = null,
+        bool? blackBackgroundEnabled = null,
+        int? cameraLookAtModelIndex = null,
+        int? cameraLookAtBoneIndex = null) => new()
+    {
+        Offset = Offset,
+        HorizontalScroll = HorizontalScroll,
+        HorizontalScrollThumb = HorizontalScrollThumb,
+        EditingMode = EditingMode,
+        CameraLookMode = CameraLookMode,
+        LoopEnabled = LoopEnabled,
+        BeginFrameEnabled = BeginFrameEnabled,
+        EndFrameEnabled = EndFrameEnabled,
+        BeginFrame = BeginFrame,
+        EndFrame = EndFrame,
+        AudioEnabled = AudioEnabled,
+        AudioPath = AudioPath,
+        VideoOffsetX = VideoOffsetX,
+        VideoOffsetY = VideoOffsetY,
+        VideoScale = VideoScale,
+        VideoPath = VideoPath,
+        VideoEnabledRaw = VideoEnabledRaw,
+        ImageOffsetX = ImageOffsetX,
+        ImageOffsetY = ImageOffsetY,
+        ImageScale = ImageScale,
+        ImagePath = ImagePath,
+        ImageEnabled = ImageEnabled,
+        InformationShown = InformationShown,
+        GridAndAxisShown = GridAndAxisShown,
+        GroundShadowShown = GroundShadowShown,
+        PreferredFps = preferredFps ?? PreferredFps,
+        ScreenCaptureMode = ScreenCaptureMode,
+        AccessoryIndexAfterModels = AccessoryIndexAfterModels,
+        GroundShadowBrightness = GroundShadowBrightness,
+        TranslucentGroundShadowEnabled = TranslucentGroundShadowEnabled,
+        PhysicsSimulationMode = PhysicsSimulationMode,
+        EdgeColorRgb = EdgeColorRgb,
+        BlackBackgroundEnabled = blackBackgroundEnabled ?? BlackBackgroundEnabled,
+        CameraLookAtModelIndex = cameraLookAtModelIndex ?? CameraLookAtModelIndex,
+        CameraLookAtBoneIndex = cameraLookAtBoneIndex ?? CameraLookAtBoneIndex,
+        UnknownMatrix = UnknownMatrix,
+        FollowingLookAtRaw = FollowingLookAtRaw,
+        UnknownBooleanRaw = UnknownBooleanRaw,
+        PhysicsGroundEnabled = PhysicsGroundEnabled,
+        CurrentFrameText = CurrentFrameText,
+        SelectionTrailerFlag = SelectionTrailerFlag,
+        ModelSelections = ModelSelections,
+    };
+
+    /// <summary>Creates a copy overriding the saved camera look-at parent target while preserving all other fields.</summary>
+    public PmmSettings WithCameraParent(int modelIndex, int boneIndex) =>
+        With(cameraLookAtModelIndex: modelIndex, cameraLookAtBoneIndex: boneIndex);
+
+    /// <summary>Creates a copy overriding optional output FPS and native background switch while preserving all other fields.</summary>
+    public PmmSettings WithOutputSettings(float? preferredFps = null, bool? blackBackgroundEnabled = null) =>
+        With(preferredFps: preferredFps, blackBackgroundEnabled: blackBackgroundEnabled);
 }
