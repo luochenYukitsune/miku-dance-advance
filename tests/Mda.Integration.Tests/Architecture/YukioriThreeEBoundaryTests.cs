@@ -209,6 +209,11 @@ public sealed class YukioriThreeEBoundaryTests
 
     private static readonly string[] ProjectFiles =
     [
+        "AssetContentHasher.cs",
+        "AssetPathSafety.cs",
+        "Assets/AssetChangeDetector.cs",
+        "Assets/AssetRelocationPlanner.cs",
+        "Assets/ExternalAssetManifest.cs",
         "Formats/PmaAccessoryPersistenceCapture.cs",
         "Formats/PmaAdditionalResources.cs",
         "Formats/PmaContentSelection.cs",
@@ -223,6 +228,8 @@ public sealed class YukioriThreeEBoundaryTests
         "Formats/PmaSaveCommittedException.cs",
         "Formats/PmaSaveSnapshot.cs",
         "Formats/PmcProjectStore.cs",
+        "Formats/ProjectVersionEnvelope.cs",
+        "Formats/SaveConcurrencyGuard.cs",
         "Formats/SceneProjectSession.Pma.cs",
         "PluginAssetInterchangeConverters.cs",
         "PmmAssetPathResolver.cs",
