@@ -16,12 +16,13 @@ public sealed record SceneOutsideParentBinding(Guid ObjectId, int BoneIndex, Gui
 public sealed partial class SceneAnimationSession
 {
     private SceneOutsideParentBinding[] outsideBindings = [];
-    private readonly Stack<SceneOutsideParentBinding[]> outsideUndo = new(), outsideRedo = new();
     public IReadOnlyList<SceneOutsideParentBinding> OutsideParents => Array.AsReadOnly(outsideBindings);
-    public bool CanUndoOutsideParent => outsideUndo.Count != 0;
-    public bool CanRedoOutsideParent => outsideRedo.Count != 0;
 
-    /// <summary>Stable immutable snapshot of the latest bone transforms in composed scene space.</summary>
+    /// <summary>Stable immutable snapshot of the latest bone transforms in composed scene space. Does not advance
+    /// time; throws if <see cref="IsFaulted"/> is true. If <see cref="HasPendingPreviewLeaves"/> is true, completes
+    /// pending preview leaves and publishes the updated snapshot, which may throw deferred sampling exceptions and
+    /// set <see cref="IsFaulted"/>. Call <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing
+    /// or cancellation.</summary>
     public IReadOnlyList<Matrix4x4> GetBoneWorldMatrices(Guid objectId)
     {
         RequireHealthyWithoutPreviewCompletion(); int index = Index(objectId);
@@ -31,7 +32,7 @@ public sealed partial class SceneAnimationSession
     }
 
     /// <summary>Calculates an attachment from the latest live solved worlds without replacing,
-    /// seeking or stepping this session, allocating a physical world, or changing its Undo history.
+    /// seeking or stepping this session or allocating a physical world.
     /// A private animation-only probe supplies the subject's relative authored transform; it does
     /// not replace the live source/target worlds used for keep-world compensation.</summary>
     internal SceneOutsideParentBinding PrepareOutsideParentBinding(Guid objectId, int boneIndex, Guid parentObjectId, int parentBoneIndex,
@@ -82,7 +83,6 @@ public sealed partial class SceneAnimationSession
         var next = outsideBindings.Where(item => item.ObjectId != objectId || item.BoneIndex != boneIndex).Append(binding).ToArray();
         var preservedWorlds = keepWorld ? GetBoneWorldMatrices(objectId) : null;
         if (next.SequenceEqual(outsideBindings)) return;
-        var previous = outsideBindings;
         ReplaceGraph(next, entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray(), token,
             preservedWorlds is null ? null : candidates =>
             {
@@ -90,10 +90,9 @@ public sealed partial class SceneAnimationSession
                 var worlds = candidate.Controller!.BoneWorldMatrices;
                 int first = boneIndex < 0 ? 0 : boneIndex, last = boneIndex < 0 ? worlds.Count : boneIndex + 1;
                 for (int i = first; i < last; i++)
-                    if (!SameWorld(preservedWorlds[i], AffineProduct(worlds[i] * candidate.Object.World)))
+                    if (!SameWorldTransform(preservedWorlds[i], AffineProduct(worlds[i] * candidate.Object.World)))
                         throw new InvalidOperationException($"Cannot preserve keep-world pose of bone {i}: IK or restarted physics changed the resulting transform. Use an explicit offset or disable physics before binding.");
             });
-        outsideUndo.Push(previous); outsideRedo.Clear();
     }
 
     public void RemoveOutsideParent(Guid objectId, int boneIndex, CancellationToken token = default)
@@ -102,27 +101,15 @@ public sealed partial class SceneAnimationSession
         var next = outsideBindings.Where(item => item.ObjectId != objectId || item.BoneIndex != boneIndex).ToArray();
         if (next.Length == outsideBindings.Length) return;
         CompletePreviewLeaves(token);
-        var previous = outsideBindings;
         ReplaceGraph(next, entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray(), token);
-        outsideUndo.Push(previous); outsideRedo.Clear();
     }
 
-    public bool UndoOutsideParent(CancellationToken token = default)
+    internal void ReplaceOutsideParents(IReadOnlyList<SceneOutsideParentBinding> bindings, CancellationToken token = default)
     {
-        RequireHealthyWithoutPreviewCompletion(); token.ThrowIfCancellationRequested(); if (outsideUndo.Count == 0) return false;
+        RequireHealthyWithoutPreviewCompletion(); ArgumentNullException.ThrowIfNull(bindings); token.ThrowIfCancellationRequested();
+        RequireProjectControlEdit();
         CompletePreviewLeaves(token);
-        var next = outsideUndo.Peek(); var previous = outsideBindings;
-        ReplaceGraph(next, entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray(), token);
-        outsideUndo.Pop(); outsideRedo.Push(previous); return true;
-    }
-
-    public bool RedoOutsideParent(CancellationToken token = default)
-    {
-        RequireHealthyWithoutPreviewCompletion(); token.ThrowIfCancellationRequested(); if (outsideRedo.Count == 0) return false;
-        CompletePreviewLeaves(token);
-        var next = outsideRedo.Peek(); var previous = outsideBindings;
-        ReplaceGraph(next, entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray(), token);
-        outsideRedo.Pop(); outsideUndo.Push(previous); return true;
+        ReplaceGraph(bindings.ToArray(), entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray(), token);
     }
 
     private void ReplaceGraph(SceneOutsideParentBinding[] bindings, SceneActorMotion[] motions, CancellationToken token,
@@ -151,6 +138,7 @@ public sealed partial class SceneAnimationSession
             var oldShared = sharedWorld;
             if (candidateShared is not null) { sharedWorld = candidateShared; candidateShared = null; }
             published = frame; states = nextStates; DurationFrames = Duration(next);
+            previewLeaves.Clear();
             foreach (var entry in old) Release(entry);
             try { oldShared?.Dispose(); }
             catch (Exception exception) { cleanupDiagnostics.Add($"Old shared-world cleanup failed: {exception.Message}"); }
@@ -217,13 +205,13 @@ public sealed partial class SceneAnimationSession
             throw new ArgumentException("Outside-parent offsets must be finite invertible affine matrices.");
     }
 
-    private static bool SameWorld(Matrix4x4 a, Matrix4x4 b)
+    internal static bool SameWorldTransform(Matrix4x4 a, Matrix4x4 b)
     {
         const float tolerance = 2e-4f;
-        return MathF.Abs(a.M11-b.M11)<=tolerance && MathF.Abs(a.M12-b.M12)<=tolerance && MathF.Abs(a.M13-b.M13)<=tolerance
-            && MathF.Abs(a.M21-b.M21)<=tolerance && MathF.Abs(a.M22-b.M22)<=tolerance && MathF.Abs(a.M23-b.M23)<=tolerance
-            && MathF.Abs(a.M31-b.M31)<=tolerance && MathF.Abs(a.M32-b.M32)<=tolerance && MathF.Abs(a.M33-b.M33)<=tolerance
-            && MathF.Abs(a.M41-b.M41)<=tolerance && MathF.Abs(a.M42-b.M42)<=tolerance && MathF.Abs(a.M43-b.M43)<=tolerance;
+        return MathF.Abs(a.M11 - b.M11) <= tolerance && MathF.Abs(a.M12 - b.M12) <= tolerance && MathF.Abs(a.M13 - b.M13) <= tolerance
+            && MathF.Abs(a.M21 - b.M21) <= tolerance && MathF.Abs(a.M22 - b.M22) <= tolerance && MathF.Abs(a.M23 - b.M23) <= tolerance
+            && MathF.Abs(a.M31 - b.M31) <= tolerance && MathF.Abs(a.M32 - b.M32) <= tolerance && MathF.Abs(a.M33 - b.M33) <= tolerance
+            && MathF.Abs(a.M41 - b.M41) <= tolerance && MathF.Abs(a.M42 - b.M42) <= tolerance && MathF.Abs(a.M43 - b.M43) <= tolerance;
     }
 
     private static Matrix4x4 AffineProduct(Matrix4x4 value)

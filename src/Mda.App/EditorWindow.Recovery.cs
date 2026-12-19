@@ -208,8 +208,8 @@ public partial class EditorWindow
                 }
                 if (choice.Checkpoint.ProjectFormat != shell.Workspace.ProjectFormat)
                 {
-                    await ShowErrorAsync(new InvalidDataException(EditorLocalization.Format("Mda.Text.Recovery.ForeignFormat",
-                        choice.Checkpoint.ProjectFormat.Extension)));
+                    await ShowErrorAsync(EditorLocalization.InvalidData("Mda.Text.Recovery.ForeignFormat",
+                        choice.Checkpoint.ProjectFormat.Extension));
                     continue;
                 }
                 if (!await CheckUnsavedAsync()) continue;

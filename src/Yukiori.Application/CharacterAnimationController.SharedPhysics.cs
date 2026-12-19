@@ -106,7 +106,7 @@ public sealed partial class CharacterAnimationController
         && frame == DurationFrames && sampledFrame == frame && sampledIk == ik && sampledMorphs == morphs
         && sampledPose is not null && BoneWorldMatrices.Count == model.Bones.Count
         && sharedRigidBoneFrame is null && outsideParents is null && outsideParentTrackWindows is null
-        && frozenBoneWorlds is null && frozenOutsideParents is null && frozenSoftVertices is null;
+        && !frozenReprojector.HasAnyFrozenState;
 
     // Called only after the ordered boundary refreshed this stopped attachment. A changed
     // parent invalidates sampledFrame/sampledPose; a bones-only completion cannot satisfy
@@ -129,10 +129,9 @@ public sealed partial class CharacterAnimationController
             if (SoftBodiesEnabled || !HasFinalBonePose)
                 throw new InvalidOperationException("Deferred frozen attachment refresh requires a completed rigid final pose.");
             if (OutsideParentsEqual(previous, next)) return false;
-            var anchorWorlds = frozenBoneWorlds ?? BoneWorldMatrices.ToArray();
-            var anchorParents = frozenBoneWorlds is not null ? frozenOutsideParents : outsideParents;
-            StoreCompletedBones(DurationFrames, FrozenWorlds(next));
-            outsideParents = next; frozenBoneWorlds = anchorWorlds; frozenOutsideParents = anchorParents;
+            var anchor = frozenReprojector.ResolveAnchor(BoneWorldMatrices, outsideParents);
+            StoreCompletedBones(DurationFrames, frozenReprojector.FrozenWorlds(anchor, next, attachmentPose, DurationFrames));
+            outsideParents = next; frozenReprojector.CommitBoneAnchor(anchor);
             sharedRigidBoneFrame = DurationFrames; sampledFrame = null; sampledPose = null;
             return false;
         }
@@ -148,6 +147,16 @@ public sealed partial class CharacterAnimationController
         RefreshFrozenPose(next);
         return true;
     }
+
+    internal bool CanDeferFrozenAttachmentBoundary(
+        IReadOnlyList<SceneOutsideParentBinding> bindings,
+        IReadOnlyList<ScenePmmGroundOutsideParent> groundParents,
+        bool trackWindowChanged)
+        => frozenReprojector.CanDeferFrozenAttachmentBoundary(
+            outsideParents, attachmentPose, SoftBodiesEnabled, HasFinalBonePose, bindings, groundParents, trackWindowChanged);
+
+    internal bool RequiresFullEvaluationForFrozenOutsideParents(IReadOnlyDictionary<int, Matrix4x4>? next, bool trackWindowChanged)
+        => CharacterFrozenAttachmentReprojector.RequiresFullEvaluationForFrozenOutsideParents(outsideParents, next, trackWindowChanged);
 
     private HashSet<int>? afterPhysicsIkAffectedBones;
     private HashSet<int> AfterPhysicsIkAffectedBones => afterPhysicsIkAffectedBones ??= BuildAfterPhysicsIkAffectedBones();
@@ -364,10 +373,9 @@ public sealed partial class CharacterAnimationController
             }
             if (evaluation is null && updatedParents)
             {
-                var anchorWorlds = owner.frozenBoneWorlds ?? owner.BoneWorldMatrices.ToArray();
-                var anchorParents = owner.frozenBoneWorlds is not null ? owner.frozenOutsideParents : owner.outsideParents;
-                owner.StoreCompletedBones(frame, owner.FrozenWorlds(nextParents));
-                owner.outsideParents = nextParents; owner.frozenBoneWorlds = anchorWorlds; owner.frozenOutsideParents = anchorParents;
+                var anchor = owner.frozenReprojector.ResolveAnchor(owner.BoneWorldMatrices, owner.outsideParents);
+                owner.StoreCompletedBones(frame, owner.frozenReprojector.FrozenWorlds(anchor, nextParents, owner.attachmentPose, owner.DurationFrames));
+                owner.outsideParents = nextParents; owner.frozenReprojector.CommitBoneAnchor(anchor);
                 owner.sampledFrame = null; owner.sampledPose = null; owner.sampledMorphsPreparation = null;
                 owner.sharedRigidBoneFrame = frame;
                 owner.deferredRigidPose = deferPreview
@@ -387,8 +395,7 @@ public sealed partial class CharacterAnimationController
             owner.sharedRigidBoneFrame = frame;
             owner.deferredRigidPose = deferPreview
                 ? new(frame, ik, morphs, prepared, finalWorlds, owner.BoneWorldMatrices) : null;
-            if (evaluation is not null)
-            { owner.frozenBoneWorlds = null; owner.frozenOutsideParents = null; owner.frozenSoftVertices = null; }
+            if (evaluation is not null) owner.frozenReprojector.Clear();
         }
         public (OriginalStyleScene Surface, OriginalOutlineData Outline) Complete(Matrix4x4[] worlds,
             Matrix4x4[]? rigidWorlds = null, double? softElapsed = null,
@@ -421,7 +428,9 @@ public sealed partial class CharacterAnimationController
                             : owner.StoreVertices(
                                 owner.SkinFrozenWorlds(owner.BoneWorldMatrices.ToArray(), prepared.Pose),
                                 frame, ik, morphs, prepared,
-                                owner.RetainFrozenSoftVertices(owner.animator.SkinWorldPose(owner.BoneWorldMatrices.ToArray(), prepared.Pose)));
+                                owner.frozenReprojector.RetainFrozenSoftVertices(
+                                    owner.animator.SkinWorldPose(owner.BoneWorldMatrices.ToArray(), prepared.Pose),
+                                    owner.sampled.Surface.Snapshot.Vertices));
                         owner.sharedRigidBoneFrame = null; owner.deferredRigidPose = null;
                         return softResult;
                     }
@@ -429,28 +438,25 @@ public sealed partial class CharacterAnimationController
                 }
                 if (nextParents is not null)
                 {
-                    var anchorWorlds = owner.frozenBoneWorlds ?? owner.BoneWorldMatrices.ToArray();
-                    var anchorParents = owner.frozenBoneWorlds is not null ? owner.frozenOutsideParents : owner.outsideParents;
-                    var frozenSample = owner.SkinFrozenWorlds(owner.FrozenWorlds(nextParents), prepared.Pose);
+                    var anchor = owner.frozenReprojector.ResolveAnchor(owner.BoneWorldMatrices, owner.outsideParents);
+                    var frozenSample = owner.SkinFrozenWorlds(owner.frozenReprojector.FrozenWorlds(anchor, nextParents, owner.attachmentPose, owner.DurationFrames), prepared.Pose);
                     var frozenResult = owner.Store(frozenSample, frame, ik, morphs, prepared, softElapsed);
-                    owner.outsideParents = nextParents; owner.frozenBoneWorlds = anchorWorlds; owner.frozenOutsideParents = anchorParents;
+                    owner.outsideParents = nextParents; owner.frozenReprojector.CommitBoneAnchor(anchor);
                     owner.sharedRigidBoneFrame = null; owner.deferredRigidPose = null;
                     return frozenResult;
                 }
             }
             var sample = evaluation is null ? owner.SkinFrozenWorlds(worlds, prepared.Pose)
                 : evaluation.Complete(worlds, driven, updatedParents ? nextParents : null);
-            var savedAnchorWorlds = owner.frozenBoneWorlds; var savedAnchorParents = owner.frozenOutsideParents;
-            var savedAnchorVertices = owner.frozenSoftVertices;
+            var savedAnchor = owner.frozenReprojector.CaptureState();
             var previousRigids = owner.sharedSoftRigidWorlds;
             owner.sharedSoftRigidWorlds = rigidWorlds;
             try
             {
                 var result = evaluation is null && owner.softBodies is not null
-                    ? owner.StoreVertices(sample, frame, ik, morphs, prepared, owner.RetainFrozenSoftVertices(sample))
+                    ? owner.StoreVertices(sample, frame, ik, morphs, prepared, owner.frozenReprojector.RetainFrozenSoftVertices(sample, owner.sampled.Surface.Snapshot.Vertices))
                     : owner.Store(sample, frame, ik, morphs, prepared, softElapsed);
-                if (evaluation is null)
-                { owner.frozenBoneWorlds = savedAnchorWorlds; owner.frozenOutsideParents = savedAnchorParents; owner.frozenSoftVertices = savedAnchorVertices; }
+                if (evaluation is null) owner.frozenReprojector.RestoreState(savedAnchor);
                 else if (updatedParents) owner.outsideParents = nextParents;
                 owner.sharedRigidBoneFrame = null;
                 owner.deferredRigidPose = null;

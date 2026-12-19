@@ -14,6 +14,24 @@ using Vortice.DXGI;
 
 namespace Yukiori.Rendering.D3D12.ModernV2;
 
+/// <summary>CPU-only per-material semantic analysis result shared by <see cref="ModernV2SceneAnalyzer.Analyze"/> and <see cref="ModernV2SceneAnalyzer.Prepare"/>.</summary>
+internal readonly record struct ModernV2MaterialAnalysis(
+    int Index,
+    MaterialSemanticRole CoreRole,
+    ModernV2SemanticFlags SemanticFlags,
+    bool IsCharacter,
+    bool IsStage,
+    bool IsHair,
+    bool IsFace,
+    bool IsEyeOverHair,
+    bool IsTranslucent,
+    bool IsAlphaTest,
+    bool EligibleForOutline,
+    float AoWeight,
+    float StageLightResponse,
+    ResolvedMaterialSurfaceProperties SurfacePbr,
+    ModernV2PluginMaterialDrawData? PluginDraw);
+
 /// <summary>Per-material resolved Modern V2 rendering metadata.</summary>
 internal sealed record ModernV2ResolvedMaterial(
     int Index,
@@ -372,13 +390,10 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         {
             var mat = scene.Materials[i];
             var flags = frame.Materials[i];
-            var baseRole = ResolveSemanticRole(mat, flags, surfaceStyles, i);
-            if (pluginStyles is not null)
+            var baseRole = ResolveEffectiveSemanticRole(mat, flags, surfaceStyles, i, pluginStyles, out var pd);
+            if (pluginDraws is not null)
             {
-                var pd = pluginStyles.ResolveMaterial(i, baseRole);
-                pluginDraws![i] = pd;
-                if (pd?.Overrides?.SemanticRole is { } overrideRole)
-                    baseRole = overrideRole;
+                pluginDraws[i] = pd;
                 if (pd is not null)
                 {
                     var surfGeom = pd.SurfaceShader?.GeometryInputs ?? ModernV2GeometryInputs.None;
@@ -636,6 +651,12 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             uint diffSrv = hasDiffuseTex ? GetColorSrv(mat.DiffuseTexture, wantMips) : whiteSrv;
             uint toonSrv = GetToonRampSrv(mat, out bool hasToonRamp, out var resolvedToonTex);
             if (hasToonRamp) matFlags |= ModernV2MaterialFlags.HasToonTex | ModernV2MaterialFlags.UsePmxToonRampTex;
+            // A shared slot may carry a real bitmap. Only the synthesized fallback
+            // has no authored bands, UV transform or texture animation to preserve.
+            if (mat.ToonRamp is { SourceKind: SceneToonSourceKind.CommonPreset,
+                    UvTransform: null, ShadowColorOverride: null }
+                && resolvedToonTex?.Kind == SceneTextureKind.IndexedProceduralToon && texFactors.Toon.IsIdentity)
+                matFlags |= ModernV2MaterialFlags.GeneratedCommonToon;
             Vector4 toonUvTransform = ResolveToonUvTransform(mat, resolvedToonTex);
             uint sphereSrv = hasSphereTex
                 ? GetColorSrv(
@@ -669,28 +690,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                     anisoLevel, isWrapSampling, negativeMipBias: isCharacter && matNegMipBias);
             uint toonSampler = (uint)ModernV2SamplerSlot.LinearClamp;
 
-            float stageLightResp = coreRole switch
-            {
-                MaterialSemanticRole.Eye => 0f,
-                MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash => 0.25f,
-                MaterialSemanticRole.Face => 0.45f,
-                MaterialSemanticRole.Stage => 1.0f,
-                _ => 0.85f,
-            };
-            if (!isStage && surfaceStyles is not null && (uint)i < (uint)surfaceStyles.CharacterMaterials.Count)
-            {
-                var cm = surfaceStyles.CharacterMaterials[i];
-                if (!cm.InferStageLightRole && cm.Role != D3D12CharacterMaterialRole.Body)
-                {
-                    float explicitRoleResp = cm.Role switch
-                    {
-                        D3D12CharacterMaterialRole.Eye => 0f,
-                        D3D12CharacterMaterialRole.Face => 0.12f,
-                        _ => stageLightResp,
-                    };
-                    stageLightResp = MathF.Min(stageLightResp, explicitRoleResp);
-                }
-            }
+            float stageLightResp = ComputeStageLightResponse(coreRole, isStage, surfaceStyles, i);
 
             float reactiveWeight = 0f;
             if (featureOpts.EnableExplicitReactiveMask)
@@ -702,16 +702,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             if (pdOverride?.ReactiveMaskWeight is { } rw)
                 reactiveWeight = Math.Clamp(rw, 0f, 1f);
 
-            float aoWeight = pdOverride?.SsaoMaskWeight is { } aw
-                ? Math.Clamp(aw, 0f, 1f)
-                : (MaterialSemanticClassifier.SuppressesSsao(coreRole) ? 0f : (isCharacter ? 0.75f : 1.0f));
-            if (aoWeight <= 0.001f)
-                semFlags |= ModernV2SemanticFlags.ShieldSsao;
-            if (pdOverride?.RimMaskWeight is { } rimW)
-            {
-                if (rimW > 0.001f) semFlags |= ModernV2SemanticFlags.AllowRimLight;
-                else semFlags &= ~ModernV2SemanticFlags.AllowRimLight;
-            }
+            float aoWeight = ApplyAoAndRimOverrides(coreRole, isCharacter, pdOverride, ref semFlags);
             bool isDoubleSided = binding.DrawsBothSides(flags, mat.Diffuse.W);
             bool isShadowDoubleSided = isDoubleSided || flags.ShadowDoubleSided;
 
@@ -807,21 +798,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
             if (flags.CharacterOutlineStyle?.Color is not null || (!flags.SurfaceEnabled && !hasDiffuseTex && flags.CharacterOutlineStyle is null))
                 matFlags |= ModernV2MaterialFlags.ExplicitOutlineColor;
 
-            bool matOutlineEligible = outlineEnabled
-                && !(excludePhysicalStage && flags.PhysicalStage)
-                && !isTranslucent
-                && !isEyeOverHair
-                && !MaterialSemanticClassifier.IsFacialDetailRole(coreRole)
-                && mat.Diffuse.W > 0.004f
-                && flags.OutlineWidthScale > 0f
-                && frame.Outline is not null
-                && i < frame.Outline.Materials.Count
-                && (flags.SurfaceEnabled || flags.CharacterOutlineStyle is not null || frame.Outline.Materials[i].DrawEnabled);
-            if (matOutlineEligible)
-            {
-                var resolvedEdge = CharacterOutlineMath.ResolveMaterial(frame.Outline!.Materials[i], flags.CharacterOutlineStyle);
-                matOutlineEligible = resolvedEdge.DrawEnabled && resolvedEdge.Width > 0f && resolvedEdge.Color.W > 0.001f;
-            }
+            bool matOutlineEligible = ComputeOutlineEligibility(
+                frame, mat, flags, coreRole, i, outlineEnabled, excludePhysicalStage, isTranslucent, isEyeOverHair);
 
             uint matReceiverMask = frame.Lighting is not null
                 ? frame.Lighting.ReceiverMask(flags.LightReceiverObjectId)
@@ -911,7 +889,8 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                     coreRole,
                     hasAddSphereMap: (matFlags & ModernV2MaterialFlags.SphereAdd) != 0,
                     hasMultiplySphereMap: (matFlags & ModernV2MaterialFlags.SphereMultiply) != 0,
-                    hasExplicitRole: flags.SemanticRole.HasValue || pdOverride?.SemanticRole is not null)));
+                    hasExplicitRole: HasExplicitUserRole(flags, surfaceStyles, i)
+                        || (!IsStageFlagged(flags) && pdOverride?.SemanticRole is not null))));
 
             if (flags.CastGroundShadow && mat.IndexCount > 0 && !(excludePhysicalStage && flags.PhysicalStage))
                 groundShadowDraws.Add(i);
@@ -1327,18 +1306,192 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
         return semFlags;
     }
 
+    internal static bool IsStageFlagged(OriginalFrameMaterialFlags flags)
+        => flags is { UseSceneLighting: true } or { PhysicalStage: true } or { GiToonResponseOverride: RayGiToonResponse.Continuous };
+
+    internal static bool HasExplicitUserRole(
+        OriginalFrameMaterialFlags flags, D3D12SurfaceStyleMap? surfaceStyles, int index)
+        => flags.SemanticRole.HasValue
+            || (surfaceStyles?.CharacterMaterials is { } cmList
+                && (uint)index < (uint)cmList.Count
+                && cmList[index].HasExplicitRole);
+
+    internal static MaterialSemanticRole ResolveEffectiveSemanticRole(
+        SceneMaterial mat,
+        OriginalFrameMaterialFlags flags,
+        D3D12SurfaceStyleMap? surfaceStyles,
+        int index,
+        IModernV2PluginStyleProvider? pluginStyles,
+        out ModernV2PluginMaterialDrawData? pluginDraw)
+    {
+        var baseRole = ResolveSemanticRole(mat, flags, surfaceStyles, index);
+        pluginDraw = pluginStyles?.ResolveMaterial(index, baseRole);
+        if (!HasExplicitUserRole(flags, surfaceStyles, index)
+            && !IsStageFlagged(flags)
+            && pluginDraw?.Overrides?.SemanticRole is { } overrideRole)
+        {
+            return overrideRole;
+        }
+        return baseRole;
+    }
+
+    /// <summary>Runs the CPU-only Modern V2 semantic analysis across all frame materials without requiring a GPU device.</summary>
+    internal static IReadOnlyList<ModernV2MaterialAnalysis> Analyze(
+        OriginalFrameScene frame,
+        D3D12SurfaceStyleMap? surfaceStyles = null,
+        IModernV2PluginStyleProvider? pluginStyles = null,
+        bool excludePhysicalStage = false)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        var scene = frame.Surface.Snapshot;
+        int matCount = scene.Materials.Count;
+        int texCount = scene.Textures.Count;
+        bool outlineEnabled = frame.Outline is not null && frame.OutlineOptions is { Eligible: true, ModelWidth: > 0f };
+        var effectivePlugins = pluginStyles ?? surfaceStyles?.V2PluginStylesOverride;
+        var results = new ModernV2MaterialAnalysis[matCount];
+
+        for (int i = 0; i < matCount; i++)
+        {
+            var mat = scene.Materials[i];
+            var binding = frame.Surface.Materials[i];
+            var flags = frame.Materials[i];
+            var coreRole = ResolveEffectiveSemanticRole(mat, flags, surfaceStyles, i, effectivePlugins, out var pdDraw);
+            var pdOverride = pdDraw?.Overrides;
+
+            bool isCharacter = MaterialSemanticClassifier.IsCharacterRole(coreRole);
+            bool isStage = coreRole == MaterialSemanticRole.Stage || !isCharacter;
+            bool isHair = MaterialSemanticClassifier.CastsHairOnFaceShadow(coreRole);
+            bool isFace = coreRole == MaterialSemanticRole.Face;
+            bool isEyeOverHair = pdOverride?.EnableEyeOverHairStencil
+                ?? MaterialSemanticClassifier.ParticipatesInEyeOverHairStencil(coreRole);
+
+            var surfaceClass = OriginalStyleHelpers.ClassifyMaterialSurface(frame, i, coreRole);
+            bool isTranslucent = surfaceClass.IsTranslucent;
+            bool isAlphaTest = !isTranslucent && surfaceClass.IsAlphaTest;
+
+            var semFlags = BuildSemanticFlags(coreRole, isTranslucent);
+            float aoWeight = ApplyAoAndRimOverrides(coreRole, isCharacter, pdOverride, ref semFlags);
+            float stageLightResp = ComputeStageLightResponse(coreRole, isStage, surfaceStyles, i);
+            bool outlineEligible = ComputeOutlineEligibility(
+                frame, mat, flags, coreRole, i, outlineEnabled, excludePhysicalStage, isTranslucent, isEyeOverHair);
+
+            bool hasSphereTex = binding.SphereTexture >= 0 && binding.SphereTexture < texCount;
+            bool hasAddSphere = binding.SphereMode == OriginalSphereMode.Add && hasSphereTex;
+            bool hasMultiplySphere = binding.SphereMode == OriginalSphereMode.Multiply && hasSphereTex;
+            var surfacePbr = MaterialSemanticClassifier.InferSurfaceProperties(
+                mat,
+                coreRole,
+                hasAddSphereMap: hasAddSphere,
+                hasMultiplySphereMap: hasMultiplySphere,
+                hasExplicitRole: HasExplicitUserRole(flags, surfaceStyles, i)
+                    || (!IsStageFlagged(flags) && pdOverride?.SemanticRole is not null));
+
+            results[i] = new ModernV2MaterialAnalysis(
+                Index: i,
+                CoreRole: coreRole,
+                SemanticFlags: semFlags,
+                IsCharacter: isCharacter,
+                IsStage: isStage,
+                IsHair: isHair,
+                IsFace: isFace,
+                IsEyeOverHair: isEyeOverHair,
+                IsTranslucent: isTranslucent,
+                IsAlphaTest: isAlphaTest,
+                EligibleForOutline: outlineEligible,
+                AoWeight: aoWeight,
+                StageLightResponse: stageLightResp,
+                SurfacePbr: surfacePbr,
+                PluginDraw: pdDraw);
+        }
+
+        return results;
+    }
+
+    private static float ComputeStageLightResponse(
+        MaterialSemanticRole coreRole,
+        bool isStage,
+        D3D12SurfaceStyleMap? surfaceStyles,
+        int index)
+    {
+        float stageLightResp = coreRole switch
+        {
+            MaterialSemanticRole.Eye => 0f,
+            MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash => 0.25f,
+            MaterialSemanticRole.Face => 0.45f,
+            MaterialSemanticRole.Stage => 1.0f,
+            _ => 0.85f,
+        };
+        if (!isStage && surfaceStyles is not null && (uint)index < (uint)surfaceStyles.CharacterMaterials.Count)
+        {
+            var cm = surfaceStyles.CharacterMaterials[index];
+            if (!cm.InferStageLightRole && cm.Role != D3D12CharacterMaterialRole.Body)
+            {
+                float explicitRoleResp = cm.Role switch
+                {
+                    D3D12CharacterMaterialRole.Eye => 0f,
+                    D3D12CharacterMaterialRole.Face => 0.12f,
+                    _ => stageLightResp,
+                };
+                stageLightResp = MathF.Min(stageLightResp, explicitRoleResp);
+            }
+        }
+        return stageLightResp;
+    }
+
+    private static float ApplyAoAndRimOverrides(
+        MaterialSemanticRole coreRole,
+        bool isCharacter,
+        ModernV2PluginMaterialOverride? pdOverride,
+        ref ModernV2SemanticFlags semFlags)
+    {
+        float aoWeight = pdOverride?.SsaoMaskWeight is { } aw
+            ? Math.Clamp(aw, 0f, 1f)
+            : (MaterialSemanticClassifier.SuppressesSsao(coreRole) ? 0f : (isCharacter ? 0.75f : 1.0f));
+        if (aoWeight <= 0.001f)
+            semFlags |= ModernV2SemanticFlags.ShieldSsao;
+        if (pdOverride?.RimMaskWeight is { } rimW)
+        {
+            if (rimW > 0.001f) semFlags |= ModernV2SemanticFlags.AllowRimLight;
+            else semFlags &= ~ModernV2SemanticFlags.AllowRimLight;
+        }
+        return aoWeight;
+    }
+
+    private static bool ComputeOutlineEligibility(
+        OriginalFrameScene frame,
+        SceneMaterial mat,
+        OriginalFrameMaterialFlags flags,
+        MaterialSemanticRole coreRole,
+        int index,
+        bool outlineEnabled,
+        bool excludePhysicalStage,
+        bool isTranslucent,
+        bool isEyeOverHair)
+    {
+        bool eligible = outlineEnabled
+            && !(excludePhysicalStage && flags.PhysicalStage)
+            && !isTranslucent
+            && !isEyeOverHair
+            && !MaterialSemanticClassifier.IsFacialDetailRole(coreRole)
+            && mat.Diffuse.W > 0.004f
+            && flags.OutlineWidthScale > 0f
+            && frame.Outline is not null
+            && index < frame.Outline.Materials.Count
+            && (flags.SurfaceEnabled || flags.CharacterOutlineStyle is not null || frame.Outline.Materials[index].DrawEnabled);
+        if (eligible)
+        {
+            var resolvedEdge = CharacterOutlineMath.ResolveMaterial(frame.Outline!.Materials[index], flags.CharacterOutlineStyle);
+            eligible = resolvedEdge.DrawEnabled && resolvedEdge.Width > 0f && resolvedEdge.Color.W > 0.001f;
+        }
+        return eligible;
+    }
+
     internal static MaterialSemanticRole ResolveSemanticRole(
         SceneMaterial mat, OriginalFrameMaterialFlags flags, D3D12SurfaceStyleMap? surfaceStyles, int index)
     {
         if (flags.SemanticRole is { } explicitRole)
             return explicitRole;
-        var classified = MaterialSemanticClassifier.Resolve(mat, flags);
-        if (surfaceStyles is null ||
-            ((uint)index < (uint)surfaceStyles.StyleIds.Count && surfaceStyles.IsDefaultStyle(index)))
-        {
-            return classified;
-        }
-        var charMat = surfaceStyles.CharacterMaterials is { } charMats && index < charMats.Count
+        var charMat = surfaceStyles?.CharacterMaterials is { } charMats && (uint)index < (uint)charMats.Count
             ? charMats[index]
             : null;
         if (charMat is { HasExplicitRole: true })
@@ -1349,18 +1502,35 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                 D3D12CharacterMaterialRole.Eye => MaterialSemanticRole.Eye,
                 D3D12CharacterMaterialRole.Hair => MaterialSemanticRole.Hair,
                 D3D12CharacterMaterialRole.Body => MaterialSemanticRole.Body,
-                _ => classified,
+                _ => MaterialSemanticClassifier.Resolve(mat, flags),
             };
         }
-        if (surfaceStyles?.StylizedRoles is { } roles && index < roles.Count)
+        if (IsStageFlagged(flags))
+            return MaterialSemanticRole.Stage;
+
+        var classified = MaterialSemanticClassifier.Resolve(mat, flags);
+        if (surfaceStyles is null ||
+            ((uint)index < (uint)surfaceStyles.StyleIds.Count && surfaceStyles.IsDefaultStyle(index)))
         {
-            var styleRole = roles[index];
+            return classified;
+        }
+        D3D12CharacterMaterialRole? styleRole = null;
+        if (surfaceStyles.StylizedRoles is { } roles && (uint)index < (uint)roles.Count)
+            styleRole = roles[index];
+        else if (charMat is { InferStageLightRole: false })
+            styleRole = charMat.Role;
+
+        if (styleRole is { } resolvedStyleRole)
+        {
             // Preserve finer Eyebrow/Eyelash semantics even when coarse V1 StylizedRoles groups brows under Face or lashes under Eye.
-            if (classified is MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash)
-                return classified;
-            if (styleRole != D3D12CharacterMaterialRole.Body)
+            if (classified is MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash
+                && resolvedStyleRole is D3D12CharacterMaterialRole.Face or D3D12CharacterMaterialRole.Eye)
             {
-                return styleRole switch
+                return classified;
+            }
+            if (resolvedStyleRole != D3D12CharacterMaterialRole.Body)
+            {
+                return resolvedStyleRole switch
                 {
                     D3D12CharacterMaterialRole.Face => MaterialSemanticRole.Face,
                     D3D12CharacterMaterialRole.Eye => MaterialSemanticRole.Eye,
@@ -1368,21 +1538,13 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
                     _ => classified,
                 };
             }
-        }
-        else if (charMat is not null)
-        {
-            var styleRole = charMat.Role;
-            if (classified is MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash)
-                return classified;
-            if (styleRole != D3D12CharacterMaterialRole.Body)
+            // When style resolution explicitly downgraded a Face/Eye/Hair-named material to Body
+            // (e.g. guessMaterialRoles=false or StarRail ModeBody/ModeLightmapRamp conservative fallback),
+            // propagate Body instead of promoting it back via name guessing, while keeping Body sub-roles (Skin/Cloth/Metal/Translucent/Stage).
+            if (classified is MaterialSemanticRole.Face or MaterialSemanticRole.Eye
+                or MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash or MaterialSemanticRole.Hair)
             {
-                return styleRole switch
-                {
-                    D3D12CharacterMaterialRole.Face => MaterialSemanticRole.Face,
-                    D3D12CharacterMaterialRole.Eye => MaterialSemanticRole.Eye,
-                    D3D12CharacterMaterialRole.Hair => MaterialSemanticRole.Hair,
-                    _ => classified,
-                };
+                return MaterialSemanticRole.Body;
             }
         }
         return classified;

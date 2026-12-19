@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -26,7 +25,9 @@ public sealed class StartupUpdateMirrorSelectorTests
         const int sampleBytes = 4096;
         byte[] samplePayload = Enumerable.Repeat((byte)0x5A, sampleBytes).ToArray();
 
-        using var mediumGate = new SemaphoreSlim(0, 1);
+        var clock = new ManualTimeProvider();
+        var mediumStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowMedium = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var client = new HttpClient(new AsyncRoutingHandler(async (req, ct) =>
         {
             if (req.RequestUri == dead)
@@ -34,16 +35,13 @@ public sealed class StartupUpdateMirrorSelectorTests
 
             if (req.RequestUri == medium)
             {
-                await mediumGate.WaitAsync(ct);
-                await Task.Delay(80, ct);
+                mediumStarted.TrySetResult();
+                await allowMedium.Task.WaitAsync(ct);
                 return PartialBytesResponse(samplePayload, 1024 * 1024);
             }
 
             if (req.RequestUri == fast)
-            {
-                mediumGate.Release();
                 return PartialBytesResponse(samplePayload, 1024 * 1024);
-            }
 
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }));
@@ -52,9 +50,17 @@ public sealed class StartupUpdateMirrorSelectorTests
             client,
             probeTimeout: TimeSpan.FromSeconds(4),
             earlyExitGrace: TimeSpan.FromSeconds(1),
-            sampleBytes: sampleBytes);
+            sampleBytes: sampleBytes,
+            timeProvider: clock);
 
-        var result = await selector.RankCandidatesAsync([dead, medium, fast], 1024 * 1024, TestToken);
+        var rankTask = selector.RankCandidatesAsync([dead, medium, fast], 1024 * 1024, TestToken);
+        await mediumStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        await clock.WaitForTimerAsync(delay => delay == TimeSpan.FromSeconds(1), TestToken)
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        clock.Advance(TimeSpan.FromMilliseconds(80));
+        allowMedium.TrySetResult();
+
+        var result = await rankTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
         Assert.Equal([fast, medium, dead], result.OrderedCandidates);
         Assert.Equal(3, result.Samples.Count);
@@ -75,12 +81,24 @@ public sealed class StartupUpdateMirrorSelectorTests
         const int sampleBytes = 2048;
         byte[] samplePayload = new byte[sampleBytes];
 
+        var clock = new ManualTimeProvider();
+        var hungStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hungCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var client = new HttpClient(new AsyncRoutingHandler(async (req, ct) =>
         {
             if (req.RequestUri == fast)
                 return PartialBytesResponse(samplePayload, 100_000);
 
-            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            hungStarted.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                hungCanceled.TrySetResult();
+                throw;
+            }
             return new HttpResponseMessage(HttpStatusCode.OK);
         }));
 
@@ -88,14 +106,20 @@ public sealed class StartupUpdateMirrorSelectorTests
             client,
             probeTimeout: TimeSpan.FromSeconds(5),
             earlyExitGrace: TimeSpan.FromMilliseconds(40),
-            sampleBytes: sampleBytes);
+            sampleBytes: sampleBytes,
+            timeProvider: clock);
 
-        var sw = Stopwatch.StartNew();
-        var result = await selector.RankCandidatesAsync([hung, fast], 100_000, TestToken)
-            .WaitAsync(TimeSpan.FromSeconds(3), TestToken);
-        sw.Stop();
+        var rankTask = selector.RankCandidatesAsync([hung, fast], 100_000, TestToken);
+        await hungStarted.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        await clock.WaitForTimerAsync(delay => delay == TimeSpan.FromMilliseconds(40), TestToken)
+            .WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        Assert.False(rankTask.IsCompleted);
 
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Expected early exit before full 5s timeout, took {sw.Elapsed}.");
+        clock.Advance(TimeSpan.FromMilliseconds(40));
+        await hungCanceled.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        var result = await rankTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"Expected early exit before full 5s timeout, took {clock.Elapsed}.");
         Assert.Equal([fast, hung], result.OrderedCandidates);
         Assert.True(result.Samples[0].Reachable);
         Assert.False(result.Samples[1].Reachable);
@@ -108,16 +132,19 @@ public sealed class StartupUpdateMirrorSelectorTests
         var slowerPartial = new Uri("https://partial-slow.mirror.invalid/setup.exe");
         const int sampleBytes = 32 * 1024;
 
+        var clock = new ManualTimeProvider();
+        var fasterBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowerBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var client = new HttpClient(new AsyncRoutingHandler((req, _) =>
         {
             var resp = req.RequestUri == fasterPartial
                 ? new HttpResponseMessage(HttpStatusCode.PartialContent)
                 {
-                    Content = new StreamContent(new PartialThenBlockStream([.. Enumerable.Repeat((byte)1, 8192)]))
+                    Content = new StreamContent(new PartialThenBlockStream([.. Enumerable.Repeat((byte)1, 8192)], fasterBlocked))
                 }
                 : new HttpResponseMessage(HttpStatusCode.PartialContent)
                 {
-                    Content = new StreamContent(new PartialThenBlockStream([.. Enumerable.Repeat((byte)2, 1024)]))
+                    Content = new StreamContent(new PartialThenBlockStream([.. Enumerable.Repeat((byte)2, 1024)], slowerBlocked))
                 };
             resp.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, sampleBytes - 1);
             return Task.FromResult(resp);
@@ -127,10 +154,15 @@ public sealed class StartupUpdateMirrorSelectorTests
             client,
             probeTimeout: TimeSpan.FromMilliseconds(180),
             earlyExitGrace: TimeSpan.FromMilliseconds(50),
-            sampleBytes: sampleBytes);
+            sampleBytes: sampleBytes,
+            timeProvider: clock);
 
-        var result = await selector.RankCandidatesAsync([slowerPartial, fasterPartial], null, TestToken)
-            .WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        var rankTask = selector.RankCandidatesAsync([slowerPartial, fasterPartial], null, TestToken);
+        await Task.WhenAll(fasterBlocked.Task, slowerBlocked.Task).WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
+        Assert.False(rankTask.IsCompleted);
+
+        clock.Advance(TimeSpan.FromMilliseconds(180));
+        var result = await rankTask.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
 
         Assert.Equal([fasterPartial, slowerPartial], result.OrderedCandidates);
         Assert.All(result.Samples, s =>
@@ -199,7 +231,8 @@ public sealed class StartupUpdateMirrorSelectorTests
             client,
             probeTimeout: TimeSpan.FromSeconds(2),
             earlyExitGrace: TimeSpan.FromMilliseconds(200),
-            sampleBytes: sampleBytes);
+            sampleBytes: sampleBytes,
+            timeProvider: new ManualTimeProvider());
 
         var result = await selector.RankCandidatesAsync(
             [htmlChallenge, wrongLength, wrongRange, truncated, healthy],
@@ -237,7 +270,8 @@ public sealed class StartupUpdateMirrorSelectorTests
             client,
             probeTimeout: TimeSpan.FromSeconds(2),
             earlyExitGrace: TimeSpan.FromMilliseconds(50),
-            sampleBytes: sampleBytes);
+            sampleBytes: sampleBytes,
+            timeProvider: new ManualTimeProvider());
 
         var result = await selector.RankCandidatesAsync([deadMirror, noRangeMirror], fullPackageSize, TestToken);
 
@@ -301,7 +335,8 @@ public sealed class StartupUpdateMirrorSelectorTests
             client,
             probeTimeout: TimeSpan.FromSeconds(2),
             earlyExitGrace: TimeSpan.FromMilliseconds(50),
-            sampleBytes: sampleBytes);
+            sampleBytes: sampleBytes,
+            timeProvider: new ManualTimeProvider());
 
         var result = await selector.RankCandidatesAsync([flaky, healthy], 16384, TestToken);
 
@@ -358,7 +393,8 @@ public sealed class StartupUpdateMirrorSelectorTests
             client,
             probeTimeout: TimeSpan.FromSeconds(2),
             earlyExitGrace: TimeSpan.FromMilliseconds(150),
-            sampleBytes: sampleBytes);
+            sampleBytes: sampleBytes,
+            timeProvider: new ManualTimeProvider());
 
         var result = await selector.RankCandidatesAsync(
             [missingRange, nonBytesUnit, wrongEnd, healthy],
@@ -390,11 +426,12 @@ public sealed class StartupUpdateMirrorSelectorTests
             client,
             probeTimeout: TimeSpan.FromSeconds(10),
             earlyExitGrace: TimeSpan.FromSeconds(1),
-            sampleBytes: 4096);
+            sampleBytes: 4096,
+            timeProvider: new ManualTimeProvider());
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestToken);
         var task = selector.RankCandidatesAsync([m1, m2], 10000, cts.Token);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(3), TestToken);
+        await started.Task.WaitAsync(ManualTimeProvider.SafeWaitTimeout, TestToken);
         cts.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
@@ -417,7 +454,9 @@ public sealed class StartupUpdateMirrorSelectorTests
             responder(request, cancellationToken);
     }
 
-    private sealed class PartialThenBlockStream(byte[] initialChunk) : Stream
+    private sealed class PartialThenBlockStream(
+        byte[] initialChunk,
+        TaskCompletionSource? onBlocked = null) : Stream
     {
         private bool sentInitial;
         public override bool CanRead => true;
@@ -435,6 +474,7 @@ public sealed class StartupUpdateMirrorSelectorTests
                 initialChunk.AsMemory(0, n).CopyTo(buffer);
                 return n;
             }
+            onBlocked?.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return 0;
         }

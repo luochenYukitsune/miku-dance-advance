@@ -282,7 +282,7 @@ public sealed partial class EditorProjectWorkspace
         if (BeforeMaterialReloadCommitHook is { } beforeCommitHook)
             await beforeCommitHook().ConfigureAwait(false);
 
-        await editGate.WaitAsync(token);
+        await pluginCoordinator.WaitEditGateAsync(token);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -363,16 +363,14 @@ public sealed partial class EditorProjectWorkspace
                 portableUnbackedAccessories.ExceptWith(reloadedAccessoryIds);
 
             ProjectMetadata = candidateMetadata;
-            RecordHistory(new(
+            history.Record(new SessionStep(
                 session,
-                session,
-                true,
                 commitBeforeMappings,
                 SnapshotMappings(),
                 beforeMetadata,
                 candidateMetadata,
-                PreservePoseDrafts: true,
-                PreserveRenderBinding: false));
+                preservePoseDrafts: true,
+                preserveRenderBinding: false));
             MarkChanged(preservePoseDrafts: true, preserveRenderBinding: false);
             if (RenderEngine is EditorModernRenderEngine)
                 StartShaderPrewarm();
@@ -385,7 +383,7 @@ public sealed partial class EditorProjectWorkspace
         }
         finally
         {
-            editGate.Release();
+            pluginCoordinator.ReleaseEditGate();
         }
 
         int reloadedAccessoryCount = reloadedAccessoryIds?.Count ?? 0;

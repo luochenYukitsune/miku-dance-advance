@@ -448,16 +448,18 @@ public sealed class SceneActorClockTests
         editor.Advance(1, Token);
         Pose(editor, 8, 8, 8);
         using var scene = Pair();
+        var outsideHistory = new SceneOutsideParentHistory(scene);
         Guid a = scene.Actors[0].ObjectId, b = scene.Actors[1].ObjectId;
-        scene.SetOutsideParent(a, 0, b, 0, false, token: Token);
+        outsideHistory.SetOutsideParent(a, 0, b, 0, false, token: Token);
         Assert.Throws<InvalidOperationException>(() => scene.SetActorClock(a, .5, cancellationToken: Token));
         Assert.Single(scene.OutsideParents);
-        scene.RemoveOutsideParent(a, 0, Token);
+        outsideHistory.RemoveOutsideParent(a, 0, Token);
         scene.SetActorClock(a, .5, cancellationToken: Token);
-        Assert.Throws<InvalidOperationException>(() => scene.UndoOutsideParent(Token));
+        Assert.Throws<InvalidOperationException>(() => outsideHistory.Undo(Token));
         Assert.Empty(scene.OutsideParents);
         scene.ClearActorClock(a, Token);
-        Assert.True(scene.UndoOutsideParent(Token));
+        Assert.True(outsideHistory.Undo(Token));
+        Assert.Single(scene.OutsideParents);
     }
 
     [Fact]

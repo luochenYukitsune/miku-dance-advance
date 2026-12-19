@@ -24,10 +24,63 @@ public sealed partial class SceneAnimationSession
     public bool UsesSharedPhysicsWorld => sharedPhysicsFactory is not null && sharedWorld is not null;
     public long SharedPhysicsStepCount => UsesSharedPhysicsWorld ? sharedWorld!.StepCount : 0;
     private CharacterAnimationController.SharedPhysicsStatus? sharedStatus;
+    // Encapsulates deferred preview leaf state so every transition (working, commit, clear) goes through one owner.
+    private sealed class PreviewLeafState
+    {
+        private Dictionary<Guid, double> pending = [];
+        private Dictionary<Guid, double>? working;
+
+        public bool HasPending => pending.Count > 0;
+        public int PendingCount => pending.Count;
+        public bool IsWorking => working is not null;
+        public bool HasWorkingPending => working is { Count: > 0 };
+        public IReadOnlyDictionary<Guid, double> Pending => pending;
+
+        public bool TryGetPending(Guid objectId, out double frame) => pending.TryGetValue(objectId, out frame);
+
+        public WorkingScope BeginWorking()
+        {
+            if (working is not null)
+                throw new InvalidOperationException("Preview leaf working scope is already active.");
+            working = new(pending);
+            return new(this, working);
+        }
+
+        public void SetWorking(Guid objectId, double frame)
+        {
+            if (working is not null) working[objectId] = frame;
+        }
+
+        public void RemoveWorking(Guid objectId) => working?.Remove(objectId);
+
+        public void CommitWorking()
+        {
+            if (working is not null)
+            {
+                pending = working;
+                working = null;
+            }
+        }
+
+        public void Clear()
+        {
+            pending.Clear();
+            working = null;
+        }
+
+        public readonly struct WorkingScope(PreviewLeafState owner, Dictionary<Guid, double> working) : IDisposable
+        {
+            public void Dispose()
+            {
+                if (ReferenceEquals(owner.working, working))
+                    owner.working = null;
+            }
+        }
+    }
+
     // Only leaves skipped at a successful preview boundary are recorded. A later boundary
     // replaces their clock, so repeated unpublished advances never build a backlog.
-    private Dictionary<Guid, double> previewLeaves = [];
-    private Dictionary<Guid, double>? previewWorking;
+    private readonly PreviewLeafState previewLeaves = new();
     // Per-session observation seam for deterministic scheduler tests; never set by production.
     private Action<Guid>? PreviewLeafObserverForTesting = null;
 
@@ -60,11 +113,11 @@ public sealed partial class SceneAnimationSession
 
     private bool CanCompletePreviewLeavesInParallel(CancellationToken token, Entry[] source)
     {
-        if (token.CanBeCanceled || previewLeaves.Count < 2
+        if (token.CanBeCanceled || previewLeaves.PendingCount < 2
             || !AppContext.TryGetSwitch(ParallelPreviewSwitch, out bool enabled) || !enabled) return false;
         var controllers = new HashSet<CharacterAnimationController>();
         var models = new HashSet<PmxModel>();
-        foreach (var (id, _) in previewLeaves)
+        foreach (var (id, _) in previewLeaves.Pending)
         {
             var entry = source[Index(id)];
             if (entry.Controller is not { } controller || entry.Motion is not { } motion
@@ -76,7 +129,7 @@ public sealed partial class SceneAnimationSession
 
     private void CompletePreviewLeavesParallel(Entry[] next)
     {
-        var work = previewLeaves.Select(item => (Index: Index(item.Key), Id: item.Key, Frame: item.Value)).ToArray();
+        var work = previewLeaves.Pending.Select(item => (Index: Index(item.Key), Id: item.Key, Frame: item.Value)).ToArray();
         var poses = new (OriginalStyleScene Surface, OriginalOutlineData Outline)?[work.Length];
         var errors = new ExceptionDispatchInfo?[work.Length];
         int maximum = Math.Min(16, Math.Max(1, Environment.ProcessorCount));
@@ -112,7 +165,7 @@ public sealed partial class SceneAnimationSession
     private void CompletePreviewLeaves(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (previewLeaves.Count == 0) return;
+        if (!previewLeaves.HasPending) return;
         // Total wall time includes the child sampling, composition, and state-capture phases.
         using var totalMeasure = PoseEvaluationMetrics.Measure("preview.complete.total");
         var next = (Entry[])entries.Clone(); bool samplingStarted = false;
@@ -123,7 +176,7 @@ public sealed partial class SceneAnimationSession
                 samplingStarted = true;
                 CompletePreviewLeavesParallel(next);
             }
-            else foreach (var (id, frame) in previewLeaves)
+            else foreach (var (id, frame) in previewLeaves.Pending)
             {
                 token.ThrowIfCancellationRequested();
                 int index = Index(id); var entry = next[index]; var motion = entry.Motion!;
@@ -242,7 +295,7 @@ public sealed partial class SceneAnimationSession
             }
             // A partially sampled preview is not a publishable frame. Retain the last complete
             // frame for fault diagnostics; the first actual reader completes and composes it.
-            bool incomplete = previewWorking is { Count: > 0 };
+            bool incomplete = previewLeaves.HasWorkingPending;
             var composed = incomplete ? published : Compose(next, published);
             var nextStates = incomplete ? states : CaptureStates(next, frame);
             token.ThrowIfCancellationRequested();
@@ -253,7 +306,7 @@ public sealed partial class SceneAnimationSession
             foreach (var status in controlledStatuses) { status.LastStepCount = plan.Steps; status.IsFaulted = false; status.DiscardedSeconds = sharedStatus.DiscardedSeconds; }
             entries = next; published = composed; states = nextStates; PublishClock(frame, remainder);
             if (reset) previewLeaves.Clear();
-            else if (previewWorking is not null) previewLeaves = previewWorking;
+            else if (previewLeaves.IsWorking) previewLeaves.CommitWorking();
             ClearFault();
             return published;
         }
@@ -577,7 +630,7 @@ public sealed partial class SceneAnimationSession
         using var poses = new BoundaryPoses(source.Length, clock, activeParents.Length > 0);
         // A pure visual leaf supplies no input to this unpublished physical boundary.
         // Recompute this set at every clock: PMM can attach/detach actors mid-advance.
-        var requiredParents = (deferRigidSkinning || previewWorking is not null) && !initializing && !interactiveObjectId.HasValue
+        var requiredParents = (deferRigidSkinning || previewLeaves.IsWorking) && !initializing && !interactiveObjectId.HasValue
             ? topology.ParentObjectIds : null;
         if (coupledSoftBodies)
         {
@@ -711,11 +764,11 @@ public sealed partial class SceneAnimationSession
         if (deferRigidSkinning) return;
         if (item.DeferPreview)
         {
-            previewWorking![entry.Object.Id] = entry.MotionFrame(frame);
+            previewLeaves.SetWorking(entry.Object.Id, entry.MotionFrame(frame));
             return;
         }
         source[item.Index] = entry with { LocalFrame = completedFrame! };
-        previewWorking?.Remove(entry.Object.Id);
+        previewLeaves.RemoveWorking(entry.Object.Id);
     }
 
     private readonly record struct Phase1LevelWorkItem(
@@ -768,7 +821,7 @@ public sealed partial class SceneAnimationSession
     {
         double frame = clock.Frame;
         bool reset = clock.Reset;
-        bool physicalPreviewSwitchEnabled = previewWorking is not null && !deferRigidSkinning && !initializing && !reset
+        bool physicalPreviewSwitchEnabled = previewLeaves.IsWorking && !deferRigidSkinning && !initializing && !reset
             && requiredParents is not null && AppContext.TryGetSwitch(PhysicalPreviewSwitch, out bool enabled) && enabled;
         var levelWork = new List<Phase1LevelWorkItem>();
         for (int levelIndex = 0; levelIndex < topology.Levels.Length; levelIndex++)
@@ -804,7 +857,7 @@ public sealed partial class SceneAnimationSession
                     if (CanDeferVisualLeaf(entry, requiredParents, frame, frozen, attached, reset))
                     {
                         if (pmmControls is not null) controller.SetOutsideParents(null);
-                        if (previewWorking is not null) previewWorking[entry.Object.Id] = local;
+                        previewLeaves.SetWorking(entry.Object.Id, local);
                         continue;
                     }
                     if (frozen && !reset && !attached && !trackWindowChanged
@@ -816,7 +869,7 @@ public sealed partial class SceneAnimationSession
                             poses.BeforeParents[index] = null;
                             poses.HasBeforeParents[index] = true;
                         }
-                        if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
+                        if (!deferRigidSkinning) previewLeaves.RemoveWorking(entry.Object.Id);
                         continue;
                     }
                 }
@@ -901,7 +954,7 @@ public sealed partial class SceneAnimationSession
                             source[index] = entry with { LocalFrame = localFrame };
                         if (nonPhysicalAttachedOut[w] is { } attachedState)
                             poses.NonPhysicalAttachments![index] = attachedState;
-                        if (!deferRigidSkinning) previewWorking?.Remove(entry.Object.Id);
+                        if (!deferRigidSkinning) previewLeaves.RemoveWorking(entry.Object.Id);
                     }
                     else
                     {
@@ -986,7 +1039,7 @@ public sealed partial class SceneAnimationSession
                 {
                     if (completeFrames[w] is { } localFrame)
                         source[index] = source[index] with { LocalFrame = localFrame };
-                    if (!deferRigidSkinning) previewWorking?.Remove(source[index].Object.Id);
+                    if (!deferRigidSkinning) previewLeaves.RemoveWorking(source[index].Object.Id);
                 }
                 if (updatedOut[w]) updatedInPhase3[index] = true;
             }

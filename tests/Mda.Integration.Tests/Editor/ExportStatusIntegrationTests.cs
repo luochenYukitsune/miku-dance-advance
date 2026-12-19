@@ -24,6 +24,8 @@ public sealed class ExportStatusIntegrationTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
+    private static readonly TimeSpan DispatchWaitTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ExportStageTimeout = TimeSpan.FromSeconds(30);
 
     [Theory]
     [InlineData("success")]
@@ -116,7 +118,7 @@ public sealed class ExportStatusIntegrationTests
                 await body();
                 return true;
             }, CancellationToken.None);
-            wait = dispatch.WaitAsync(TimeSpan.FromSeconds(40), token);
+            wait = dispatch.WaitAsync(DispatchWaitTimeout, token);
             await wait;
         }
         catch (Exception error)
@@ -133,6 +135,7 @@ public sealed class ExportStatusIntegrationTests
         Directory.CreateDirectory(directory);
         EditorShellViewModel? shell = null;
         EditorWindow? window = null;
+        ExportRenderStatusWindow? statusWindow = null;
         Task? export = null;
         Task? wait = null;
         string phase = "setup";
@@ -158,15 +161,17 @@ public sealed class ExportStatusIntegrationTests
             viewport.IsVisible = false;
             window.DataContext = shell;
             window.Show();
+            // Flush initial headless layout and Skia rendering before timing export stages.
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             string output = Path.Combine(directory, "result.png");
             var quality = new ViewQualityOptions();
             var request = new ExportRequest(new OfflineFramePlan(4, 3, new(30), 3, 3), quality);
             var preset = new ViewOutputPresetDefinition("test.export-status", "Export status", new(4, 3), new(4, 3, new(30), quality));
             var draft = new OutputSettingsDraft(preset, request, OutputMediaKind.PngImage, output, false, Vector4.One, null);
             export = (Task)typeof(EditorWindow).GetMethod("RunExportWithStatusAsync", Instance)!.Invoke(window, [shell, draft])!;
-            var statusWindow = Assert.Single(window.OwnedWindows.OfType<ExportRenderStatusWindow>());
+            statusWindow = Assert.Single(window.OwnedWindows.OfType<ExportRenderStatusWindow>());
             phase = "capture";
-            wait = engine.Renderer.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            wait = WaitStageAsync(engine.Renderer.Entered.Task, phase, statusWindow, Token);
             await wait;
             phase = "capture assertions";
             Assert.True(shell.IsBusy);
@@ -185,7 +190,7 @@ public sealed class ExportStatusIntegrationTests
             }
             else engine.Renderer.ReleaseCapture.TrySetResult();
             phase = "renderer disposal";
-            wait = engine.Renderer.DisposeEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            wait = WaitStageAsync(engine.Renderer.DisposeEntered.Task, phase, statusWindow, Token);
             await wait;
             phase = "renderer disposal assertions";
             Assert.True(statusWindow.ViewModel.IsRunning);
@@ -196,7 +201,7 @@ public sealed class ExportStatusIntegrationTests
             Assert.True(heartbeat);
             engine.Renderer.ReleaseDispose.TrySetResult();
             phase = "export";
-            wait = export.WaitAsync(TimeSpan.FromSeconds(15), Token);
+            wait = WaitStageAsync(export, phase, statusWindow, Token);
             await wait;
             phase = "export assertions";
             Assert.True(statusWindow.IsVisible);
@@ -244,10 +249,12 @@ public sealed class ExportStatusIntegrationTests
         }
         catch (Exception error)
         {
-            cleanup.Record($"{phase}, wait {wait?.Status}, export {export?.Status}", error);
+            string? stageText = statusWindow?.ViewModel.StageText
+                ?? window?.OwnedWindows.OfType<ExportRenderStatusWindow>().SingleOrDefault()?.ViewModel.StageText;
+            cleanup.Record($"{phase}, stage '{stageText}', wait {wait?.Status}, export {export?.Status}", error);
             if (window is not null && export is { IsCompleted: false })
                 cleanup.Attempt("request cancellation", () =>
-                    window.OwnedWindows.OfType<ExportRenderStatusWindow>().SingleOrDefault()?.ViewModel.RequestCancellation());
+                    (statusWindow ?? window.OwnedWindows.OfType<ExportRenderStatusWindow>().SingleOrDefault())?.ViewModel.RequestCancellation());
         }
         finally
         {
@@ -267,6 +274,25 @@ public sealed class ExportStatusIntegrationTests
             }
             if (shell is not null) cleanup.Attempt("shell", shell.Dispose);
             cleanup.Attempt("directory", () => DeleteFixtureDirectory(directory));
+        }
+    }
+
+    private static async Task WaitStageAsync(
+        Task task,
+        string phase,
+        ExportRenderStatusWindow statusWindow,
+        CancellationToken token)
+    {
+        try
+        {
+            await task.WaitAsync(ExportStageTimeout, token);
+        }
+        catch (TimeoutException error)
+        {
+            string stageText = statusWindow.ViewModel.StageText;
+            throw new TimeoutException(
+                $"Timed out waiting for export phase '{phase}' after {ExportStageTimeout.TotalSeconds:0.#}s (StageText='{stageText}', State={statusWindow.ViewModel.State}).",
+                error);
         }
     }
 

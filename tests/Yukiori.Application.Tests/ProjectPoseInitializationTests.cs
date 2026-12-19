@@ -14,6 +14,7 @@ using Xunit;
 namespace Yukiori.Application.Tests;
 
 /// <summary>Numerical-owner probes verify orchestration; these do not claim visual or Bullet equivalence.</summary>
+[Collection("PreviewAppContextSwitches")]
 public sealed class ProjectPoseInitializationTests : IDisposable
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
