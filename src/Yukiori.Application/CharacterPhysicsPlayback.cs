@@ -123,16 +123,25 @@ public sealed class CharacterPhysicsPlayback : IDisposable
     /// </summary>
     public CharacterSample Advance(double frame, double elapsedSeconds, CharacterEvaluationOptions? options = null,
         ReadOnlySpan<CharacterBodyImpulse> impulses = default)
+        => Advance(frame, frame, elapsedSeconds, options, impulses);
+
+    /// <summary>
+    /// Advances the existing trajectory while keeping the monotonic source/timeline clock separate from
+    /// the clamped animation evaluation frame (e.g. when a motion transition is cancelled or shortened).
+    /// </summary>
+    internal CharacterSample Advance(double timelineFrame, double animationFrame, double elapsedSeconds,
+        CharacterEvaluationOptions? options = null, ReadOnlySpan<CharacterBodyImpulse> impulses = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        ValidateFrame(frame);
+        ValidateFrame(timelineFrame);
+        ValidateFrame(animationFrame);
         if (!double.IsFinite(elapsedSeconds) || elapsedSeconds < 0 || elapsedSeconds > 86400)
             throw new ArgumentOutOfRangeException(nameof(elapsedSeconds));
         if (IsFaulted) throw new InvalidOperationException("Physics playback failed; call ResetAt before advancing again.");
         if (CurrentFrame is not { } previousFrame) throw new InvalidOperationException("Call ResetAt before the first physics advance.");
-        if (frame < previousFrame) throw new ArgumentOutOfRangeException(nameof(frame), "A backwards seek must use ResetAt.");
+        if (timelineFrame < previousFrame) throw new ArgumentOutOfRangeException("frame", "A backwards seek must use ResetAt.");
         session.ValidateImpulses(impulses);
-        using var evaluation = animator.BeginPhysicsSample(frame, WithPhysicsState(options));
+        using var evaluation = animator.BeginPhysicsSample(animationFrame, WithPhysicsState(options));
         ValidatePose(evaluation.BeforePhysicsBoneWorldMatrices);
         try
         {
@@ -146,7 +155,7 @@ public sealed class CharacterPhysicsPlayback : IDisposable
             var worlds = session.Advance(elapsedSeconds, evaluation.BeforePhysicsBoneWorldMatrices, impulses, publishSoftTargets);
             ValidatePose(worlds);
             var sample = evaluation.Complete(worlds, reflectedBoneIndices);
-            CurrentFrame = frame;
+            CurrentFrame = timelineFrame;
             return sample;
         }
         catch
@@ -188,18 +197,19 @@ public sealed class CharacterPhysicsPlayback : IDisposable
     }
 
     /// <summary>Settles an independent rigid solver at its current fixed pose, completing and skinning only once.</summary>
-    internal CharacterSample StabilizeAt(double frame, int substeps, CharacterEvaluationOptions? options = null,
-        CancellationToken cancellationToken = default)
+    internal CharacterSample StabilizeAt(double timelineFrame, double animationFrame, int substeps,
+        CharacterEvaluationOptions? options = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        ValidateFrame(frame);
+        ValidateFrame(timelineFrame);
+        ValidateFrame(animationFrame);
         if (substeps is < 1 or > 240) throw new ArgumentOutOfRangeException(nameof(substeps));
         if (IsFaulted) throw new InvalidOperationException("Physics playback failed; call ResetAt before advancing again.");
-        if (CurrentFrame != frame) throw new InvalidOperationException("Pose initialization requires the current physics frame.");
+        if (CurrentFrame != timelineFrame) throw new InvalidOperationException("Pose initialization requires the current physics frame.");
         if (coupledModel is not null || CoupledSoftBodies is not null)
             throw new InvalidOperationException("Coupled soft bodies require per-step target preparation.");
         cancellationToken.ThrowIfCancellationRequested();
-        using var evaluation = animator.BeginPhysicsSample(frame, WithPhysicsState(options));
+        using var evaluation = animator.BeginPhysicsSample(animationFrame, WithPhysicsState(options));
         ValidatePose(evaluation.BeforePhysicsBoneWorldMatrices);
         try
         {

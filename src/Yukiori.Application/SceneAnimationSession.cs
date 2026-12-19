@@ -682,7 +682,7 @@ public sealed partial class SceneAnimationSession : IDisposable
         else
         {
             double seconds = ActorElapsed(controller, frame, elapsed);
-            pose = controller.Advance(local, seconds, motion.IkEnabled, motion.MorphsEnabled, applyImpulses: seconds > 0);
+            pose = controller.Advance(frame, seconds, motion.IkEnabled, motion.MorphsEnabled, applyImpulses: seconds > 0);
         }
         localFrame = LocalFrameIfPoseChanged(entry, pose);
         return localFrame is not null;
