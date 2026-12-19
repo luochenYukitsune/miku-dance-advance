@@ -99,6 +99,9 @@ public sealed partial class EditorProjectWorkspace
     internal WorkspaceSnapshot GetOrBuildWorkspaceSnapshot()
         => pluginCoordinator.GetOrBuildWorkspaceSnapshot();
 
+    internal Task<T> CaptureReadOnlyOnUiOwnerAsync<T>(Func<T> capture, CancellationToken cancellationToken = default)
+        => pluginCoordinator.CaptureReadOnlyOnUiOwnerAsync(capture, cancellationToken);
+
     internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(CancellationToken cancellationToken = default)
         => pluginCoordinator.CaptureWorkspaceSnapshotAsync(cancellationToken);
 
@@ -108,11 +111,40 @@ public sealed partial class EditorProjectWorkspace
     internal Task<SceneTracksSnapshot> CaptureSceneTracksAsync(CancellationToken cancellationToken = default)
         => pluginCoordinator.CaptureSceneTracksAsync(cancellationToken);
 
+    internal Task<WorkspaceSeekResult> SeekPlaybackAsync(
+        double frame,
+        bool runPhysicsPreRoll = true,
+        Action<Guid>? validateDocumentId = null,
+        CancellationToken cancellationToken = default)
+        => pluginCoordinator.SeekPlaybackAsync(frame, runPhysicsPreRoll, validateDocumentId, cancellationToken);
+
     internal Task<T> CaptureExportInputsAsync<T>(Func<T> capture, CancellationToken cancellationToken)
         => pluginCoordinator.CaptureExportInputsAsync(capture, cancellationToken);
 
     internal Task<T> ExecuteOnUiOwnerAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken = default)
         => pluginCoordinator.ExecuteOnUiOwnerAsync(work, cancellationToken);
+
+    internal int PluginEditRevision => pluginCoordinator.PluginEditRevision;
+    internal long HistoryVersion => history.Version;
+    internal long TopUndoEntryId => history.TopUndoEntryId;
+    internal long TopRedoEntryId => history.TopRedoEntryId;
+    internal void AttachActivePluginEditCommitObserver(Action<PluginEditCommitSnapshot> observer)
+        => pluginCoordinator.AttachActiveEditCommitObserver(observer);
+
+    internal Task<PluginEditRollbackStatus> TryRollbackCommittedPluginEditAsync(
+        PluginEditRollbackCheckpoint checkpoint,
+        Guid expectedDocumentId,
+        long expectedHistoryVersion,
+        long expectedTopUndoEntryId,
+        long expectedTopRedoEntryId,
+        CancellationToken cancellationToken = default)
+        => pluginCoordinator.TryRollbackCommittedEditAsync(
+            checkpoint,
+            expectedDocumentId,
+            expectedHistoryVersion,
+            expectedTopUndoEntryId,
+            expectedTopRedoEntryId,
+            cancellationToken);
 
     internal static SelectionSnapshot ApplySelectionUpdate(SelectionSnapshot current, SelectionUpdate update)
         => WorkspacePluginTransactionCoordinator.ApplySelectionUpdate(current, update);
@@ -253,6 +285,10 @@ public sealed partial class EditorProjectWorkspace
 
         public WorkspaceHistoryCheckpoint CaptureHistoryCheckpoint()
             => workspace.history.CaptureCheckpoint();
+
+        public long HistoryVersion => workspace.history.Version;
+        public long TopUndoEntryId => workspace.history.TopUndoEntryId;
+        public long TopRedoEntryId => workspace.history.TopRedoEntryId;
 
         public void RecordPluginHistory(PluginTransactionStep step)
             => workspace.history.Record(step);
