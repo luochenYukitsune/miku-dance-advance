@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Reflection;
 using Xunit;
 using Yukiori.Application.AssetCatalog;
 
@@ -264,5 +265,61 @@ public sealed class ManagedAssetVaultTests
         Assert.Equal(firstImport.Asset.AssetId, healedImport.Asset.AssetId);
         Assert.Equal(AssetDependencyStatus.Resolved, healedImport.Asset.Dependencies[0].Status);
         Assert.NotNull(healedImport.Asset.Dependencies[0].ExpectedDigest);
+    }
+
+    [Fact]
+    public void Group08_GetBlobPathsValidateFingerprintAndRejectDefaultIncompleteOrTraversalDigest()
+    {
+        using var ws = new TempCatalogWorkspace("vault-digest-validation");
+        var vault = new ManagedAssetVault(ws.CreateSubDirectory("vault"));
+        string validHex = new('a', 64);
+
+        // 1. Default uninitialized struct must fail validation with ArgumentException (not NullReferenceException / ArgumentOutOfRangeException).
+        Assert.Throws<ArgumentException>(() => vault.GetBlobRelativePath(default, ".pmx"));
+        Assert.Throws<ArgumentException>(() => vault.GetBlobFullPath(default, ".pmx"));
+
+        // 2. Partially initialized structs missing Algorithm or Digest must be rejected.
+        var missingAlgorithm = new AssetContentFingerprint { Digest = validHex };
+        Assert.Throws<ArgumentException>(() => vault.GetBlobRelativePath(missingAlgorithm, ".pmx"));
+        Assert.Throws<ArgumentException>(() => vault.GetBlobFullPath(missingAlgorithm, ".pmx"));
+
+        var missingDigest = new AssetContentFingerprint { Algorithm = AssetContentFingerprint.Sha256Algorithm };
+        Assert.Throws<ArgumentException>(() => vault.GetBlobRelativePath(missingDigest, ".pmx"));
+        Assert.Throws<ArgumentException>(() => vault.GetBlobFullPath(missingDigest, ".pmx"));
+
+        // 3. Corrupted/malicious backing fields containing path separators, "..", uppercase hex, wrong length, or unknown algorithm must be rejected.
+        (string? Algorithm, string? Digest)[] maliciousCases =
+        [
+            (AssetContentFingerprint.Sha256Algorithm, "../../escape"),
+            (AssetContentFingerprint.Sha256Algorithm, "aa/../../outside"),
+            (AssetContentFingerprint.Sha256Algorithm, "..\\..\\escape"),
+            (AssetContentFingerprint.Sha256Algorithm, "ab"),
+            (AssetContentFingerprint.Sha256Algorithm, new string('A', 64)),
+            ("md5", validHex),
+            (null, "../../escape")
+        ];
+
+        foreach ((string? alg, string? rawDigest) in maliciousCases)
+        {
+            AssetContentFingerprint forged = ForgeFingerprint(alg, 16, rawDigest);
+            Assert.Throws<ArgumentException>(() => vault.GetBlobRelativePath(forged, ".pmx"));
+            Assert.Throws<ArgumentException>(() => vault.GetBlobFullPath(forged, ".pmx"));
+        }
+
+        // 4. Valid 64-char lowercase SHA-256 fingerprint produces canonical relative & contained full path.
+        AssetContentFingerprint valid = AssetContentFingerprint.CreateSha256(16, validHex);
+        Assert.Equal($"blobs/aa/{validHex}.pmx", vault.GetBlobRelativePath(valid, ".pmx"));
+        string fullPath = vault.GetBlobFullPath(valid, ".pmx");
+        Assert.True(AssetCatalogFileSystem.IsPathWithinRoot(vault.BlobsDirectory, fullPath));
+    }
+
+    private static AssetContentFingerprint ForgeFingerprint(string? algorithm, long length, string? digest)
+    {
+        object boxed = default(AssetContentFingerprint);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(AssetContentFingerprint).GetField("algorithm", flags)!.SetValue(boxed, algorithm);
+        typeof(AssetContentFingerprint).GetField("length", flags)!.SetValue(boxed, length);
+        typeof(AssetContentFingerprint).GetField("digest", flags)!.SetValue(boxed, digest);
+        return (AssetContentFingerprint)boxed;
     }
 }

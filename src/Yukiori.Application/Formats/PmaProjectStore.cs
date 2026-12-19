@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Buffers;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -270,6 +271,7 @@ public static partial class PmaProjectStore
             ".pmc" => PmaPackageKind.Classic,
             _ => throw new ArgumentException("Native projects require a .pma or .pmc extension.", nameof(path))
         };
+        options ??= new(); options.Validate(); cancellationToken.ThrowIfCancellationRequested();
         using var input = File.OpenRead(PackagePath(path, kind));
         return InspectPackageMetadata(input, options, cancellationToken, kind);
     }
@@ -287,22 +289,77 @@ public static partial class PmaProjectStore
         if (!archiveStream.CanRead)
             throw new ArgumentException("Archive stream must be readable.", nameof(archiveStream));
         options ??= new(); options.Validate(); cancellationToken.ThrowIfCancellationRequested();
-        if (archiveStream.CanSeek && archiveStream.Length > options.MaxPackageBytes)
-            throw new InvalidDataException("PMA package exceeds its input budget.");
-        using var zip = new ZipArchive(archiveStream, ZipArchiveMode.Read, leaveOpen: true);
-        Manifest manifest = ValidateArchive(zip, options, cancellationToken, kind, verifyBlobDigests: false);
-        string[] modelSources = manifest.Models
-            .Select(m => m.OriginalSourcePath)
-            .Where(p => !string.IsNullOrWhiteSpace(p))
-            .ToArray();
-        return new PmaPackageMetadataSummary(
-            manifest.Format,
-            manifest.Version,
-            manifest.ProjectSchema,
-            manifest.ProjectId,
-            manifest.Producer,
-            manifest.Files.Length,
-            modelSources);
+        Stream zipInput = archiveStream;
+        MemoryStream? bufferedStream = null;
+        try
+        {
+            if (archiveStream.CanSeek)
+            {
+                if (archiveStream.Length > options.MaxPackageBytes)
+                    throw new InvalidDataException("PMA package exceeds its input budget.");
+            }
+            else
+            {
+                bufferedStream = BufferArchiveStreamBounded(archiveStream, options.MaxPackageBytes, cancellationToken);
+                zipInput = bufferedStream;
+            }
+
+            using var zip = new ZipArchive(zipInput, ZipArchiveMode.Read, leaveOpen: true);
+            Manifest manifest = ValidateArchive(zip, options, cancellationToken, kind, verifyBlobDigests: false);
+            string[] modelSources = manifest.Models
+                .Select(m => m.OriginalSourcePath)
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .ToArray();
+            return new PmaPackageMetadataSummary(
+                manifest.Format,
+                manifest.Version,
+                manifest.ProjectSchema,
+                manifest.ProjectId,
+                manifest.Producer,
+                manifest.Files.Length,
+                modelSources);
+        }
+        finally
+        {
+            bufferedStream?.Dispose();
+        }
+    }
+
+    private static MemoryStream BufferArchiveStreamBounded(Stream source, long maxPackageBytes, CancellationToken cancellationToken)
+    {
+        long maxBufferedBytes = Math.Min(maxPackageBytes, Array.MaxLength);
+        int initialCapacity = (int)Math.Min(maxBufferedBytes, 64 * 1024);
+        var buffered = new MemoryStream(initialCapacity);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            long totalRead = 0;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                long remaining = maxBufferedBytes - totalRead;
+                int toRead = (int)Math.Min(buffer.Length, remaining + 1);
+                int read = source.Read(buffer, 0, toRead);
+                if (read == 0)
+                    break;
+                totalRead = checked(totalRead + read);
+                if (totalRead > maxBufferedBytes)
+                    throw new InvalidDataException("PMA package exceeds its input budget.");
+                cancellationToken.ThrowIfCancellationRequested();
+                buffered.Write(buffer, 0, read);
+            }
+            buffered.Position = 0;
+            return buffered;
+        }
+        catch
+        {
+            buffered.Dispose();
+            throw;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     internal static PmaLoadedProject Load(string path, string cacheDirectory,

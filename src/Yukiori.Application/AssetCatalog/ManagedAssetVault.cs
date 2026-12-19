@@ -42,6 +42,13 @@ public sealed class ManagedAssetVault
 
     public string GetBlobRelativePath(AssetContentFingerprint digest, string extension)
     {
+        digest.Validate();
+        if (!string.Equals(digest.Algorithm, AssetContentFingerprint.Sha256Algorithm, StringComparison.Ordinal)
+            || !AssetContentFingerprint.IsValidSha256Hex(digest.Digest))
+        {
+            throw new ArgumentException("Managed vault blob digest must be a valid 64-character lowercase SHA-256 hex fingerprint.", nameof(digest));
+        }
+
         string normalizedExt = NormalizeBlobExtension(extension);
         string prefix = digest.Digest[..2];
         return $"{BlobsDirectoryName}/{prefix}/{digest.Digest}{normalizedExt}";
@@ -50,7 +57,10 @@ public sealed class ManagedAssetVault
     public string GetBlobFullPath(AssetContentFingerprint digest, string extension)
     {
         string rel = GetBlobRelativePath(digest, extension);
-        return Path.Combine(VaultDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
+        string fullPath = Path.Combine(VaultDirectory, rel.Replace('/', Path.DirectorySeparatorChar));
+        if (!AssetCatalogFileSystem.IsPathWithinRoot(BlobsDirectory, fullPath))
+            throw new AssetCatalogSecurityException("Resolved vault blob path escaped the managed blobs directory.", fullPath);
+        return fullPath;
     }
 
     /// <summary>
