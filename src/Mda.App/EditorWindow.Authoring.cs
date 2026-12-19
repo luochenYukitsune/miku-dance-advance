@@ -43,15 +43,30 @@ public partial class EditorWindow
 
     private async void ShowAbout(object? sender, RoutedEventArgs args) =>
         await new EditorAboutWindow().ShowDialog(this);
-    private async void ShowShortcuts(object? sender, RoutedEventArgs args) =>
-        await EditorDialogs.ChooseAsync(this, Text("快捷键"),
-            "Ctrl+N — " + Text("新建工程") + "\nCtrl+O — " + Text("打开工程…") + "\nCtrl+S — " + Text("保存工程")
-            + "\nCtrl+Shift+S — " + Text("另存为…") + "\nCtrl+Z / Ctrl+Y — " + Text("撤销") + " / " + Text("重做")
-            + "\nEnter / K — " + Text("登记骨骼关键帧（视口焦点）")
-            + "\n" + Text("Mda.Text.Shortcuts.Playback") + "\n" + Text("Mda.Text.Shortcuts.Timeline")
-            + "\n" + Text("Mda.Text.Ux.Shortcuts.Gizmo") + "\n" + Text("Mda.Text.Shortcuts.Keyframes")
-            + "\n" + Text("Mda.Text.Shortcuts.Slider")
-            + "\nEsc — " + Text("取消"), [Text("关闭")]);
+    internal static (string Title, string Body) BuildShortcutsGuide() => (
+        Text("Mda.Text.b6e77060db53"),
+        string.Join('\n',
+            "Ctrl+N — " + Text("新建工程"),
+            "Ctrl+O — " + Text("打开工程…"),
+            "Ctrl+S — " + Text("保存工程"),
+            "Ctrl+Shift+S — " + Text("另存为…"),
+            "Ctrl+Z / Ctrl+Y — " + Text("撤销") + " / " + Text("重做"),
+            Text("Mda.Text.Shortcuts.RegisterKeyframe"),
+            Text("Mda.Text.Shortcuts.Playback"),
+            Text("Mda.Text.Shortcuts.Timeline"),
+            Text("Mda.Text.Ux.Shortcuts.Gizmo"),
+            Text("Mda.Text.Shortcuts.Keyframes"),
+            Text("Mda.Text.Shortcuts.ViewportMouse"),
+            Text("Mda.Text.Shortcuts.CameraPilot"),
+            Text("Mda.Text.Shortcuts.TimelineEscape"),
+            Text("Mda.Text.Shortcuts.ClassicEffects"),
+            Text("Mda.Text.Shortcuts.Slider")));
+
+    private async void ShowShortcuts(object? sender, RoutedEventArgs args)
+    {
+        var (title, body) = BuildShortcutsGuide();
+        await EditorDialogs.ChooseAsync(this, title, body, [Text("关闭")]);
+    }
 
     private async void OpenPreviewSettings(object? sender, RoutedEventArgs args) => await OpenPreviewSettingsAsync(this);
 

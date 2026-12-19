@@ -111,13 +111,11 @@ public partial class EditorWindow
             (Key.Z, true, true) => shell.RedoCommand, (Key.Z, true, false) => shell.UndoCommand,
             (Key.Y, true, _) => shell.RedoCommand,
             (Key.Enter or Key.K, false, false) when fromViewport && pilotingCamera
-                => shell.SceneInspector.RegisterCameraKeyframeCommand,
-            (Key.Enter or Key.K, false, false) when shell.IsCameraInspector && (fromViewport || FocusManager?.GetFocusedElement() == SceneFrameTimeline)
-                => shell.SceneInspector.RegisterCameraKeyframeCommand,
-            (Key.Enter or Key.K, false, false) when shell.IsLightInspector && shell.SceneInspector.ShowsPrimaryLightTrack
-                && (fromViewport || FocusManager?.GetFocusedElement() == SceneFrameTimeline) => shell.SceneInspector.RegisterLightKeyframeCommand,
-            (Key.Enter or Key.K, false, false) when shell.IsAnimationInspector && (fromViewport || FocusManager?.GetFocusedElement() == FrameTimeline)
-                => shell.Animation.IsMorphSelected ? shell.Animation.RegisterKeyframeCommand : shell.Animation.RegisterPoseCommand,
+                => shell.ResolveRegisterKeyframeCommand(pilotingCamera: true),
+            (Key.Enter or Key.K, false, false) when fromViewport
+                || (shell.IsCameraInspector || shell.IsLightInspector) && FocusManager?.GetFocusedElement() == SceneFrameTimeline
+                || shell.IsAnimationInspector && FocusManager?.GetFocusedElement() == FrameTimeline
+                => shell.ResolveRegisterKeyframeCommand(),
             (Key.Space, false, false) when modifiers == KeyModifiers.None && (fromViewport || !IsEditableTextFocused() && !IsButtonActionFocused()) => shell.PlayCommand,
             (Key.Left, false, false) when allowFrameNavigation => shell.PreviousFrameCommand,
             (Key.Right, false, false) when allowFrameNavigation => shell.NextFrameCommand,

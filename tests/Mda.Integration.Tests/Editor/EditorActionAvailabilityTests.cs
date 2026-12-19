@@ -252,6 +252,207 @@ public sealed class EditorActionAvailabilityTests : IAsyncDisposable
         return true;
     }, TestContext.Current.CancellationToken);
 
+    [Fact]
+    public async Task WindowTitleTracksProjectNameDirtyStateSaveNewAndLanguageSwitch() => await session.Dispatch(() =>
+    {
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        string scratch = Path.Combine(MdaWorkRoot.Path("editor/ux-title-guidance-filedrop/title"), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(scratch);
+        using var shell = new EditorShellViewModel();
+        shell.Workspace.PackageCacheDirectory = Path.Combine(scratch, "cache");
+        var window = ShowEditor(shell);
+        try
+        {
+            EditorLocalization.SetLanguage("zh-CN");
+            Flush(window);
+            Assert.Equal("未命名工程 — MDA · MikuDance Advance", shell.WindowTitle);
+            Assert.Equal(shell.WindowTitle, window.Title);
+
+            EditorLocalization.SetLanguage("en");
+            Flush(window);
+            Assert.Equal("Untitled Project — MDA · MikuDance Advance", shell.WindowTitle);
+            Assert.Equal(shell.WindowTitle, window.Title);
+
+            EditorLocalization.SetLanguage("ja");
+            Flush(window);
+            Assert.Equal("無題のプロジェクト — MDA · MikuDance Advance", shell.WindowTitle);
+            Assert.Equal(shell.WindowTitle, window.Title);
+
+            EditorLocalization.SetLanguage("zh-CN");
+            string modelPath = Path.Combine(scratch, "title-model.pmx");
+            var model = MorphApplicationTests.Model([]);
+            File.WriteAllBytes(modelPath, PmxWriter.ToBytes(model));
+            shell.Workspace.AddModel(modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath), ModelRole.Character);
+            Flush(window);
+            Assert.Equal("未命名工程 * — MDA · MikuDance Advance", window.Title);
+
+            string savedPath = Path.Combine(scratch, "demo-scene.pma");
+            shell.Workspace.Save(savedPath, TestContext.Current.CancellationToken);
+            Flush(window);
+            Assert.Equal("demo-scene.pma — MDA · MikuDance Advance", window.Title);
+
+            shell.Browser.SelectedBoneIndex = 0;
+            shell.Animation.PositionX = 1.5m;
+            Flush(window);
+            Assert.Equal("demo-scene.pma * — MDA · MikuDance Advance", window.Title);
+
+            shell.Workspace.New();
+            Flush(window);
+            Assert.Equal("未命名工程 — MDA · MikuDance Advance", window.Title);
+
+            shell.Workspace.Open(savedPath, TestContext.Current.CancellationToken);
+            Flush(window);
+            Assert.Equal("demo-scene.pma — MDA · MikuDance Advance", window.Title);
+        }
+        finally
+        {
+            CloseEditor(window);
+            EditorLocalization.SetLanguage(previousLanguage);
+            if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true);
+        }
+        return true;
+    }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task RegisterKeyframeMenuRoutesAcrossAllFourContextsAndEditMenuDeletesKeyframes() => await session.Dispatch(() =>
+    {
+        using var shell = new EditorShellViewModel();
+        var window = ShowEditor(shell);
+        try
+        {
+            string path = Path.Combine(AppContext.BaseDirectory, "menu-routing-test.pmx");
+            var model = MorphApplicationTests.Model([MorphApplicationTests.Position("smile", Vector3.UnitY)]);
+            Guid actorId = shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path), ModelRole.Character);
+            Flush(window);
+
+            var motionMenu = window.FindControl<MenuItem>("MotionMenuItem")!;
+            var editMenu = window.FindControl<MenuItem>("EditMenuItem")!;
+            var registerMenu = window.FindControl<MenuItem>("RegisterKeyframeMenuItem")!;
+            var deleteMenu = window.FindControl<MenuItem>("DeleteKeyframesMenuItem")!;
+            Assert.Same(shell.RegisterKeyframeCommand, registerMenu.Command);
+            Assert.Equal(KeyGesture.Parse("Enter"), registerMenu.InputGesture);
+            Assert.Same(shell.Animation.DeleteKeyframesCommand, deleteMenu.Command);
+            Assert.Equal(KeyGesture.Parse("Delete"), deleteMenu.InputGesture);
+
+            bool IsMenuItemEnabledWhenOpened(MenuItem parent, MenuItem item)
+            {
+                parent.Open();
+                Flush(window);
+                bool enabled = item.IsEffectivelyEnabled;
+                parent.Close();
+                Flush(window);
+                return enabled;
+            }
+
+            // 1. Bone pose draft stays enabled even when bone selection is cleared.
+            shell.Browser.HierarchyTab = 0;
+            shell.Browser.SelectedBoneIndex = 0;
+            shell.Animation.PositionX = 2m;
+            shell.Browser.SelectedBoneIndex = null;
+            Flush(window);
+            Assert.False(shell.Animation.RegisterKeyframeCommand.CanExecute(null));
+            Assert.True(shell.RegisterKeyframeCommand.CanExecute(null));
+            Assert.True(IsMenuItemEnabledWhenOpened(motionMenu, registerMenu));
+            registerMenu.Command!.Execute(null);
+            Flush(window);
+            Assert.Contains(shell.Workspace.Motions.Single(m => m.ObjectId == actorId).Motion.BoneKeyframes, k => k.Frame == 0);
+
+            // Delete Keyframes menu item in Edit menu disables when selection is cleared, activates on selection, and deletes the keyframe.
+            shell.Animation.ClearTimelineSelectionCommand.Execute(null);
+            Flush(window);
+            Assert.False(IsMenuItemEnabledWhenOpened(editMenu, deleteMenu));
+            shell.Animation.SelectTimelineKeys([KeyframeAddress.Bone(model.Bones[0].Name, 0)]);
+            Flush(window);
+            Assert.True(IsMenuItemEnabledWhenOpened(editMenu, deleteMenu));
+            deleteMenu.Command!.Execute(null);
+            Flush(window);
+            Assert.Empty(shell.Workspace.Motions.Single(m => m.ObjectId == actorId).Motion.BoneKeyframes);
+
+            // 2. Morph context routes to Animation.RegisterKeyframeCommand.
+            shell.Browser.HierarchyTab = 1;
+            shell.Browser.SelectedMorphIndex = 0;
+            shell.Animation.MorphWeight = 0.75m;
+            Flush(window);
+            Assert.True(IsMenuItemEnabledWhenOpened(motionMenu, registerMenu));
+            registerMenu.Command.Execute(null);
+            Flush(window);
+            var morphKey = Assert.Single(shell.Workspace.Motions.Single(m => m.ObjectId == actorId).Motion.MorphKeyframes);
+            Assert.Equal("smile", morphKey.MorphName);
+            Assert.Equal(0.75f, morphKey.Weight, 3);
+
+            // 3. Camera context routes to SceneInspector.RegisterCameraKeyframeCommand.
+            shell.SceneSelectionIndex = 1;
+            shell.CurrentFrame = 5;
+            Flush(window);
+            Assert.False(shell.Animation.RegisterKeyframeCommand.CanExecute(null));
+            Assert.True(IsMenuItemEnabledWhenOpened(motionMenu, registerMenu));
+            registerMenu.Command.Execute(null);
+            Flush(window);
+            Assert.Contains(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!.Motion.CameraKeyframes, k => k.Frame == 5);
+
+            // 4. Primary light context routes to SceneInspector.RegisterLightKeyframeCommand.
+            shell.SceneSelectionIndex = 2;
+            shell.CurrentFrame = 7;
+            Flush(window);
+            Assert.True(shell.SceneInspector.ShowsPrimaryLightTrack);
+            Assert.False(shell.Animation.RegisterKeyframeCommand.CanExecute(null));
+            Assert.True(IsMenuItemEnabledWhenOpened(motionMenu, registerMenu));
+            registerMenu.Command.Execute(null);
+            Flush(window);
+            Assert.Contains(shell.Workspace.Session.CaptureAuthoredContent().SceneMotion!.Motion.LightKeyframes, k => k.Frame == 7);
+
+            // World context has no keyframe track -> disabled.
+            shell.SceneSelectionIndex = 0;
+            Flush(window);
+            Assert.False(IsMenuItemEnabledWhenOpened(motionMenu, registerMenu));
+        }
+        finally { CloseEditor(window); }
+        return true;
+    }, TestContext.Current.CancellationToken);
+
+    [Theory]
+    [InlineData("zh-CN", "使用指南", "Esc", "双击", "Ctrl+Shift+E", "视口鼠标")]
+    [InlineData("en", "User Guide", "Esc", "double-click", "Ctrl+Shift+E", "Viewport mouse")]
+    [InlineData("ja", "使い方ガイド", "Esc", "ダブルクリック", "Ctrl+Shift+E", "ビューポート操作")]
+    public async Task ShortcutsGuideAndUpdatedDirectionalCopyAreConsistentAcrossLanguages(
+        string language, string expectedTitle, string escToken, string doubleClickToken, string classicShortcut, string viewportMouseToken)
+        => await session.Dispatch(() =>
+        {
+            string previous = EditorLocalization.CurrentLanguage;
+            try
+            {
+                EditorLocalization.SetLanguage(language);
+                var (title, body) = EditorWindow.BuildShortcutsGuide();
+                Assert.Equal(expectedTitle, title);
+                Assert.Contains(escToken, body);
+                Assert.Contains(doubleClickToken, body);
+                Assert.Contains(classicShortcut, body);
+                Assert.Contains(viewportMouseToken, body);
+                Assert.DoesNotContain("Mda.Text.", title);
+                Assert.DoesNotContain("Mda.Text.", body);
+
+                string animPrompt = EditorLocalization.Text("Mda.Text.93278e57bd0f");
+                string timelineEmpty = EditorLocalization.Text("Mda.Text.Context.Timeline.EmptyNoChannel");
+                string lightPrompt = EditorLocalization.Text("Mda.Text.23802db1ff96");
+                string boneParentMsg = EditorLocalization.Text("Mda.Text.0a47c908ecc0");
+                string boneInvalidMsg = EditorLocalization.Text("Mda.Text.0d69b51a5939");
+
+                foreach (string value in new[] { animPrompt, timelineEmpty, lightPrompt })
+                {
+                    Assert.DoesNotContain("左侧", value);
+                    Assert.DoesNotContain("on the left", value, StringComparison.OrdinalIgnoreCase);
+                    Assert.DoesNotContain("左側", value);
+                }
+                foreach (string value in new[] { boneParentMsg, boneInvalidMsg })
+                {
+                    Assert.DoesNotContain("右侧", value);
+                    Assert.DoesNotContain("右側の", value);
+                }
+            }
+            finally { EditorLocalization.SetLanguage(previous); }
+            return true;
+        }, TestContext.Current.CancellationToken);
+
     private static bool PressEditorKey(EditorWindow window, Key key, bool native, KeyModifiers modifiers = KeyModifiers.None) =>
         (bool)typeof(EditorWindow).GetMethod("ExecuteEditorKey", BindingFlags.NonPublic | BindingFlags.Instance)!
             .Invoke(window, [key, modifiers, native])!;
