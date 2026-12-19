@@ -104,6 +104,16 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal(0f, m.GetProperty("rotation")[2].GetSingle(), 1e-5f);
         Assert.Equal(halfSqrt2, m.GetProperty("rotation")[3].GetSingle(), 1e-5f);
         Assert.Equal(2.5f, m.GetProperty("scale").GetSingle(), 1e-5f);
+
+        // Final observable check on live workspace session + Undo restoration.
+        EditableSceneObject liveObj = Assert.Single(harness.Workspace.Session!.Objects);
+        Assert.Equal(addedId, liveObj.Id);
+        Assert.Equal(new Vector3(1.5f, 2.25f, -3.5f), liveObj.Position);
+        Assert.Equal(2.5f, liveObj.Scale, 1e-5f);
+        Assert.True(harness.Workspace.Undo());
+        Assert.Null(harness.Workspace.Session);
+        Assert.True(harness.Workspace.Redo());
+        Assert.Equal(addedId, Assert.Single(harness.Workspace.Session!.Objects).Id);
     }
 
     [Fact]
@@ -614,6 +624,17 @@ public sealed class HostCommandSixDomainsTests : IDisposable
                 frames = new[] { 30u }
             }));
         Assert.True(rmRes.Succeeded, rmRes.Error?.ToString());
+        using (JsonDocument rmDoc = JsonDocument.Parse(rmRes.ResultJson!))
+            Assert.Equal(1, rmDoc.RootElement.GetProperty("removedCount").GetInt32());
+
+        // Final observable check: seek to frame 30 and verify evaluated bone pose returned to frame-0 pose,
+        // then Undo restores frame 30 and re-seeking evaluates the exact translation (1.25, 2.5, -0.75).
+        await harness.SubmitAsync("cmd-motion-seek-30-after-rm", MotionCommandHandler.SeekCommand,
+            JsonSerializer.Serialize(new { frame = 30d, runPhysicsPreRoll = false }));
+        BoneSnapshot rootAfterRm = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models).Bones.Single(b => b.Name == "root");
+        Assert.Equal(0f, rootAfterRm.CurrentTranslation.X, 1e-4f);
+        Assert.Equal(0f, rootAfterRm.CurrentTranslation.Y, 1e-4f);
+        Assert.Equal(0f, rootAfterRm.CurrentTranslation.Z, 1e-4f);
 
         CommandResultEnvelope getAfterRm = await harness.SubmitAsync(
             "cmd-motion-get-2",
@@ -625,6 +646,14 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             Assert.Equal(1, doc.RootElement.GetProperty("boneKeyframeCount").GetInt32());
             Assert.Equal(0u, doc.RootElement.GetProperty("boneKeyframes")[0].GetProperty("frame").GetUInt32());
         }
+
+        Assert.True(harness.Workspace.Undo());
+        await harness.SubmitAsync("cmd-motion-seek-30-after-undo", MotionCommandHandler.SeekCommand,
+            JsonSerializer.Serialize(new { frame = 30d, runPhysicsPreRoll = false }));
+        BoneSnapshot rootAfterUndo = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models).Bones.Single(b => b.Name == "root");
+        Assert.Equal(1.25f, rootAfterUndo.CurrentTranslation.X, 1e-4f);
+        Assert.Equal(2.5f, rootAfterUndo.CurrentTranslation.Y, 1e-4f);
+        Assert.Equal(-0.75f, rootAfterUndo.CurrentTranslation.Z, 1e-4f);
     }
 
     [Fact]
@@ -656,11 +685,19 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             Assert.Equal(0.625f, mk.GetProperty("weight").GetSingle(), 1e-5f);
         }
 
+        // Final observable check: seeking to frame 15 evaluates exact morph weight 0.625.
+        await harness.SubmitAsync("cmd-morph-seek-15", MotionCommandHandler.SeekCommand,
+            JsonSerializer.Serialize(new { frame = 15d, runPhysicsPreRoll = false }));
+        MorphSnapshot morphAt15 = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models).Morphs.Single(m => m.Name == "smile");
+        Assert.Equal(0.625f, morphAt15.CurrentWeight, 1e-4f);
+
         CommandResultEnvelope rmRes = await harness.SubmitAsync(
             "cmd-morph-rm",
             MotionCommandHandler.MorphRemoveCommand,
             JsonSerializer.Serialize(new { objectId = modelId, morphName = "smile", frames = new[] { 15u } }));
         Assert.True(rmRes.Succeeded, rmRes.Error?.ToString());
+        using (JsonDocument rmDoc = JsonDocument.Parse(rmRes.ResultJson!))
+            Assert.Equal(1, rmDoc.RootElement.GetProperty("removedCount").GetInt32());
 
         CommandResultEnvelope getAfter = await harness.SubmitAsync(
             "cmd-morph-get-2",
@@ -668,6 +705,78 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             JsonSerializer.Serialize(new { objectId = modelId }));
         using (JsonDocument doc = JsonDocument.Parse(getAfter.ResultJson!))
             Assert.Equal(0, doc.RootElement.GetProperty("morphKeyframeCount").GetInt32());
+        Assert.Equal(0f, Assert.Single((await harness.CaptureSnapshotAsync()).Scene.Models).Morphs.Single(m => m.Name == "smile").CurrentWeight, 1e-4f);
+    }
+
+    [Fact]
+    public async Task Motion_BoneAndMorphRemove_WithDuplicateFrames_ReportsActualRemovedCountAndUndoRestores()
+    {
+        using var harness = CreateHarness();
+        Guid modelId = await harness.AddModelAsync(WriteRiggedPmx("dup-rm.pmx"));
+
+        await harness.SubmitAsync(
+            "cmd-dup-bone-set",
+            MotionCommandHandler.BoneSetCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                keyframes = new object[]
+                {
+                    new { boneName = "root", frame = 0u, translation = new[] { 0f, 0f, 0f } },
+                    new { boneName = "root", frame = 30u, translation = new[] { 3f, 0f, 0f } }
+                }
+            }));
+
+        CommandResultEnvelope boneRm = await harness.SubmitAsync(
+            "cmd-dup-bone-rm",
+            MotionCommandHandler.BoneRemoveCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                boneName = "root",
+                frames = new[] { 30u, 30u, 30u }
+            }));
+        Assert.True(boneRm.Succeeded, boneRm.Error?.ToString());
+        using (JsonDocument doc = JsonDocument.Parse(boneRm.ResultJson!))
+            Assert.Equal(1, doc.RootElement.GetProperty("removedCount").GetInt32());
+
+        WorkspaceSnapshot snapAfterBoneRm = await harness.CaptureSnapshotAsync();
+        Assert.Equal(1, Assert.Single(snapAfterBoneRm.Scene.Models).Bones.Single(b => b.Name == "root").KeyframeCount);
+        Assert.True(harness.Workspace.Undo());
+        WorkspaceSnapshot snapAfterBoneUndo = await harness.CaptureSnapshotAsync();
+        Assert.Equal(2, Assert.Single(snapAfterBoneUndo.Scene.Models).Bones.Single(b => b.Name == "root").KeyframeCount);
+
+        await harness.SubmitAsync(
+            "cmd-dup-morph-set",
+            MotionCommandHandler.MorphSetCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                keyframes = new object[]
+                {
+                    new { morphName = "smile", frame = 10u, weight = 0.25f },
+                    new { morphName = "smile", frame = 20u, weight = 0.75f }
+                }
+            }));
+
+        CommandResultEnvelope morphRm = await harness.SubmitAsync(
+            "cmd-dup-morph-rm",
+            MotionCommandHandler.MorphRemoveCommand,
+            JsonSerializer.Serialize(new
+            {
+                objectId = modelId,
+                morphName = "smile",
+                frames = new[] { 10u, 20u, 10u, 20u }
+            }));
+        Assert.True(morphRm.Succeeded, morphRm.Error?.ToString());
+        using (JsonDocument doc = JsonDocument.Parse(morphRm.ResultJson!))
+            Assert.Equal(2, doc.RootElement.GetProperty("removedCount").GetInt32());
+
+        WorkspaceSnapshot snapAfterMorphRm = await harness.CaptureSnapshotAsync();
+        Assert.Equal(0, Assert.Single(snapAfterMorphRm.Scene.Models).Morphs.Single(m => m.Name == "smile").KeyframeCount);
+        Assert.True(harness.Workspace.Undo());
+        WorkspaceSnapshot snapAfterMorphUndo = await harness.CaptureSnapshotAsync();
+        Assert.Equal(2, Assert.Single(snapAfterMorphUndo.Scene.Models).Morphs.Single(m => m.Name == "smile").KeyframeCount);
     }
 
     [Fact]
@@ -792,22 +901,47 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         using var harness = CreateHarness();
         _ = await harness.AddModelAsync(WriteRiggedPmx("cam.pmx"));
 
+        CameraSnapshot initialCamera = (await harness.CaptureSnapshotAsync()).Scene.Camera;
+        var requestedLookAt = new Vector3(0f, 12.5f, 0f);
+        var requestedAngle = new Vector3(0.1f, -0.25f, 0f);
+        const float requestedDistance = -38.5f;
+        const float requestedFov = 42f;
+        var requestedViewOffset = new Vector2(0.25f, -0.5f);
+        var requestedPmm = new PmmCameraPose(
+            requestedLookAt,
+            requestedAngle,
+            requestedDistance,
+            requestedFov,
+            Perspective: true,
+            ViewOffset: requestedViewOffset);
+        var expectedFolded = requestedPmm.ToKeyframePose();
+        var expectedSceneCam = requestedPmm.CreateCamera();
+        Matrix4x4 expectedVp = expectedSceneCam.ViewProjection(1920, 1080);
+
         CommandResultEnvelope setRes = await harness.SubmitAsync(
             "cmd-cam-set",
             CameraCommandHandler.SetCommand,
             JsonSerializer.Serialize(new
             {
-                lookAt = new[] { 0f, 12.5f, 0f },
-                angleRadians = new[] { 0.1f, -0.25f, 0f },
-                distance = -38.5f,
-                fovDegrees = 42f,
+                lookAt = new[] { requestedLookAt.X, requestedLookAt.Y, requestedLookAt.Z },
+                angleRadians = new[] { requestedAngle.X, requestedAngle.Y, requestedAngle.Z },
+                distance = requestedDistance,
+                fovDegrees = requestedFov,
                 perspective = true,
-                viewOffset = new[] { 0.25f, -0.5f },
+                viewOffset = new[] { requestedViewOffset.X, requestedViewOffset.Y },
                 registerKeyframe = true,
                 frame = 10u
             }));
         Assert.True(setRes.Succeeded, setRes.Error?.ToString());
         long revAfterSet = setRes.Revision!.Value.Revision;
+        using (JsonDocument setDoc = JsonDocument.Parse(setRes.ResultJson!))
+        {
+            Assert.Equal(expectedFolded.LookAt.X, setDoc.RootElement.GetProperty("lookAt")[0].GetSingle(), 1e-4f);
+            Assert.Equal(expectedFolded.LookAt.Y, setDoc.RootElement.GetProperty("lookAt")[1].GetSingle(), 1e-4f);
+            Assert.Equal(expectedFolded.LookAt.Z, setDoc.RootElement.GetProperty("lookAt")[2].GetSingle(), 1e-4f);
+            Assert.Equal(0f, setDoc.RootElement.GetProperty("viewOffset")[0].GetSingle(), 1e-5f);
+            Assert.Equal(0f, setDoc.RootElement.GetProperty("viewOffset")[1].GetSingle(), 1e-5f);
+        }
 
         CommandResultEnvelope seekRes = await harness.SubmitAsync(
             "cmd-cam-seek",
@@ -824,13 +958,46 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal(revAfterSet + 1, getRes.Revision!.Value.Revision);
 
         using JsonDocument doc = JsonDocument.Parse(getRes.ResultJson!);
-        Assert.Equal(12.5f, doc.RootElement.GetProperty("lookAt")[1].GetSingle(), 1e-4f);
+        Assert.Equal(expectedFolded.LookAt.X, doc.RootElement.GetProperty("lookAt")[0].GetSingle(), 1e-4f);
+        Assert.Equal(expectedFolded.LookAt.Y, doc.RootElement.GetProperty("lookAt")[1].GetSingle(), 1e-4f);
+        Assert.Equal(expectedFolded.LookAt.Z, doc.RootElement.GetProperty("lookAt")[2].GetSingle(), 1e-4f);
         Assert.Equal(0.1f, doc.RootElement.GetProperty("angleRadians")[0].GetSingle(), 1e-4f);
         Assert.Equal(-0.25f, doc.RootElement.GetProperty("angleRadians")[1].GetSingle(), 1e-4f);
         Assert.Equal(-38.5f, doc.RootElement.GetProperty("distance").GetSingle(), 1e-4f);
         Assert.Equal(42f, doc.RootElement.GetProperty("fovDegrees").GetSingle(), 1e-4f);
         Assert.True(doc.RootElement.GetProperty("perspective").GetBoolean());
+        Assert.Equal(0f, doc.RootElement.GetProperty("viewOffset")[0].GetSingle(), 1e-5f);
+        Assert.Equal(0f, doc.RootElement.GetProperty("viewOffset")[1].GetSingle(), 1e-5f);
         Assert.Equal(2, doc.RootElement.GetProperty("keyframeCount").GetInt32());
+
+        // Final observable framing check: live evaluated SceneCamera Eye/Target/Up/ViewProjection matches requested ViewOffset pose.
+        CameraSnapshot evaluatedCam = (await harness.CaptureSnapshotAsync()).Scene.Camera;
+        var actualSceneCam = new PmmCameraPose(
+            evaluatedCam.LookAt,
+            evaluatedCam.AngleRadians,
+            evaluatedCam.Distance,
+            evaluatedCam.FovDegrees,
+            evaluatedCam.Perspective,
+            ViewOffset: evaluatedCam.ViewOffset).CreateCamera();
+        Matrix4x4 actualVp = actualSceneCam.ViewProjection(1920, 1080);
+        Assert.Equal(expectedSceneCam.Eye.X, actualSceneCam.Eye.X, 1e-4f);
+        Assert.Equal(expectedSceneCam.Eye.Y, actualSceneCam.Eye.Y, 1e-4f);
+        Assert.Equal(expectedSceneCam.Eye.Z, actualSceneCam.Eye.Z, 1e-4f);
+        Assert.Equal(expectedSceneCam.Target.X, actualSceneCam.Target.X, 1e-4f);
+        Assert.Equal(expectedSceneCam.Target.Y, actualSceneCam.Target.Y, 1e-4f);
+        Assert.Equal(expectedSceneCam.Target.Z, actualSceneCam.Target.Z, 1e-4f);
+        Assert.Equal(expectedVp.M11, actualVp.M11, 1e-4f);
+        Assert.Equal(expectedVp.M41, actualVp.M41, 1e-4f);
+        Assert.Equal(expectedVp.M42, actualVp.M42, 1e-4f);
+        Assert.Equal(expectedVp.M43, actualVp.M43, 1e-4f);
+
+        // Undo removes the registered camera keyframe and restores the initial framing.
+        Assert.True(harness.Workspace.Undo());
+        CameraSnapshot afterUndo = (await harness.CaptureSnapshotAsync()).Scene.Camera;
+        Assert.Equal(initialCamera.LookAt.X, afterUndo.LookAt.X, 1e-4f);
+        Assert.Equal(initialCamera.LookAt.Y, afterUndo.LookAt.Y, 1e-4f);
+        Assert.Equal(initialCamera.LookAt.Z, afterUndo.LookAt.Z, 1e-4f);
+        Assert.Single((await harness.Workspace.CaptureSceneTracksAsync(Ct)).CameraKeyframes);
     }
 
     [Fact]
@@ -1083,6 +1250,13 @@ public sealed class HostCommandSixDomainsTests : IDisposable
 
         WorkspaceSnapshot snap = await harness.CaptureSnapshotAsync();
         Assert.DoesNotContain(snap.Scene.NativeLights, l => l.Id == lightId);
+        Assert.DoesNotContain(harness.Workspace.Session!.Lighting.Lights, l => l.Id == lightId);
+
+        // Undo restores the removed light with its updated intensity=4.25 and disabled state.
+        Assert.True(harness.Workspace.Undo());
+        NativeLightSnapshot restored = Assert.Single((await harness.CaptureSnapshotAsync()).Scene.NativeLights, l => l.Id == lightId);
+        Assert.Equal(4.25f, restored.Intensity, 1e-5f);
+        Assert.False(restored.Enabled);
     }
 
     [Fact]
@@ -1197,6 +1371,16 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal([0, 1], boneIndices);
         Assert.True(sel.TryGetProperty("selectedLightIds", out _));
         Assert.True(sel.TryGetProperty("selectedLightGroupIds", out _));
+
+        // Final observable check on live session settings + Undo restoration.
+        ProjectSettings liveSettings = harness.Workspace.Session!.Settings;
+        Assert.Equal(1920, liveSettings.Width);
+        Assert.Equal(1080, liveSettings.Height);
+        Assert.Equal(60, liveSettings.FpsNumerator);
+        Assert.False(liveSettings.OutlineEnabled);
+        Assert.True(harness.Workspace.Undo()); // Undo selection
+        Assert.True(harness.Workspace.Undo()); // Undo settings
+        Assert.True(harness.Workspace.Session!.Settings.OutlineEnabled);
     }
 
     [Fact]
@@ -1346,6 +1530,20 @@ public sealed class HostCommandSixDomainsTests : IDisposable
         Assert.Equal(11, runDoc.RootElement.GetProperty("completedFrames").GetInt64());
         Assert.Equal(41, runDoc.RootElement.GetProperty("simulationTicks").GetInt64());
         Assert.Equal("cpu-stub", runDoc.RootElement.GetProperty("backendId").GetString());
+        Assert.True(runDoc.RootElement.GetProperty("outputPublished").GetBoolean());
+        Assert.False(runDoc.RootElement.GetProperty("cleanupFailed").GetBoolean());
+
+        // Final observable check: actual PNG sequence files exist on disk with valid PNG magic bytes.
+        Assert.True(Directory.Exists(seqDir));
+        string[] writtenFrames = Directory.GetFiles(seqDir, "*.png").OrderBy(static p => p, StringComparer.Ordinal).ToArray();
+        Assert.Equal(11, writtenFrames.Length);
+        byte[] pngMagic = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        foreach (string frameFile in writtenFrames)
+        {
+            byte[] bytes = File.ReadAllBytes(frameFile);
+            Assert.True(bytes.Length >= pngMagic.Length);
+            Assert.Equal(pngMagic, bytes[..pngMagic.Length]);
+        }
     }
 
     [Fact]
@@ -1618,6 +1816,21 @@ public sealed class HostCommandSixDomainsTests : IDisposable
             LastDraft = draft;
             long frames = draft.Request.Plan.FrameCount;
             long ticks = (draft.Request.Plan.EndFrame - draft.Request.Plan.StartFrame) * 4 + 1;
+            byte[] pngStubBytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D];
+            if (draft.MediaKind == OutputMediaKind.PngSequence)
+            {
+                Directory.CreateDirectory(draft.Destination);
+                for (long i = 0; i < frames; i++)
+                    File.WriteAllBytes(Path.Combine(draft.Destination, $"{i:D5}.png"), pngStubBytes);
+            }
+            else if (!string.IsNullOrWhiteSpace(draft.Destination))
+            {
+                string? dir = Path.GetDirectoryName(draft.Destination);
+                if (!string.IsNullOrWhiteSpace(dir))
+                    Directory.CreateDirectory(dir);
+                File.WriteAllBytes(draft.Destination, pngStubBytes);
+            }
+
             return Task.FromResult(new ExportResult(frames, ticks, "cpu-stub"));
         }
     }

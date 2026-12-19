@@ -217,13 +217,29 @@ public static class EditorPluginInterchangeService
                 : new NeutralImportedIkKeyframe(k.Frame, k.Visible, k.Switches)).ToArray(),
             motion.CameraKeyframes?.Select(static k => k is null
                 ? throw new InvalidDataException("Imported motion contains a null camera keyframe.")
-                : new NeutralImportedCameraKeyframe(k.Frame, k.LookAt, k.AngleRadians, k.Distance, k.FovDegrees, k.Perspective, k.Interpolation)).ToArray(),
+                : ToNeutralCameraKeyframe(k)).ToArray(),
             motion.LightKeyframes?.Select(static k => k is null
                 ? throw new InvalidDataException("Imported motion contains a null light keyframe.")
                 : new NeutralImportedLightKeyframe(k.Frame, k.Color, k.Direction)).ToArray(),
             motion.SelfShadowKeyframes?.Select(static k => k is null
                 ? throw new InvalidDataException("Imported motion contains a null self-shadow keyframe.")
                 : new NeutralImportedSelfShadowKeyframe(k.Frame, k.Mode, k.Distance)).ToArray());
+
+    private static NeutralImportedCameraKeyframe ToNeutralCameraKeyframe(CameraKeyframeData k)
+    {
+        if (k.ViewOffset == System.Numerics.Vector2.Zero || k.ParentObjectId.HasValue)
+            return new NeutralImportedCameraKeyframe(k.Frame, k.LookAt, k.AngleRadians, k.Distance, k.FovDegrees, k.Perspective, k.Interpolation);
+
+        var folded = new PmmCameraPose(
+            k.LookAt,
+            k.AngleRadians,
+            k.Distance,
+            k.FovDegrees,
+            k.Perspective,
+            IgnoreParentRotation: k.IgnoreParentRotation,
+            ViewOffset: k.ViewOffset).ToKeyframePose();
+        return new NeutralImportedCameraKeyframe(k.Frame, folded.LookAt, folded.Angle, folded.Distance, folded.Fov, folded.Perspective, k.Interpolation);
+    }
 
     private static NeutralImportedPose ToNeutralPose(ImportedPoseAsset pose)
         => new(

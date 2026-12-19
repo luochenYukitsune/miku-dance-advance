@@ -957,25 +957,36 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
             throw new ArgumentOutOfRangeException(nameof(pose), "Camera distance and FOV must be finite.");
         if (!float.IsFinite(pose.ViewOffset.X) || !float.IsFinite(pose.ViewOffset.Y))
             throw new ArgumentOutOfRangeException(nameof(pose), "Camera ViewOffset must be finite.");
-        _ = new PmmCameraPose(
+        var pmmPose = new PmmCameraPose(
             pose.LookAt,
             pose.AngleRadians,
             pose.Distance,
             pose.FovDegrees,
             pose.Perspective,
             IgnoreParentRotation: pose.IgnoreParentRotation,
-            ViewOffset: pose.ViewOffset).CreateCamera().ViewProjection(1, 1);
+            ViewOffset: pose.ViewOffset);
+        _ = pmmPose.CreateCamera().ViewProjection(1, 1);
 
         uint currentIntFrame = (uint)Math.Max(0, (long)Math.Floor(coordinator.ResolveCurrentFrame()));
         if (registerKeyframe)
         {
             var edit = RequireExistingEdit();
             uint targetFrame = frame ?? currentIntFrame;
+            // VMD camera keyframes have no separate ViewOffset field; fold ViewOffset into LookAt
+            // via PmmCameraPose.ToKeyframePose() so the registered keyframe preserves exact camera framing.
+            var keyPose = pmmPose.ToKeyframePose();
             var neutral = new NeutralImportedMotion(
                 "カメラ・照明",
                 [],
                 [],
-                CameraKeyframes: [new NeutralImportedCameraKeyframe(targetFrame, pose.LookAt, pose.AngleRadians, pose.Distance, pose.FovDegrees, pose.Perspective, interpolation)]);
+                CameraKeyframes: [new NeutralImportedCameraKeyframe(
+                    targetFrame,
+                    keyPose.LookAt,
+                    keyPose.Angle,
+                    keyPose.Distance,
+                    keyPose.Fov,
+                    keyPose.Perspective,
+                    interpolation)]);
             RegisterSceneTrackKeyframe(edit, neutral);
             if (targetFrame == currentIntFrame)
             {

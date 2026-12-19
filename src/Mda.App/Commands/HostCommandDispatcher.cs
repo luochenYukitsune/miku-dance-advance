@@ -515,10 +515,10 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
             _ => CommandHostRollbackStatus.Applied
         };
 
-        if (status == CommandHostRollbackStatus.Failed)
+        if (status != CommandHostRollbackStatus.Applied)
         {
             throw new InvalidOperationException(
-                $"Failed to roll back command '{active.CommandId}' via '{active.RollbackKind}' on document '{active.CommitToken.DocumentId:D}'.");
+                $"Failed to roll back command '{active.CommandId}' via '{active.RollbackKind}' on document '{active.CommitToken.DocumentId:D}' (status: {status}).");
         }
     }
 }
