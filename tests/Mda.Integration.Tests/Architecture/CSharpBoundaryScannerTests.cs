@@ -785,4 +785,169 @@ public sealed class CSharpBoundaryScannerTests
         Assert.Contains("RealtimeExternalNewBangWith", accessed);
         Assert.DoesNotContain("UnrelatedIntMember", accessed);
     }
+
+    [Fact]
+    public void AcpR3_ExprLambdaFollowedByComma_ReleasesScopeAcrossSwitchArmsAndCallArguments()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private System.Func<int, int> EvalExprLambdaCommaScopes(int mode, int otherVal)
+                {
+                    System.Func<int, int> f = mode switch
+                    {
+                        0 => (TimelineConstAcrossArm) => TimelineConstAcrossArm + 1,
+                        (TimelineConstAcrossArm) => _ => 0,
+                        1 => (TimelineBodyAcrossArm) => TimelineBodyAcrossArm + 2,
+                        2 => _ => TimelineBodyAcrossArm,
+                        _ => _ => 0
+                    };
+
+                    Invoke((TimelineArgAfterExprLambda) => TimelineArgAfterExprLambda + 1, TimelineArgAfterExprLambda);
+                    Invoke(TimelineSingleParamAfterComma => TimelineSingleParamAfterComma + 1, TimelineSingleParamAfterComma());
+                    System.Func<int, int>[] arr =
+                    {
+                        (TimelineElemAfterExprLambda) => TimelineElemAfterExprLambda,
+                        _ => TimelineElemAfterExprLambda
+                    };
+
+                    // Comparison `<` / `>` across a comma must NOT be misclassified as a generic argument list.
+                    Invoke((TimelineCompareNumArg) => TimelineCompareNumArg < otherVal, TimelineCompareNumArg > 0);
+                    Invoke((TimelineCompareIdentArg) => TimelineCompareIdentArg < otherVal, TimelineCompareIdentArg > otherVal);
+
+                    _ = arr;
+                    return f;
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        Assert.Contains("TimelineConstAcrossArm", partial.DirectMemberReferences);
+        Assert.Contains("TimelineBodyAcrossArm", partial.DirectMemberReferences);
+        Assert.Contains("TimelineArgAfterExprLambda", partial.DirectMemberReferences);
+        Assert.Contains("TimelineSingleParamAfterComma", partial.DirectMemberReferences);
+        Assert.Contains("TimelineElemAfterExprLambda", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareNumArg", partial.DirectMemberReferences);
+        Assert.Contains("TimelineCompareIdentArg", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void AcpR3_GenericArgumentCommas_DoNotPrematurelyPopExprLambdaOrResetSwitchArmBody()
+    {
+        const string source = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private void CheckGenericCommasInsideExprLambdaAndSwitch(int mode)
+                {
+                    System.Func<int, string> g1 = cleanSingleGenericParam => Combine<int, string>(cleanSingleGenericParam);
+                    System.Func<int, System.Collections.Generic.Dictionary<int, string>> g2 =
+                        (cleanDictInitParam) => new System.Collections.Generic.Dictionary<int, string> { [cleanDictInitParam] = "ok" };
+                    System.Func<int, string> g3 =
+                        cleanNestedGenericParam => Combine<int, System.Collections.Generic.Dictionary<string, int>>(cleanNestedGenericParam);
+
+                    System.Func<int, int, int> armWithGeneric = mode switch
+                    {
+                        0 => Make<int, string>() ?? (cleanSwitchArmLeft, cleanSwitchArmRight) => cleanSwitchArmLeft + cleanSwitchArmRight,
+                        (TimelinePatternAfterGenericArm) => (_, _) => 0,
+                        _ => (_, _) => 1
+                    };
+
+                    _ = g1;
+                    _ = g2;
+                    _ = g3;
+                    _ = armWithGeneric;
+                }
+            }
+            """;
+
+        var scan = CSharpBoundaryScanner.Parse(source);
+        var partial = Assert.Single(scan.PartialTypes);
+
+        // Commas inside `<T1, T2>` must NOT prematurely pop IsExprLambda or reset InSwitchArmBody.
+        Assert.DoesNotContain("cleanSingleGenericParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanDictInitParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanNestedGenericParam", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanSwitchArmLeft", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanSwitchArmRight", partial.DirectMemberReferences);
+
+        // The real top-level comma terminating arm 0 must still reset InSwitchArmBody so arm 1's pattern is detected.
+        Assert.Contains("TimelinePatternAfterGenericArm", partial.DirectMemberReferences);
+    }
+
+    [Fact]
+    public void AcpR3_NB2_NB3_BracelessUsingObjectInitAndExternalPatternEdgeCases()
+    {
+        const string partialSource = """
+            namespace Yukiori.Application;
+
+            public sealed partial class SampleSession
+            {
+                private void CheckBracelessUsingWithInitializerAndSwitch(int mode)
+                {
+                    using (var cleanObjInitUsing = AcquireScope())
+                        new HelperBox { Value = 1 }.Use(cleanObjInitUsing);
+
+                    using (var cleanSwitchUsing = AcquireScope())
+                        _ = mode switch { 0 => 1, _ => 2 } + UseInt(cleanSwitchUsing);
+
+                    using (var TimelineAfterObjInitUsing = AcquireScope())
+                        new HelperBox { Value = 1 }.Use(TimelineAfterObjInitUsing);
+                    _ = TimelineAfterObjInitUsing;
+                }
+            }
+            """;
+
+        var partialScan = CSharpBoundaryScanner.Parse(partialSource);
+        var partial = Assert.Single(partialScan.PartialTypes);
+
+        Assert.DoesNotContain("cleanObjInitUsing", partial.DirectMemberReferences);
+        Assert.DoesNotContain("cleanSwitchUsing", partial.DirectMemberReferences);
+        Assert.Contains("TimelineAfterObjInitUsing", partial.DirectMemberReferences);
+
+        const string externalSource = """
+            namespace Yukiori.Application;
+
+            internal sealed class ExternalPatternEdgeCaller
+            {
+                internal void Run(object? raw, (SampleSession, int, int) pair, OtherHelper SomeTupleConst)
+                {
+                    switch (raw)
+                    {
+                        case global::Yukiori.Application.SampleSession globalCaseSession:
+                            globalCaseSession.TimelineViaGlobalCase();
+                            break;
+                    }
+
+                    if (raw is SampleSession isAndSession and not null)
+                        isAndSession.TimelineViaIsAndPattern();
+
+                    if (raw is global::Yukiori.Application.SampleSession globalIsAndSession and not null)
+                        globalIsAndSession.TimelineViaGlobalIsAndPattern();
+
+                    int p = pair switch
+                    {
+                        (SampleSession tupleSession, SomeTupleConst, 3) => tupleSession.TimelineViaTuplePattern(),
+                        _ => 0
+                    };
+                    _ = SomeTupleConst.UnrelatedTupleConstMember();
+                    _ = p;
+                }
+            }
+            """;
+
+        var extScan = CSharpBoundaryScanner.Parse(externalSource);
+        Assert.True(extScan.ExternalTypeMemberAccesses.TryGetValue("SampleSession", out var accessed),
+            "Expected SampleSession entries in ExternalTypeMemberAccesses.");
+        Assert.Contains("TimelineViaGlobalCase", accessed);
+        Assert.Contains("TimelineViaIsAndPattern", accessed);
+        Assert.Contains("TimelineViaGlobalIsAndPattern", accessed);
+        Assert.Contains("TimelineViaTuplePattern", accessed);
+        Assert.DoesNotContain("UnrelatedTupleConstMember", accessed);
+    }
 }

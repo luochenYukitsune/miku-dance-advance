@@ -966,6 +966,108 @@ public sealed class YukioriThreeEBoundaryTests
     }
 
     [Fact]
+    public void AcpR3_FiveModuleDagGuard_BlocksExprLambdaCrossCommaGlobalAndIsAndPatternsAndPreservesGenericCommaControls()
+    {
+        var files = new (string File, LogicalModule Module, string Source)[]
+        {
+            ("Session.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    internal System.Func<int, int> CrossCommaBypassAttempts(int mode)
+                    {
+                        System.Func<int, int> f = mode switch
+                        {
+                            0 => (TimelineConstAcrossArm) => TimelineConstAcrossArm + 1,
+                            (TimelineConstAcrossArm) => _ => 0,
+                            1 => (TimelineBodyAcrossArm) => TimelineBodyAcrossArm + 2,
+                            2 => _ => TimelineBodyAcrossArm,
+                            _ => _ => 0
+                        };
+
+                        Invoke((TimelineMethod) => TimelineMethod + 1, TimelineMethod());
+                        Invoke((TimelineCompareProp) => TimelineCompareProp < mode, TimelineCompareProp > 0);
+                        return f;
+                    }
+
+                    private static void Invoke(System.Func<int, int> fn, object? arg) { _ = fn; _ = arg; }
+                    private static void Invoke(System.Func<int, bool> fn, bool arg) { _ = fn; _ = arg; }
+                }
+                """),
+            ("CleanRuntimeNegativeControl.cs", LogicalModule.Runtime, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    private sealed class LocalBox
+                    {
+                        public int Value { get; init; }
+                        public void Use(object? s) { _ = s; }
+                    }
+
+                    internal void CleanGenericCommaAndObjInitControls(int mode)
+                    {
+                        System.Func<int, string> g = TimelineProp => Combine<int, string>(TimelineProp);
+                        System.Func<int, int, int> arm = mode switch
+                        {
+                            0 => Make<int, string>() ?? (TimelineConstAcrossArm, TimelineBodyAcrossArm) => TimelineConstAcrossArm + TimelineBodyAcrossArm,
+                            _ => (_, _) => 0
+                        };
+                        using (var TimelineMethod = System.IO.Stream.Null)
+                            new LocalBox { Value = 1 }.Use(TimelineMethod);
+                        _ = g;
+                        _ = arm;
+                    }
+
+                    private static string Combine<T1, T2>(int v) => v.ToString();
+                    private static System.Func<int, int, int>? Make<T1, T2>() => null;
+                }
+                """),
+            ("Session.Timeline.cs", LogicalModule.Timeline, """
+                namespace Yukiori.Application;
+                public sealed partial record Session
+                {
+                    private const int TimelineConstAcrossArm = 1;
+                    private int TimelineBodyAcrossArm { get; set; }
+                    private int TimelineProp { get; set; }
+                    private int TimelineCompareProp { get; set; }
+                    public int TimelineMethod() => 0;
+                    public void TimelineViaGlobalCase() { }
+                    public void TimelineViaIsAndPattern() { }
+                }
+                """),
+            ("ExternalRealtimeGlobalAndIsAndBypass.cs", LogicalModule.Realtime, """
+                namespace Yukiori.Application;
+                internal sealed class ExternalRealtimeGlobalAndIsAndBypass
+                {
+                    internal void Run(object? raw)
+                    {
+                        switch (raw)
+                        {
+                            case global::Yukiori.Application.Session globalSession:
+                                globalSession.TimelineViaGlobalCase();
+                                break;
+                        }
+
+                        if (raw is Session andSession and not null)
+                            andSession.TimelineViaIsAndPattern();
+                    }
+                }
+                """)
+        };
+
+        var result = EvaluateSyntheticDag(files);
+
+        Assert.DoesNotContain(result.Violations, v => v.Contains("CleanRuntimeNegativeControl.cs", StringComparison.Ordinal));
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineConstAcrossArm", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineBodyAcrossArm", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineMethod", result.Violations);
+        Assert.Contains("Runtime/Session.cs -> Timeline.Session.TimelineCompareProp", result.Violations);
+        Assert.Contains("Realtime/ExternalRealtimeGlobalAndIsAndBypass.cs -> Timeline.Session.TimelineViaGlobalCase", result.Violations);
+        Assert.Contains("Realtime/ExternalRealtimeGlobalAndIsAndBypass.cs -> Timeline.Session.TimelineViaIsAndPattern", result.Violations);
+        Assert.Equal(6, result.Violations.Count);
+    }
+
+    [Fact]
     public void B2_FiveModuleDagGuard_BlocksCrossModuleSameNameOverloadsAndNestedPartialTypes()
     {
         var files = new (string File, LogicalModule Module, string Source)[]

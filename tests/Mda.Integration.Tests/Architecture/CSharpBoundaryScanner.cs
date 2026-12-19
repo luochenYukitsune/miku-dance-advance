@@ -1637,6 +1637,48 @@ internal static class CSharpBoundaryScanner
         return false;
     }
 
+    private static bool TryFindGenericArgCloseInScan(List<Token> tokens, int openAngle, int limit, out int closeAngle)
+    {
+        if (!TryFindGenericArgClose(tokens, openAngle, limit, out closeAngle))
+            return false;
+
+        int next = closeAngle + 1;
+        if (next >= limit)
+            return true;
+
+        var after = tokens[next];
+        if (after.Kind == TokenKind.Symbol)
+        {
+            return after.Text is "(" or ")" or "[" or "]" or "{" or "}"
+                or "." or "," or ";" or ":" or "?" or "??" or ">"
+                or "==" or "!=" or "&&" or "||" or "&" or "|" or "^" or "*" or "=>";
+        }
+
+        if (after.Kind == TokenKind.Identifier)
+        {
+            if (!after.IsVerbatim && after.Text is "and" or "or" or "when" or "is" or "as" or "where")
+                return true;
+
+            // `Generic<T1, T2> varName` is only valid when the type itself begins at a declaration or pattern boundary,
+            // never after an expression operator such as `=>` (prevents `a < b, c > d` comparisons from looking generic).
+            int typeHead = openAngle - 1;
+            while (typeHead >= 2 && tokens[typeHead - 1].Text is "." or "::"
+                && tokens[typeHead - 2].Kind == TokenKind.Identifier)
+            {
+                typeHead -= 2;
+            }
+            if (typeHead == 0)
+                return true;
+
+            var before = tokens[typeHead - 1];
+            return before.Text is "{" or ";" or "(" or "," or "]"
+                || (!before.IsVerbatim && before.Text is "is" or "not" or "case" or "out" or "in" or "ref"
+                    or "readonly" or "scoped" or "using" or "for" or "foreach" or "catch" or "else" or "and" or "or");
+        }
+
+        return false;
+    }
+
     private static void CollectSameTypeFieldNames(
         List<Token> tokens, int bodyStart, int bodyEnd, string typeName, HashSet<string> sameTypeVars)
     {
@@ -1803,6 +1845,7 @@ internal static class CSharpBoundaryScanner
         var scheduledLocalDecls = new Dictionary<int, (string Name, bool IsSameType, ScheduledDeclBinding Binding)>();
         var multiParamLambdaClosures = new Dictionary<int, (HashSet<string> Shadow, HashSet<string> SameType)>();
         var headerCloseParens = new HashSet<int>();
+        var genericCloseStack = new Stack<int>();
 
         int braceDepth = 0;
         int parenDepth = 0;
@@ -1814,7 +1857,7 @@ internal static class CSharpBoundaryScanner
             string t = tok.Text;
 
             // Pop expression-bodied lambda scopes before processing a delimiter at their anchor nesting level.
-            if (t is "," or ")" or "]" or ";" or "}")
+            if ((t == "," && genericCloseStack.Count == 0) || t is ")" or "]" or ";" or "}")
             {
                 while (scopes.Count > 1 && scopes[^1].IsExprLambda
                     && braceDepth == scopes[^1].AnchorBraceDepth
@@ -1867,15 +1910,22 @@ internal static class CSharpBoundaryScanner
                 if (braceDepth > 0) braceDepth--;
                 while (scopes.Count > 1 && scopes[^1].IsTransient)
                     scopes.RemoveAt(scopes.Count - 1);
+                BraceScopeKind? poppedBraceKind = null;
                 if (scopes.Count > 1)
-                    scopes.RemoveAt(scopes.Count - 1);
-                // If a single-statement scope wrapped a block, close it too.
-                while (scopes.Count > 1 && scopes[^1].IsTransient && !scopes[^1].IsExprLambda
-                    && braceDepth <= scopes[^1].AnchorBraceDepth
-                    && parenDepth == scopes[^1].AnchorParenDepth
-                    && bracketDepth == scopes[^1].AnchorBracketDepth)
                 {
+                    poppedBraceKind = scopes[^1].Kind;
                     scopes.RemoveAt(scopes.Count - 1);
+                }
+                // If a single-statement scope wrapped a block (not an object/with initializer or switch expression), close it too.
+                if (poppedBraceKind == BraceScopeKind.Block)
+                {
+                    while (scopes.Count > 1 && scopes[^1].IsTransient && !scopes[^1].IsExprLambda
+                        && braceDepth <= scopes[^1].AnchorBraceDepth
+                        && parenDepth == scopes[^1].AnchorParenDepth
+                        && bracketDepth == scopes[^1].AnchorBracketDepth)
+                    {
+                        scopes.RemoveAt(scopes.Count - 1);
+                    }
                 }
                 continue;
             }
@@ -1952,6 +2002,20 @@ internal static class CSharpBoundaryScanner
                 continue;
             }
 
+            if (t == "<" && TryFindGenericArgCloseInScan(tokens, k, end, out int genericClose))
+            {
+                if (genericCloseStack.Count == 0 || genericClose < genericCloseStack.Peek())
+                    genericCloseStack.Push(genericClose);
+                continue;
+            }
+
+            if (t == ">")
+            {
+                if (genericCloseStack.Count > 0 && genericCloseStack.Peek() == k)
+                    genericCloseStack.Pop();
+                continue;
+            }
+
             if (t == ";")
             {
                 while (scopes.Count > 1 && scopes[^1].IsTransient && !scopes[^1].IsExprLambda
@@ -1966,9 +2030,12 @@ internal static class CSharpBoundaryScanner
 
             if (t == ",")
             {
-                var cur = CurrentBraceFrame(scopes);
-                if (cur.Kind == BraceScopeKind.SwitchExpression && cur.LocalParenDepth == 0 && cur.LocalBracketDepth == 0)
-                    cur.InSwitchArmBody = false;
+                if (genericCloseStack.Count == 0)
+                {
+                    var cur = CurrentBraceFrame(scopes);
+                    if (cur.Kind == BraceScopeKind.SwitchExpression && cur.LocalParenDepth == 0 && cur.LocalBracketDepth == 0)
+                        cur.InSwitchArmBody = false;
+                }
                 continue;
             }
 
@@ -2388,16 +2455,19 @@ internal static class CSharpBoundaryScanner
                     string afterVar = next + 1 < tokens.Count ? tokens[next + 1].Text : string.Empty;
                     bool isPatternVar = afterVar == "when"
                         || (afterVar == ":" && IsPrecededByKeywordBeforeType(tokens, i, "case"))
-                        || (afterVar == "?" && IsPrecededByKeywordBeforeType(tokens, i, "is"));
+                        || ((afterVar is "?" or "and") && IsPrecededByKeywordBeforeType(tokens, i, "is"));
                     if (isPatternVar || afterVar is "," or ")" or ";" or "=" or "in" or "{" or "=>" or "&&" or "||")
                     {
                         string resolvedType = ResolveAlias(tok.Text, aliasToType);
                         AddVarType(varToType, tokens[next].Text, resolvedType);
 
                         // Collect subsequent declarators in multi-declarator fields/locals (`Type a, b;` / `Type a = ..., b = ...;`),
-                        // stopping immediately on parameter lists (`Type a, OtherType b`) or enclosing delimiters.
+                        // stopping immediately on parameter lists (`Type a, OtherType b`), tuple patterns, or enclosing delimiters.
                         if (afterVar is "=" or ",")
                         {
+                            List<string>? extraDeclarators = null;
+                            bool terminatedBySemi = false;
+                            bool terminatedByCloseParen = false;
                             int scan = next + 1;
                             int p = 0, b = 0, br = 0;
                             while (scan < tokens.Count)
@@ -2406,7 +2476,11 @@ internal static class CSharpBoundaryScanner
                                 if (st == "(") p++;
                                 else if (st == ")")
                                 {
-                                    if (p == 0) break;
+                                    if (p == 0)
+                                    {
+                                        terminatedByCloseParen = true;
+                                        break;
+                                    }
                                     p--;
                                 }
                                 else if (st == "[") b++;
@@ -2428,7 +2502,11 @@ internal static class CSharpBoundaryScanner
                                         scan = innerGt + 1;
                                         continue;
                                     }
-                                    if (st == ";") break;
+                                    if (st == ";")
+                                    {
+                                        terminatedBySemi = true;
+                                        break;
+                                    }
                                     if (st == ",")
                                     {
                                         if (scan + 2 < tokens.Count
@@ -2436,7 +2514,8 @@ internal static class CSharpBoundaryScanner
                                             && (!CSharpKeywords.Contains(tokens[scan + 1].Text) || tokens[scan + 1].IsVerbatim)
                                             && tokens[scan + 2].Text is "," or "=" or ";")
                                         {
-                                            AddVarType(varToType, tokens[scan + 1].Text, resolvedType);
+                                            extraDeclarators ??= new List<string>();
+                                            extraDeclarators.Add(tokens[scan + 1].Text);
                                             scan += 2;
                                             continue;
                                         }
@@ -2444,6 +2523,12 @@ internal static class CSharpBoundaryScanner
                                     }
                                 }
                                 scan++;
+                            }
+
+                            if (extraDeclarators is not null && (terminatedBySemi || (afterVar == "=" && terminatedByCloseParen)))
+                            {
+                                foreach (string extraVar in extraDeclarators)
+                                    AddVarType(varToType, extraVar, resolvedType);
                             }
                         }
                     }
@@ -2566,7 +2651,10 @@ internal static class CSharpBoundaryScanner
         while (scan >= 0 && (tokens[scan].Text is "." or "::" || (tokens[scan].Kind == TokenKind.Identifier && !IsKeyword(tokens[scan], keyword))))
         {
             if (tokens[scan].Kind == TokenKind.Identifier && !tokens[scan].IsVerbatim && CSharpKeywords.Contains(tokens[scan].Text))
-                return false;
+            {
+                if (!(tokens[scan].Text == "global" && scan + 1 < typeTokenIndex && tokens[scan + 1].Text == "::"))
+                    return false;
+            }
             scan--;
         }
         return scan >= 0 && IsKeyword(tokens[scan], keyword);
