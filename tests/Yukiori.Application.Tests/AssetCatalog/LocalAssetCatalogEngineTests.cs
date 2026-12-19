@@ -1,0 +1,225 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using Xunit;
+using Yukiori.Application.AssetCatalog;
+using Yukiori.Application.Assets;
+
+namespace Yukiori.Application.Tests.AssetCatalog;
+
+public sealed class LocalAssetCatalogEngineTests
+{
+    // === Group 13: Cross-project multi-actor reuse & missing/drift diagnosis + full persistence round-trip ===
+
+    [Fact]
+    public void Group13_CrossProjectMultiActorReuseAndMissingOrDriftDiagnosisEndToEnd()
+    {
+        using var ws = new TempCatalogWorkspace("engine-g13");
+        string catalogDir = ws.CreateSubDirectory("catalog");
+        string libDir = ws.CreateSubDirectory("assets");
+        string texDir = ws.CreateSubDirectory("assets", "tex");
+
+        byte[] texOriginal = [0x89, 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03, 0x04];
+        byte[] texTamperedSameLen = [0x89, 0x50, 0x4E, 0x47, 0xFF, 0xFE, 0xFD, 0xFC];
+        string texPath = Path.Combine(texDir, "face.png");
+        File.WriteAllBytes(texPath, texOriginal);
+
+        byte[] pmxOriginal = AssetCatalogTestFixtures.CreateMinimalPmxBytes(
+            name: "LeadStar",
+            comment: "ORIG",
+            textures: ["tex/face.png"]);
+        byte[] pmxWrongSameLen = AssetCatalogTestFixtures.CreateMinimalPmxBytes(
+            name: "FakeStar",
+            comment: "FAKE",
+            textures: ["tex/face.png"]);
+        Assert.Equal(pmxOriginal.Length, pmxWrongSameLen.Length);
+
+        string pmxPath = Path.Combine(libDir, "lead.pmx");
+        File.WriteAllBytes(pmxPath, pmxOriginal);
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var engine = new LocalAssetCatalogEngine(catalogDir);
+        AssetCatalogRootRecord root = engine.AddLocalRoot(libDir, "Main Assets", cancellationToken: ct);
+        engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+
+        AssetRecord leadAsset = engine.LoadSnapshot().Assets.Single(a => a.RelativePath == "lead.pmx");
+
+        // Register cross-project AND multi-actor reuse of the exact same physical character asset:
+        // Project A uses LeadStar in TWO actor slots (MainDancer + MirrorClone); Project B uses LeadStar in ONE slot.
+        engine.RegisterProjectActorUsage("proj-a", "Concert MV", "actor-1", "MainDancer", leadAsset.AssetId, cancellationToken: ct);
+        engine.RegisterProjectActorUsage("proj-a", "Concert MV", "actor-2", "MirrorClone", leadAsset.AssetId, cancellationToken: ct);
+        engine.RegisterProjectActorUsage("proj-b", "PV Teaser", "actor-1", "GuestLead", leadAsset.AssetId, cancellationToken: ct);
+
+        // Reload via fresh engine instance to verify complete persistence round-trip
+        var reloadedEngine = new LocalAssetCatalogEngine(catalogDir);
+        ProjectAssetUsageReport usage = reloadedEngine.GetAssetUsageAcrossProjects(leadAsset.AssetId);
+        Assert.Equal(2, usage.DistinctProjectCount);
+        Assert.Equal(3, usage.TotalActorSlotCount);
+        Assert.Equal(
+            [("proj-a", "actor-1"), ("proj-a", "actor-2"), ("proj-b", "actor-1")],
+            usage.References.Select(r => (r.ProjectId, r.ActorSlotId)).ToArray());
+
+        // 1. Healthy baseline across both actor slots of Project A (delegated to 4D+4E AssetChangeDetector)
+        IReadOnlyList<CatalogProjectReferenceVerification> healthy = reloadedEngine.VerifyProjectReferences("proj-a", ct);
+        Assert.Equal(2, healthy.Count);
+        Assert.All(healthy, d =>
+        {
+            Assert.True(d.IsHealthy);
+            Assert.Equal(AssetChangeState.Unchanged, d.PrimaryResult?.State);
+        });
+
+        // 2. Replace texture with same-length wrong bytes -> Dependency SubstitutedMismatch with exact relative path
+        File.WriteAllBytes(texPath, texTamperedSameLen);
+        IReadOnlyList<CatalogProjectReferenceVerification> depDrifted = reloadedEngine.VerifyProjectReferences("proj-a", ct);
+        Assert.Equal(2, depDrifted.Count);
+        Assert.All(depDrifted, d =>
+        {
+            Assert.False(d.IsHealthy);
+            CatalogDependencyVerification texCheck = Assert.Single(d.DependencyResults, dep => dep.RelativePath == "tex/face.png");
+            Assert.Equal(AssetChangeState.SubstitutedMismatch, texCheck.Result?.State);
+            Assert.True(texCheck.Result?.IsSameLengthHashMismatch);
+        });
+
+        // 3. Restore texture, replace primary PMX with same-name same-length wrong PMX -> Primary SubstitutedMismatch
+        File.WriteAllBytes(texPath, texOriginal);
+        File.WriteAllBytes(pmxPath, pmxWrongSameLen);
+        IReadOnlyList<CatalogProjectReferenceVerification> contentDrifted = reloadedEngine.VerifyProjectReferences("proj-b", ct);
+        Assert.Single(contentDrifted);
+        Assert.False(contentDrifted[0].IsHealthy);
+        Assert.Equal(AssetChangeState.SubstitutedMismatch, contentDrifted[0].PrimaryResult?.State);
+        Assert.True(contentDrifted[0].PrimaryResult?.IsSameLengthHashMismatch);
+        Assert.Equal(leadAsset.Digest, contentDrifted[0].PrimaryResult?.ExpectedFingerprint);
+        Assert.Equal(AssetCatalogFileSystem.ComputeBytesSha256Hex(pmxWrongSameLen), contentDrifted[0].PrimaryResult?.ObservedFingerprint?.Digest);
+
+        // 4. Delete primary PMX -> Missing
+        File.Delete(pmxPath);
+        IReadOnlyList<CatalogProjectReferenceVerification> missingDiag = reloadedEngine.VerifyProjectReferences("proj-a", ct);
+        Assert.Equal(2, missingDiag.Count);
+        Assert.All(missingDiag, d =>
+        {
+            Assert.False(d.IsHealthy);
+            Assert.Equal(AssetChangeState.Missing, d.PrimaryResult?.State);
+        });
+    }
+
+    [Fact]
+    public void Group13_AddLocalRootRejectsDuplicateAndVaultIdsAndRelocateApplyIfUniqueMaintainsRootInvariant()
+    {
+        using var ws = new TempCatalogWorkspace("engine-d-blk1-4");
+        string catalogDir = ws.CreateSubDirectory("catalog");
+        string dirA = ws.CreateSubDirectory("rootA");
+        string dirB = ws.CreateSubDirectory("rootB");
+        string dirC = ws.CreateSubDirectory("rootC");
+        string unregisteredSearch = ws.CreateSubDirectory("unregistered-search");
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var engine = new LocalAssetCatalogEngine(catalogDir);
+
+        // D-BLK-4: AddLocalRoot rejects VaultRootId and duplicate rootIds so snapshot Roots.ToDictionary never crashes.
+        Assert.Throws<ArgumentException>(() =>
+            engine.AddLocalRoot(dirA, "Illegal Vault Collision", rootId: ManagedAssetVault.VaultRootId, cancellationToken: ct));
+
+        AssetCatalogRootRecord rootA = engine.AddLocalRoot(dirA, "Root A", rootId: "custom-root", cancellationToken: ct);
+        Assert.Equal("custom-root", rootA.RootId);
+
+        // Same RootPath with no explicit rootId returns existing idempotently; conflicting rootId throws.
+        AssetCatalogRootRecord sameA = engine.AddLocalRoot(dirA, cancellationToken: ct);
+        Assert.Equal(rootA.RootId, sameA.RootId);
+        Assert.Throws<ArgumentException>(() =>
+            engine.AddLocalRoot(dirA, rootId: "different-id", cancellationToken: ct));
+
+        // Different RootPath reusing "custom-root" MUST throw ArgumentException.
+        Assert.Throws<ArgumentException>(() =>
+            engine.AddLocalRoot(dirB, "Root B", rootId: "custom-root", cancellationToken: ct));
+
+        // D-BLK-1: RelocateAsset(applyIfUnique: true) verifies digest, commits via expectedRevision CAS,
+        // and maintains RootId/RelativePath/FullPath ownership for both registered and unregistered search roots.
+        byte[] pmxA = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "MoverA", comment: "MOVE-A");
+        byte[] pmxB = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "MoverB", comment: "MOVE-B");
+        string origA = Path.Combine(dirA, "moverA.pmx");
+        string origB = Path.Combine(dirA, "moverB.pmx");
+        File.WriteAllBytes(origA, pmxA);
+        File.WriteAllBytes(origB, pmxB);
+
+        AssetCatalogRootRecord rootC = engine.AddLocalRoot(dirC, "Root C", rootId: "root-c", cancellationToken: ct);
+        engine.ScanLocalRoot(rootA.RootId, cancellationToken: ct);
+
+        AssetRecord assetA = engine.LoadSnapshot().Assets.Single(a => a.RelativePath == "moverA.pmx");
+        AssetRecord assetB = engine.LoadSnapshot().Assets.Single(a => a.RelativePath == "moverB.pmx");
+
+        // Move assetA into registered rootC/sub/renamedA.pmx -> two-phase Plan + explicit Confirm + Commit
+        File.Delete(origA);
+        string subC = ws.CreateSubDirectory("rootC", "sub");
+        string targetA = Path.Combine(subC, "renamedA.pmx");
+        File.WriteAllBytes(targetA, pmxA);
+
+        long revBeforeA = engine.LoadSnapshot().Revision;
+        CatalogRelocationPlanResult planA = engine.PlanAssetRelocation(
+            [assetA.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [dirC] },
+            ct);
+        StableAssetId stableA = planA.StableIdsByAssetId[assetA.AssetId];
+        Assert.Equal(AssetRelocationEntryStatus.Proposed, planA.Plan.FindEntry(stableA)!.Status);
+        Assert.Equal(targetA, planA.Plan.FindEntry(stableA)!.ProposedPath);
+
+        CatalogRelocationCommitResult committedA = engine.CommitAssetRelocation(
+            planA,
+            AssetRelocationConfirmation.ConfirmProposed(planA.Plan, [stableA]),
+            cancellationToken: ct);
+        Assert.True(committedA.CommitResult.Committed);
+        Assert.Equal([assetA.AssetId], committedA.RelocatedAssetIds);
+
+        AssetCatalogSnapshot afterA = engine.LoadSnapshot();
+        Assert.Equal(revBeforeA + 1, afterA.Revision);
+        AssetRecord updatedA = afterA.Assets.Single(a => a.AssetId == assetA.AssetId);
+        Assert.Equal(rootC.RootId, updatedA.RootId);
+        Assert.Equal("sub/renamedA.pmx", updatedA.RelativePath);
+        Assert.Equal(targetA, updatedA.FullPath);
+        Assert.Equal(AssetAvailabilityStatus.Available, updatedA.Availability);
+        Assert.True(engine.VerifyAsset(assetA.AssetId, ct).IsHealthy);
+
+        // Move assetB into unregistered search root -> auto-registers root atomically preserving RootPath + RelativePath == FullPath,
+        // and rejects TOCTOU tampering between Plan and Commit without mutating the catalog snapshot!
+        File.Delete(origB);
+        string subUnreg = ws.CreateSubDirectory("unregistered-search", "deep");
+        string targetB = Path.Combine(subUnreg, "renamedB.pmx");
+        File.WriteAllBytes(targetB, pmxB);
+
+        CatalogRelocationPlanResult planB = engine.PlanAssetRelocation(
+            [assetB.AssetId],
+            new AssetRelocationScanOptions { SearchRoots = [unregisteredSearch] },
+            ct);
+        StableAssetId stableB = planB.StableIdsByAssetId[assetB.AssetId];
+        Assert.Equal(AssetRelocationEntryStatus.Proposed, planB.Plan.FindEntry(stableB)!.Status);
+
+        // Tamper targetB before commit -> 4D+4E anti-TOCTOU aborts commit leaving catalog untouched!
+        long revBeforeToctou = engine.LoadSnapshot().Revision;
+        File.WriteAllBytes(targetB, pmxA);
+        CatalogRelocationCommitResult abortedB = engine.CommitAssetRelocation(
+            planB,
+            AssetRelocationConfirmation.ConfirmProposed(planB.Plan, [stableB]),
+            cancellationToken: ct);
+        Assert.False(abortedB.CommitResult.Committed);
+        Assert.Equal(AssetRelocationCommitFailureReason.ToctouFingerprintMismatch, abortedB.CommitResult.FailureReason);
+        Assert.Equal(revBeforeToctou, engine.LoadSnapshot().Revision);
+
+        // Restore targetB and commit cleanly
+        File.WriteAllBytes(targetB, pmxB);
+        CatalogRelocationCommitResult committedB = engine.CommitAssetRelocation(
+            planB,
+            AssetRelocationConfirmation.ConfirmProposed(planB.Plan, [stableB]),
+            cancellationToken: ct);
+        Assert.True(committedB.CommitResult.Committed);
+
+        AssetCatalogSnapshot afterB = new LocalAssetCatalogEngine(catalogDir).LoadSnapshot();
+        AssetRecord updatedB = afterB.Assets.Single(a => a.AssetId == assetB.AssetId);
+        AssetCatalogRootRecord owningRootB = afterB.Roots.Single(r => r.RootId == updatedB.RootId);
+        Assert.Equal(AssetCatalogFileSystem.NormalizeFullPath(unregisteredSearch), owningRootB.RootPath);
+        Assert.Equal("deep/renamedB.pmx", updatedB.RelativePath);
+        Assert.Equal(targetB, updatedB.FullPath);
+        Assert.True(engine.VerifyAsset(assetB.AssetId, ct).IsHealthy);
+    }
+}

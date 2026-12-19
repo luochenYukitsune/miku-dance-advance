@@ -32,7 +32,7 @@ internal static class AssetPathSafety
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
 
-    private static StringComparison PathComparison { get; } = OperatingSystem.IsWindows()
+    internal static StringComparison PathComparison { get; } = OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase
         : StringComparison.Ordinal;
 
@@ -304,12 +304,16 @@ internal static class AssetPathSafety
             }
             catch (FileNotFoundException)
             {
+                if (fileAttributeReader is null && HasDanglingLinkTarget(current))
+                    return new ReparsePointCheckResult(ReparsePointCheckStatus.ReparsePointDetected, current, null);
                 if (normalizedStop is not null && PathComparer.Equals(trimmedCurrent, normalizedStop))
                     break;
                 continue;
             }
             catch (DirectoryNotFoundException)
             {
+                if (fileAttributeReader is null && HasDanglingLinkTarget(current))
+                    return new ReparsePointCheckResult(ReparsePointCheckStatus.ReparsePointDetected, current, null);
                 if (normalizedStop is not null && PathComparer.Equals(trimmedCurrent, normalizedStop))
                     break;
                 continue;
@@ -365,7 +369,19 @@ internal static class AssetPathSafety
     private static bool IsKnownPosixSystemSymlinkRoot(string trimmedPath)
         => trimmedPath is "/var" or "/tmp" or "/etc";
 
-    private static bool IsDosReservedDeviceNameSegment(ReadOnlySpan<char> segment)
+    private static bool HasDanglingLinkTarget(string path)
+    {
+        try
+        {
+            return new FileInfo(path).LinkTarget is not null || new DirectoryInfo(path).LinkTarget is not null;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsDosReservedDeviceNameSegment(ReadOnlySpan<char> segment)
     {
         int dotIndex = segment.IndexOf('.');
         ReadOnlySpan<char> stem = (dotIndex >= 0 ? segment[..dotIndex] : segment).TrimEnd(' ');

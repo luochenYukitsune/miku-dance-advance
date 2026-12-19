@@ -196,6 +196,14 @@ public static class AssetContentHasher
         ShortOfExpectedLength,
     }
 
+    /// <summary>Computes a SHA-256 content fingerprint directly from an in-memory byte span.</summary>
+    public static AssetContentFingerprint Compute(ReadOnlySpan<byte> data)
+    {
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(data, digest);
+        return AssetContentFingerprint.CreateSha256(data.Length, Convert.ToHexStringLower(digest));
+    }
+
     /// <summary>Computes a bounded streaming SHA-256 fingerprint from an open readable stream.</summary>
     public static AssetContentFingerprint Compute(
         Stream input,

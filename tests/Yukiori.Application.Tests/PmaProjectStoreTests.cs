@@ -475,6 +475,111 @@ public sealed class PmaProjectStoreTests : IDisposable
         Assert.Equal(original.Comment, PmxReader.Read(secondInput).Comment);
     }
 
+    [Fact]
+    public void InspectPackageMetadata_NonSeekableStream_EnforcesMaxPackageBytesAndCancellationWithoutOverReading()
+    {
+        using var project = Fixture(out _, out _);
+        string packagePath = Path.Combine(directory, "inspect-nonseekable.pma");
+        PmaProjectStore.Save(packagePath, project, cancellationToken: Token);
+        byte[] validBytes = File.ReadAllBytes(packagePath);
+
+        // 1. Valid non-seekable stream within MaxPackageBytes succeeds and leaves caller stream open.
+        using (var validStream = new NonSeekableTrackingStream(validBytes, maxBytesPerRead: 257))
+        {
+            PmaPackageMetadataSummary summary = PmaProjectStore.InspectPackageMetadata(
+                validStream,
+                new PmaLoadOptions { MaxPackageBytes = validBytes.Length },
+                Token);
+            Assert.Equal(PmaProjectStore.Format, summary.Format);
+            Assert.Equal(PmaProjectStore.Version, summary.Version);
+            Assert.True(summary.FileCount > 0);
+            Assert.Equal(validBytes.Length, validStream.TotalBytesRead);
+            Assert.False(validStream.IsDisposed);
+        }
+
+        // 2. Oversized non-seekable stream MUST abort immediately upon exceeding MaxPackageBytes without buffering the full stream.
+        const long tightBudget = 128;
+        byte[] oversizedPayload = new byte[256 * 1024];
+        using (var oversizedStream = new NonSeekableTrackingStream(oversizedPayload, maxBytesPerRead: 32))
+        {
+            Assert.Throws<InvalidDataException>(() => PmaProjectStore.InspectPackageMetadata(
+                oversizedStream,
+                new PmaLoadOptions { MaxPackageBytes = tightBudget },
+                Token));
+            Assert.True(oversizedStream.TotalBytesRead <= tightBudget + 1,
+                $"Expected bounded read <= {tightBudget + 1} bytes, observed {oversizedStream.TotalBytesRead} bytes.");
+            Assert.False(oversizedStream.IsDisposed);
+        }
+
+        // 3. Pre-canceled token aborts before reading any bytes from a non-seekable stream.
+        using (var preCanceledCts = new CancellationTokenSource())
+        using (var preCanceledStream = new NonSeekableTrackingStream(oversizedPayload, maxBytesPerRead: 32))
+        {
+            preCanceledCts.Cancel();
+            Assert.ThrowsAny<OperationCanceledException>(() => PmaProjectStore.InspectPackageMetadata(
+                preCanceledStream,
+                new PmaLoadOptions { MaxPackageBytes = oversizedPayload.Length },
+                preCanceledCts.Token));
+            Assert.Equal(0, preCanceledStream.TotalBytesRead);
+            Assert.False(preCanceledStream.IsDisposed);
+        }
+
+        // 4. Mid-read cancellation aborts bounded buffering without draining the remaining non-seekable stream.
+        using (var midCancelCts = new CancellationTokenSource())
+        using (var midCancelStream = new NonSeekableTrackingStream(oversizedPayload, maxBytesPerRead: 32, onAfterRead: () => midCancelCts.Cancel()))
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => PmaProjectStore.InspectPackageMetadata(
+                midCancelStream,
+                new PmaLoadOptions { MaxPackageBytes = oversizedPayload.Length },
+                midCancelCts.Token));
+            Assert.True(midCancelStream.TotalBytesRead <= 64,
+                $"Expected cancellation to stop reading promptly, observed {midCancelStream.TotalBytesRead} bytes.");
+            Assert.False(midCancelStream.IsDisposed);
+        }
+    }
+
+    private sealed class NonSeekableTrackingStream(byte[] payload, int maxBytesPerRead, Action? onAfterRead = null) : Stream
+    {
+        private int offset;
+        public long TotalBytesRead { get; private set; }
+        public bool IsDisposed { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int bufferOffset, int count)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            int remaining = payload.Length - offset;
+            if (remaining <= 0)
+                return 0;
+            int toCopy = Math.Min(Math.Min(count, maxBytesPerRead), remaining);
+            Buffer.BlockCopy(payload, offset, buffer, bufferOffset, toCopy);
+            offset += toCopy;
+            TotalBytesRead += toCopy;
+            onAfterRead?.Invoke();
+            return toCopy;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long seekOffset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int bufferOffset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
     private static readonly JsonSerializerOptions ModelJson = new() { IncludeFields = true };
     private static PmxModel ChangeModel(PmxModel model, Action<JsonNode> change)
     {

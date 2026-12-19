@@ -30,4 +30,10 @@ public static class PmcProjectStore
         Func<string, CancellationToken, SceneAnimationModelAsset> loadModel, IProjectPhysicsBackendProvider physics,
         PmaLoadOptions? options = null, CancellationToken cancellationToken = default)
         => PmaProjectStore.Load(path, cacheDirectory, loadModel, physics, options, cancellationToken, PmaPackageKind.Classic);
+
+    /// <summary>Reads and validates a Classic PMC archive manifest summary from an open readable stream
+    /// without extracting blobs or constructing models/physics.</summary>
+    public static PmaPackageMetadataSummary InspectPackageMetadata(Stream archiveStream, PmaLoadOptions? options = null,
+        CancellationToken cancellationToken = default)
+        => PmaProjectStore.InspectPackageMetadata(archiveStream, options, cancellationToken, PmaPackageKind.Classic);
 }
