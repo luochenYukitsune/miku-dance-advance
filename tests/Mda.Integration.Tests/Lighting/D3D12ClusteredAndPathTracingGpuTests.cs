@@ -175,6 +175,47 @@ public sealed class D3D12ClusteredAndPathTracingGpuTests
     }
 
     [Fact]
+    public void MixedStage_FirstFrameDenoisingApproachesIndependentMultiSampleReference()
+    {
+        using var session = new D3D12FrameSession();
+        var box = CreateLitBoxScene(withOccluder: true);
+        var stage = box.Materials.Select(m => m with { PhysicalStage = true, UseSceneLighting = true }).ToArray();
+        const int width = 96, height = 72;
+        RenderedFrame Capture(int samples, RayGiDenoiser denoiser)
+        {
+            var options = box.Options! with
+            {
+                PipelineMode = RenderPipelineMode.PathTracing,
+                PathTracing = new(PathTracingShadingMode.PhysicalWithStyledCharacters,
+                    SamplesPerFrame: samples, ProgressiveAccumulation: false, Denoiser: denoiser,
+                    UseHardwareRayTracing: false)
+            };
+            return session.Capture(new OriginalFrameScene(box.Surface, options: options,
+                materials: stage, lighting: box.Lighting), width, height);
+        }
+
+        var reference = Capture(64, RayGiDenoiser.Off);
+        var raw = Capture(1, RayGiDenoiser.Off);
+        var filtered = Capture(1, RayGiDenoiser.TemporalSpatial);
+        long Error(RenderedFrame image)
+        {
+            long sum = 0;
+            // Sample the receiver below the occluder, clear of silhouettes.
+            for (int y = height / 2; y < height * 3 / 4; y++)
+                for (int x = width / 3; x < width * 2 / 3; x++)
+                    for (int c = 0; c < 3; c++)
+                    {
+                        int i = (y * width + x) * 4 + c;
+                        int delta = image.Rgba[i] - reference.Rgba[i];
+                        sum += delta * delta;
+                    }
+            return sum;
+        }
+        long rawError = Error(raw), filteredError = Error(filtered);
+        Assert.True(filteredError < rawError, $"Raw SSE {rawError}, filtered SSE {filteredError}");
+    }
+
+    [Fact]
     public void PathTracingProgressiveAccumulationConvergesAndResetsOnCameraChange()
     {
         using var session = new D3D12FrameSession();

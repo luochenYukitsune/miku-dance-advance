@@ -49,18 +49,20 @@ struct VSOut
     float3 WorldPos      : TEXCOORD0;
     float3 WorldNormal   : TEXCOORD1;
     float3 SmoothNormal  : TEXCOORD2;
-    float2 Uv            : TEXCOORD3;
+    // A partially covered MSAA pixel may have its centre outside the
+    // primitive. Keep UV and opacity interpolation inside the atlas island.
+    centroid float2 Uv           : TEXCOORD3;
     float4 CurrClip      : TEXCOORD4;
     float4 PrevClip      : TEXCOORD5;
-    float2 AdditionalUv  : TEXCOORD6;
+    centroid float2 AdditionalUv : TEXCOORD6;
     float3 ModelPos      : TEXCOORD7;
     float3 ModelNormal   : TEXCOORD8;
-    float4 Uv1           : TEXCOORD9;
-    float4 Uv2           : TEXCOORD10;
-    float4 Uv3           : TEXCOORD11;
-    float4 Uv4           : TEXCOORD12;
+    centroid float4 Uv1          : TEXCOORD9;
+    centroid float4 Uv2          : TEXCOORD10;
+    centroid float4 Uv3          : TEXCOORD11;
+    centroid float4 Uv4          : TEXCOORD12;
     float3 RawRadialSeed : TEXCOORD13;
-    float4 VertexColor   : COLOR0;
+    centroid float4 VertexColor  : COLOR0;
 };
 
 struct BasePassMRT
@@ -174,7 +176,9 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
     float2 uvDx = ddx(sIn.Uv);
     float2 uvDy = ddy(sIn.Uv);
     float3 lightDir = SafeNormalize(g_PrimaryLightDirAndStrength.xyz, float3(0.0, 1.0, 0.0));
-    float animeFaceCelLit = MdaV2EvaluateAnimeFaceCel(g_Draw, sIn.WorldPosition, lightDir, 1.15);
+    bool common = (matFlags & MDA_MAT_GENERATED_COMMON_TOON) != 0u && MdaV2UsesAutomaticShading(g_Draw);
+    float planeResponse = common ? saturate(g_Draw.FaceBasisForward.w) * g_PbrIblParams.w : 0.0;
+    float animeFaceCelLit = MdaV2EvaluateAnimeFaceCel(g_Draw, sIn.WorldPosition, lightDir, 1.15, planeResponse);
 
     // 1. Sample linear albedo BEFORE sphere-map projection.
     float3 geoN = SafeNormalize(sIn.WorldNormal, float3(0.0, 1.0, 0.0));
@@ -204,7 +208,10 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
 
     float lightStrength = max(g_PrimaryLightDirAndStrength.w, 0.0);
     float3 lightColor = max(g_PrimaryLightColorAndFloor.rgb, 0.0) * lightStrength;
+    bool skin = common && surfaceClass == MDA_SURFACE_CLASS_SKIN && isCharacter;
     float3 charLightColor = MdaV2ResolveCharacterPrimaryLight(lightColor, isFace || isEye);
+    if (skin)
+        charLightColor = lerp(charLightColor, MdaV2ResolveCharacterPrimaryLight(lightColor, true), g_PbrIblParams.w);
 
     // 2. Shading normal (Sphere-Normal blend for ordinary PMX faces without FaceSDF)
 
@@ -342,23 +349,52 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         float3 toonFactor = (hasPmxToon || g_Draw.OutlineParams.w <= 0.5)
             ? MdaV2SampleToonRamp(g_Draw, litFactor)
             : lerp(g_Draw.ToonShadowColorAndSharp.rgb, float3(1.0, 1.0, 1.0), saturate(litFactor));
-        float envTintWeight = isFace ? 0.22 : 0.65;
+        float skinResponse = skin ? response : 0.0;
+        float envTintWeight = isFace ? 0.22 : lerp(0.65, 0.22, skinResponse);
         float3 shadowEnvTint = lerp(float3(1.0, 1.0, 1.0),
             max(lowFreqAmbient / max(LuminanceRec709(lowFreqAmbient), 0.15), 0.25),
             g_AmbientTintAndStrength.w * envTintWeight);
 
         float litMask = saturate(litFactor);
-        // A sampled or explicitly authored response already defines the cel curve.
-        // Only shape the generated ramp. Keep its original endpoint for GI eligibility.
+        // Keep authored ramps, explicit cel thresholds and GI eligibility independent
+        // from the built-in shaping of synthesized common presets.
         float3 paletteToon = toonFactor;
-        if (directionC && !hasPmxToon && g_Draw.OutlineParams.w <= 0.5)
-            MdaV2ShapeCharacterToon(surfaceClass, rawNdotL, shadowVis, response, toonFactor, litMask);
+        if (skin || (common && isFace && !hasFaceSdf))
+        {
+            // A shared preset is an sRGB ramp. Its decoded grey endpoint is
+            // too dark for skin next to a face lit by the analytic head plane.
+            // Use the same cel palette, retaining the body's cast shadows.
+            float formWeight = isFace ? saturate(g_Draw.FaceBasisForward.w) : 1.0;
+            float wrap = saturate(rawNdotL * 0.5 + 0.5);
+            float form = lerp(1.0, wrap, formWeight);
+            float litValue = lerp(LuminanceRec709(MDA_V2_SKIN_SHADE), 1.0, form);
+            float plane = isFace ? litMask : smoothstep(-0.18, 0.24, rawNdotL) * shadowVis;
+            float3 high = MdaV2SampleToonRamp(g_Draw, 1.0);
+            toonFactor = lerp(toonFactor, high * lerp(MDA_V2_SKIN_SHADE, litValue, plane), response);
+            litMask = lerp(litMask, plane, response);
+        }
+        else if (directionC && (!hasPmxToon || common) && g_Draw.OutlineParams.w <= 0.5)
+        {
+            float nl = rawNdotL;
+            if (common && isHair)
+            {
+                float3 radial = SafeNormalize(sIn.WorldPosition - g_Draw.FaceCenterWorld.xyz, shadingN);
+                // Head-centred normals are appropriate on the crown. On a
+                // hanging lock they point toward the floor, flattening an
+                // entire side into the same unlit band.
+                float3 up = SafeNormalize(cross(g_Draw.FaceBasisForward.xyz, g_Draw.FaceBasisRight.xyz), float3(0, 1, 0));
+                float below = saturate(-dot(radial, up));
+                float3 crown = MdaV2HairMacroNormal(shadingN, radial);
+                nl = dot(SafeNormalize(lerp(crown, shadingN, below), shadingN), lightDir);
+            }
+            MdaV2ShapeCharacterToon(g_Draw, surfaceClass, nl, shadowVis, response, common, toonFactor, litMask);
+        }
 
         float3 litLight = max(charLightColor * 1.05, ambientBase);
         float3 shadowBase = max(charLightColor * 0.92, ambientBase);
         float3 shadowLight = toonFactor * shadowEnvTint * shadowBase;
         // Preserve authored warm-pink PMX toon ramps (e.g. toon3.png) on faces instead of graying with cool sky ambient.
-        float envReadabilityFloor = (isFace ? 0.05 : 0.18) * saturate(LuminanceRec709(ambientBase));
+        float envReadabilityFloor = (isFace ? 0.05 : lerp(0.18, 0.05, skinResponse)) * saturate(LuminanceRec709(ambientBase));
         shadowLight = lerp(shadowLight, ambientBase, envReadabilityFloor);
         float3 baseCelLight = lerp(shadowLight, litLight * toonFactor, litMask);
         directColor = MdaV2ApplyCharacterRayGiAndAo(
@@ -376,9 +412,9 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
         float termGate = isStage ? 0.0 : (isFace ? faceSunGate : smoothstep(0.18, 0.65, shadowVis));
         float termStrength = (isEye || (directionC && surfaceClass == MDA_SURFACE_CLASS_METAL)) ? 0.0 : (isFace ? (g_LightingFeedback.y * 0.24 * termGate) : (g_LightingFeedback.y * 0.85 * termGate));
         float hueShiftScale = (isFace || isEye) ? 0.0 : (hasPmxToon ? 0.25 : 1.0);
-        float hueShift = g_LightingFeedback.z * hueShiftScale;
+        float hueShift = g_LightingFeedback.z * hueShiftScale * (1.0 - skinResponse);
         directColor = MdaV2ApplyTerminatorAndShadowHue(
-            directColor, albedo, litFactor,
+            directColor, albedo, common ? litMask : litFactor,
             termStrength, hueShift, isSkinOrFace);
         directColor *= diffuseMetalScale;
         nativePaletteBudget = MdaV2ComputeNativePaletteBudget(
@@ -456,9 +492,12 @@ MdaV2SurfaceOutput EvaluateBuiltInModernV2Surface(MdaV2SurfaceInput sIn)
             float3 ring = MdaV2EvaluateDirectionCHairAngelRing(g_Draw, sIn.WorldPosition, strand,
                 shadingN, keyDir, sIn.ViewDir, albedo, sun + localKey + sky, hairShade);
             directColor *= lerp(1.0, hairShade, response);
-            float3 strandIbl = MdaV2EvaluateHairStrandIbl(g_Draw, strand, shadingN, sIn.ViewDir,
+            float3 strandReflection = MdaV2EvaluateHairStrandIbl(g_Draw, strand, shadingN, sIn.ViewDir,
                 reflection, litFactor);
-            float3 crownSpec = MdaV2CompressStylizedSpecular(directColor, ring + hairSpec * (0.35 * sunVis) + strandIbl, 1.65);
+            if (common)
+                strandReflection += MdaV2HairFiberReflection(g_Draw, shadingN, strand, sIn.ViewDir, keyDir,
+                    albedo, sun + localKey + sky);
+            float3 crownSpec = MdaV2CompressStylizedSpecular(directColor, ring + hairSpec * (0.35 * sunVis) + strandReflection, 1.65);
             specContrib = lerp(specContrib, crownSpec * sphereMask, response);
         }
     }
