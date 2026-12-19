@@ -405,9 +405,7 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
         var plan = EmmImportPlan.Create(document, Path.Combine(scratch, "draft.emm"), [new(id, true, path, 0)]);
         var effects = D3D9ClassicCompatRuntimeFactory.WrapEffects(
             D3D9ClassicEffectsPreparation.Capture(plan, _ => null, new NoopEffectInspector(), cancellationToken: Token).Preparation!);
-        var constructor = typeof(EditorClassicDocumentState).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
-            .Single(value => value.GetParameters()[0].ParameterType == typeof(SceneProjectSession));
-        var metadata = (EditorClassicDocumentState)constructor.Invoke([project, null, null, effects, false]);
+        var metadata = EditorClassicDocumentState.Capture(project, effects, compatFactory: new D3D9ClassicCompatRuntimeFactory());
         var workspace = new EditorProjectWorkspace();
         typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(workspace, project);
         typeof(EditorProjectWorkspace).GetProperty("ProjectMetadata", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(workspace, metadata);
