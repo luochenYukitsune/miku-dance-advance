@@ -621,4 +621,26 @@ public sealed class EditorViewportPipelineTests(EditorViewportPipelineSession fi
         public void ReleaseAll() { foreach (var gate in gates.Concat(permits).Concat(aheadGates)) gate.TrySetResult(); }
     }
 
+    [Fact]
+    public async Task ViewportDeliversManualSelfShadowDraftIntoRenderedPreviewFrame()
+    {
+        var renderer = new FakeRenderer();
+        renderer.ReleaseAll();
+        var f = await Create(_ => renderer);
+        try
+        {
+            var initial = await Next(renderer.Frames);
+            Assert.Null(initial.SelfShadow);
+
+            var draft = new VmdSelfShadowPose(2, 0.046f);
+            await Ui(() => { f.Host.SetSelfShadowPose(draft); return true; });
+            var withDraft = await Next(renderer.Frames);
+            Assert.Equal(draft, withDraft.SelfShadow);
+
+            await Ui(() => { f.Host.SetSelfShadowPose(null); return true; });
+            var cleared = await Next(renderer.Frames);
+            Assert.Null(cleared.SelfShadow);
+        }
+        finally { await Cleanup(f, renderer); }
+    }
 }

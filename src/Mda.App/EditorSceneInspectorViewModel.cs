@@ -85,6 +85,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action<PmmCameraPose>? CameraPoseChanged;
     public event Action<PmmLightPose>? LightPoseChanged;
+    public event Action<VmdSelfShadowPose>? SelfShadowPoseChanged;
     public ICommand RegisterCameraKeyframeCommand { get; }
     public ICommand RegisterLightKeyframeCommand { get; }
     public ICommand RevertDraftCommand { get; }
@@ -499,16 +500,14 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         selfShadowPose = pose;
         selfShadowDraft = true;
         contextRevision++;
-        Changed(nameof(SelfShadowPose));
-        Changed(nameof(HasSelfShadowDraft));
+        PublishSelfShadow();
     }
     internal void RestoreSelfShadowPoseWithoutDraft(VmdSelfShadowPose pose)
     {
         selfShadowPose = pose;
         selfShadowDraft = false;
         contextRevision++;
-        Changed(nameof(SelfShadowPose));
-        Changed(nameof(HasSelfShadowDraft));
+        PublishSelfShadow();
     }
     internal void ClearSelfShadowDraftFromPlugin()
     {
@@ -519,8 +518,14 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     {
         selfShadowPose = tracks.SelfShadowAt(CurrentFrame) ?? new VmdSelfShadowPose(0, 0f);
         selfShadowDraft = false;
+        PublishSelfShadow();
+    }
+    private void PublishSelfShadow()
+    {
         Changed(nameof(SelfShadowPose));
         Changed(nameof(HasSelfShadowDraft));
+        if (selfShadowPose.Mode <= 2 && float.IsFinite(selfShadowPose.Distance))
+            SelfShadowPoseChanged?.Invoke(selfShadowPose);
     }
     private void ReadCameraFields()
     {

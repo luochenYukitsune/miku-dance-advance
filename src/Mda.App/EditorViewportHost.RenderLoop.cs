@@ -276,6 +276,7 @@ public sealed partial class EditorViewportHost
         }
         sampledCameraPose = frame.Camera;
         if (manualLightPose is { } light) frame = frame with { Light = light };
+        if (manualSelfShadowPose is { } selfShadow) frame = frame with { SelfShadow = selfShadow };
         if (isPilotingCamera)
         {
             if (manualCameraPose is { } editorCamera)

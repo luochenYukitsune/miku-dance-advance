@@ -20,7 +20,8 @@ internal static class EditorRecoveryNumericInputs
         "CurrentFrameInput", "MoveAnimationKeysFrame", "BonePositionX", "BonePositionY", "BonePositionZ",
         "BoneRotationX", "BoneRotationY", "BoneRotationZ", "MorphWeight",
         "CameraCenterX", "CameraCenterY", "CameraCenterZ", "CameraRotationX", "CameraRotationY", "CameraRotationZ",
-        "CameraDistance", "CameraFov", "LightIntensity", "LightColorR", "LightColorG", "LightColorB",
+        "CameraDistance", "CameraFov", "LightIntensity", "LightAzimuth", "LightElevation",
+        "LightColorR", "LightColorG", "LightColorB",
         "LightDirectionX", "LightDirectionY", "LightDirectionZ"
     };
 

@@ -46,4 +46,18 @@ internal sealed record EditorFileOpenRequest(string FullPath, EditorFileOpenKind
             }, token)) : null;
         return new(full, kind, format);
     }
+
+    internal static EditorFileOpenRequest PrepareProject(string path, EditorPreferences preferences,
+        EditorProjectFormat currentFormat, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(preferences);
+        ArgumentNullException.ThrowIfNull(currentFormat);
+        var request = Prepare(["--open", path], preferences, token)!;
+        if (request.Kind is not (EditorFileOpenKind.Project or EditorFileOpenKind.Pmm))
+            throw new NotSupportedException(EditorLocalization.Text("Mda.Text.FileOpen.Unsupported"));
+        if (request.Kind == EditorFileOpenKind.Project && request.ProjectFormat != currentFormat)
+            throw EditorLocalization.NotSupported("Mda.Text.FileOpen.EngineMismatch");
+        return request;
+    }
 }

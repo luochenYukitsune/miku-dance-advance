@@ -22,7 +22,8 @@ public partial class EditorWindow
 
     private async Task<bool> ImportModelAsync(string? requestedPath)
     {
-        if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync()) return false;
+        if (_shell is not { IsBusy: false } shell) return false;
+        var document = shell.Workspace.DocumentId;
         string[] paths;
         if (requestedPath is not null)
         {
@@ -40,21 +41,40 @@ public partial class EditorWindow
                 FileTypeFilter = [new(EditorLocalization.Text("MMD 模型")) { Patterns = ["*.pmx", "*.pmd"] }]
             });
         }
+        if (paths.Length == 0 || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
         bool committed = false;
         foreach (string path in paths)
         {
-            Guid importedId = Guid.Empty;
-            if (_shell is not { } shell) continue;
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
+            SceneAnimationModelAsset? prepared = null;
+            await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
+                prepared = await Task.Run(() => EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token), token));
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
+            if (prepared is not { } model) continue;
             var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting ?? SceneLightingSnapshot.Empty,
                 EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine));
-            if (options is null) continue;
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
+            if (options is null)
+            {
+                if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
+                continue;
+            }
+            if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync())
+            {
+                if (ReferenceEquals(shell, _shell) && shell.Workspace.DocumentId == document && shell.ActivityState != EditorActivityState.Failed)
+                    shell.MarkOperationCancelled();
+                return committed;
+            }
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
+            Guid importedId = Guid.Empty;
             var workingFocus = shell.SceneInspector.CameraPose.LookAt;
             await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
             {
-                var model = await Task.Run(() => EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token), token);
                 token.ThrowIfCancellationRequested();
                 // Workspace commit and its physics preparation cannot be interrupted safely.
                 shell.CanCancelOperation = false;
+                if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document)
+                { shell.MarkOperationCancelled(); return; }
                 int oldLights = shell.Workspace.Session?.Lighting.Lights.Count ?? 0;
                 var id = await Task.Run(() => shell.Workspace.AddModel(path, model, options, workingFocus));
                 importedId = id;
@@ -74,7 +94,8 @@ public partial class EditorWindow
                 committed = true;
                 RememberOpenDirectory(path);
             });
-            if (importedId != Guid.Empty) await ReviewOrphanRestorationAsync(importedId);
+            if (importedId != Guid.Empty && ReferenceEquals(shell, _shell) && shell.Workspace.DocumentId == document)
+                await ReviewOrphanRestorationAsync(importedId);
         }
         return committed;
     }
@@ -103,7 +124,7 @@ public partial class EditorWindow
             });
             path = files.FirstOrDefault();
         }
-        if (path is null) return false;
+        if (path is null || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
         SceneMotionAsset? prepared = null;
         await ExecuteAsync(EditorLocalization.Text("正在载入动作…"), async token =>
         {
@@ -130,7 +151,7 @@ public partial class EditorWindow
             token.ThrowIfCancellationRequested();
             prepared = decoded;
         });
-        if (prepared is not { } motion || document != shell.Workspace.DocumentId) return false;
+        if (prepared is not { } motion || !ReferenceEquals(shell, _shell) || document != shell.Workspace.DocumentId) return false;
         bool toScene = sceneOnly || EditorProjectInterchange.IsStandaloneSceneMotion(motion.Motion);
         if (toScene && !EditorProjectInterchange.HasSceneKeys(motion.Motion))
         {
@@ -147,8 +168,13 @@ public partial class EditorWindow
             // Decode again with the newly selected model's names, as for an ordinary character import.
             return await ImportMotionAsync(path);
         }
-        if (!await CheckPoseDraftsAsync(preserveModelDrafts: toScene, includeSelfShadowDraft: toScene && motion.Motion.SelfShadowKeyframes.Count != 0)
-            || document != shell.Workspace.DocumentId) return false;
+        if (!await CheckPoseDraftsAsync(preserveModelDrafts: toScene, includeSelfShadowDraft: toScene && motion.Motion.SelfShadowKeyframes.Count != 0))
+        {
+            if (ReferenceEquals(shell, _shell) && shell.Workspace.DocumentId == document && shell.ActivityState != EditorActivityState.Failed)
+                shell.MarkOperationCancelled();
+            return false;
+        }
+        if (!ReferenceEquals(shell, _shell) || document != shell.Workspace.DocumentId) return false;
         bool committed = false;
         await ExecuteAsync(EditorLocalization.Text("正在载入动作…"), async token =>
         {
@@ -200,7 +226,7 @@ public partial class EditorWindow
 
     private async Task OpenProjectAsync()
     {
-        if (!await CheckUnsavedAsync() || _shell is not { } shell) return;
+        if (_shell is not { IsBusy: false } shell) return;
         string extension = shell.Workspace.ProjectFormat.Extension;
         using var startFolder = await TryGetStartLocationAsync(
             CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory, _recentProjects.Current.LastOpenDirectory);
@@ -212,7 +238,33 @@ public partial class EditorWindow
             FileTypeFilter = [new(EditorLocalization.Text("MDA / MMD 工程")) { Patterns = ["*" + extension, "*.pmm"] }]
         });
         if (files.FirstOrDefault() is not { } path) return;
-        await OpenProjectPathAsync(path);
+        await OpenGuardedProjectFileAsync(path);
+    }
+
+    private async Task<bool> OpenGuardedProjectFileAsync(string path)
+    {
+        if (_shell is not { IsBusy: false } shell) return false;
+        var document = shell.Workspace.DocumentId;
+        var preferences = _preferences;
+        var format = shell.Workspace.ProjectFormat;
+        EditorFileOpenRequest? request = null;
+        await ExecuteAsync(EditorLocalization.Text("正在打开工程…"), async token =>
+            request = await Task.Run(() => EditorFileOpenRequest.PrepareProject(path, preferences, format, token), token));
+        if (request is null || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
+        if (request.Kind == EditorFileOpenKind.Pmm)
+        {
+            bool openedPmm = await OpenPmmAsync(request.FullPath, checkUnsavedBeforeAdopt: true);
+            if (openedPmm) RememberOpenedOrSavedProject(request.FullPath);
+            else if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
+            return openedPmm;
+        }
+        if (!await CheckUnsavedAsync())
+        {
+            if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
+            return false;
+        }
+        if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
+        return await OpenProjectPathAsync(request.FullPath);
     }
 
     private async Task<bool> OpenProjectPathAsync(string path)
@@ -229,6 +281,7 @@ public partial class EditorWindow
         await ExecuteAsync(EditorLocalization.Text("正在打开工程…"), async token =>
         {
             await Task.Run(() => shell.Workspace.Open(path, token), token);
+            shell.RefreshWorkspace();
             shell.CurrentFrame = (int)shell.Workspace.Session!.CurrentFrame;
             shell.OperationStatus = shell.Workspace.NeedsUpgradeCopy
                 ? EditorLocalization.Text("Mda.Text.Project.UpgradeOpened")

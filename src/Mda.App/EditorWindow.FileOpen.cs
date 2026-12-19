@@ -19,9 +19,17 @@ public partial class EditorWindow
                 case EditorFileOpenKind.Project:
                     if (request.ProjectFormat != shell.Workspace.ProjectFormat)
                         throw EditorLocalization.NotSupported("Mda.Text.FileOpen.EngineMismatch");
-                    return await CheckUnsavedAsync() && await OpenProjectPathAsync(request.FullPath);
+                    var document = shell.Workspace.DocumentId;
+                    return await CheckUnsavedAsync() && ReferenceEquals(shell, _shell) && shell.Workspace.DocumentId == document
+                        && await OpenProjectPathAsync(request.FullPath);
                 case EditorFileOpenKind.Pmm:
-                    return await CheckUnsavedAsync() && await OpenProjectPathAsync(request.FullPath);
+                {
+                    bool openedPmm = await OpenPmmAsync(request.FullPath, checkUnsavedBeforeAdopt: true);
+                    if (openedPmm) RememberOpenedOrSavedProject(request.FullPath);
+                    else if (ReferenceEquals(shell, _shell) && shell.ActivityState != EditorActivityState.Failed)
+                        shell.MarkOperationCancelled();
+                    return openedPmm;
+                }
                 case EditorFileOpenKind.Model:
                     return await ImportModelAsync(request.FullPath);
                 case EditorFileOpenKind.Motion when shell.HasProject:
