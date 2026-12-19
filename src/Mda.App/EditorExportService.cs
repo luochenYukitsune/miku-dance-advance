@@ -60,9 +60,9 @@ public static partial class EditorExportService
                         try { validateDocumentId(workspace.DocumentId); }
                         catch { rejectedBeforeStart = true; throw; }
                     }
-                    var source = workspace.Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
+                    var source = workspace.Session ?? throw EditorLocalization.InvalidOperation("请先载入模型。");
                     if (draft.Request.Plan.EndFrame > source.DurationFrames)
-                        throw new ArgumentOutOfRangeException(nameof(draft), EditorLocalization.Text("输出区间超出工程的最后关键帧。"));
+                        throw EditorLocalization.OutOfRange(nameof(draft), "输出区间超出工程的最后关键帧。");
                     // Resolve tools before preparing the solver graph. Never install tools or search PATH.
                     FfmpegToolchain? resolvedTools = draft.MediaKind == OutputMediaKind.Video
                         ? new(RequireToolPath(ffmpegPath, "FFmpeg"), RequireToolPath(ffprobePath, "FFprobe")) : null;
@@ -341,7 +341,7 @@ public static partial class EditorExportService
             if (File.Exists(bundled)) path = bundled;
         }
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
-            throw new ArgumentException(EditorLocalization.Format("请在设置中选择 {0} 的完整可执行文件路径。", name));
+            throw EditorLocalization.Error("请在设置中选择 {0} 的完整可执行文件路径。", name);
         return path;
     }
 

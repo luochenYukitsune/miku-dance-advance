@@ -148,7 +148,7 @@ public partial class EditorWindow
         var motion = session.CaptureAuthoredContent().SceneMotion?.Motion;
         if (motion is null || !EditorProjectInterchange.HasSceneKeys(motion))
         {
-            await ShowErrorAsync(new InvalidOperationException(Text("Mda.Text.SceneVmd.NoTracks")));
+            await ShowErrorAsync(InvalidOperation("Mda.Text.SceneVmd.NoTracks"));
             return;
         }
         if (motion.CameraKeyframes.Count > 0 && session.PmmControls?.HasRegisteredCameraParent == true

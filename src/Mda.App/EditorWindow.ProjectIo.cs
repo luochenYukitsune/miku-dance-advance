@@ -113,7 +113,7 @@ public partial class EditorWindow
         bool toScene = sceneOnly || EditorProjectInterchange.IsStandaloneSceneMotion(motion.Motion);
         if (toScene && !EditorProjectInterchange.HasSceneKeys(motion.Motion))
         {
-            await ShowErrorAsync(new InvalidDataException(EditorLocalization.Text("Mda.Text.SceneVmd.NoTracks")));
+            await ShowErrorAsync(EditorLocalization.InvalidData("Mda.Text.SceneVmd.NoTracks"));
             return false;
         }
         if (!toScene && selected is null)
@@ -157,7 +157,7 @@ public partial class EditorWindow
             }
             else
             {
-                if (selected is null) throw new InvalidOperationException(EditorLocalization.Text("请选择动作所属的模型。"));
+                if (selected is null) throw EditorLocalization.InvalidOperation("请选择动作所属的模型。");
                 var old = shell.Workspace.Motions.First(item => item.ObjectId == selected.ObjectId).Motion;
                 if ((old.BoneKeyframes.Count != 0 || old.MorphKeyframes.Count != 0 || old.IkKeyframes.Count != 0)
                     && !await EditorDialogs.ConfirmAsync(this, EditorLocalization.Text("替换模型动作"),
@@ -229,7 +229,7 @@ public partial class EditorWindow
             try
             {
                 if (shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade)
-                    throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Project.StaleUpgrade"));
+                    throw EditorLocalization.InvalidOperation("Mda.Text.Project.StaleUpgrade");
                 using var snapshot = shell.Workspace.CaptureRecoverySnapshot(token);
                 await Task.Run(() => shell.Workspace.SaveCaptured(path, snapshot, token, release: true), token);
                 shell.OperationStatus = EditorLocalization.Text("工程已保存。");
