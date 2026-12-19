@@ -152,16 +152,6 @@ internal static class PortableModelAssets
         // The outside file is never read. A referenced file inside the model folder that is missing or unreadable
         // still fails the save (MissingModelDependencyException as the inner cause) unless the caller explicitly
         // opted in to leaving it empty (PmaSaveOptions.LeaveMissingModelDependenciesEmpty, manual save only).
-        string HandleMissingDependency(string reference, Exception exception)
-        {
-            if (capture.LeaveMissingDependenciesEmpty)
-            {
-                capture.Skip(path, reference, "the file is missing or cannot be read");
-                return "";
-            }
-            throw new IOException($"Cannot copy dependency '{reference}' for model '{path}'.",
-                new MissingModelDependencyException(path, reference, exception));
-        }
         string Copy(string reference)
         {
             if (reference.Length == 0) return reference;
@@ -172,15 +162,21 @@ internal static class PortableModelAssets
             Resource resource;
             try
             {
-                // Reject reparse points inside the catch block with !IsRedirectError so confirmed
-                // symlinks/junctions are always rejected, while attribute permission/IO failures
-                // follow the same missing-dependency handling as opening the file.
+                // An attribute probe that fails (e.g. access revoked after loading) is an unreadable dependency
+                // like any other. The filter below lets a confirmed reparse point through, so symlinks/junctions
+                // are never misclassified as missing textures or silently dropped under the manual opt-in.
                 RejectRedirects(dependency, limits.GetAttributes);
                 resource = SnapshotFile(dependency, limits.FileBytes, token, limits.GetAttributes);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
             {
-                return HandleMissingDependency(reference, exception);
+                if (capture.LeaveMissingDependenciesEmpty)
+                {
+                    capture.Skip(path, reference, "the file is missing or cannot be read");
+                    return "";
+                }
+                throw new IOException($"Cannot copy dependency '{reference}' for model '{path}'.",
+                    new MissingModelDependencyException(path, reference, exception));
             }
             // Keep an ASCII extension so packaged names remain canonical; local files with non-ASCII extensions
             // (e.g. "paint.画像" holding DDS data) stay packaged under ".bin".
@@ -239,8 +235,8 @@ internal static class PortableModelAssets
             {
                 if (name.Length == 0) return name;
                 bool common = Enumerable.Range(1, 10).Any(i => name.Equals($"toon{i:00}.bmp", StringComparison.OrdinalIgnoreCase));
-                // Unreferenced PMD toon slots are never loaded by the adapter; keep built-in names intact
-                // and blank non-builtin slots without touching disk or blocking save.
+                // A slot no material uses is never loaded, so its file is neither probed nor packaged (as for
+                // unreferenced PMX textures). A built-in name stays: it only names the shared toon.
                 if (!usedToons.Contains(index)) return common ? name : "";
                 // Saba checks a model-local toon before the shared data directory. Preserve an
                 // authored local override, even if its name happens to equal a built-in toon.
@@ -252,19 +248,17 @@ internal static class PortableModelAssets
                     capture.Skip(path, name, error.Message);
                     return "";
                 }
-                if (common)
+                if (!common) return Copy(name);
+                // Loading falls back to the built-in toon when it cannot see a local override, so an override
+                // that cannot be probed counts as absent here too. A reparse point still fails the save.
+                try
                 {
-                    bool exists;
-                    try
-                    {
-                        RejectRedirects(local, limits.GetAttributes);
-                        exists = File.Exists(local);
-                    }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
-                    {
-                        return HandleMissingDependency(name, exception);
-                    }
-                    if (!exists) return name;
+                    RejectRedirects(local, limits.GetAttributes);
+                    if (!File.Exists(local)) return name;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
+                {
+                    return name;
                 }
                 return Copy(name);
             }).ToArray();

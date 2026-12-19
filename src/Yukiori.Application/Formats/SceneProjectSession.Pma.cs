@@ -65,7 +65,7 @@ public sealed partial class SceneProjectSession
         foreach (var item in layout["objects"]!.AsArray()) item!["sourcePath"] = portable.Paths[item["id"]!.GetValue<Guid>()];
         File.WriteAllText(path, node.ToJsonString());
         var retained = input.Retained?.Models.ToDictionary(m => m.ObjectId) ?? [];
-        var reloaded = PmaProjectStore.ReloadedOriginals(input.Retained, originals, token);
+        var reloaded = PmaProjectStore.ReloadedOriginals(input.Retained, originals, token, leaveMissing);
         var models = new List<PmaModelVersion>();
         foreach (var item in input.Composition.Objects)
         {

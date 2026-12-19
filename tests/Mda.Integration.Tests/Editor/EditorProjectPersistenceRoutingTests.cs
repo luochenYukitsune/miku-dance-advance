@@ -288,6 +288,80 @@ public sealed partial class EditorProjectPersistenceRoutingTests : IAsyncDisposa
         }, Token);
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReopenedPackageWithDeletedExtractedTextureSavesEmptyOnOptInAndReopensDegraded(bool classic)
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            string modelDir = files.Path(classic ? "reopen-missing-classic" : "reopen-missing-modern");
+            Directory.CreateDirectory(modelDir);
+            byte[] bmpA = EditorClassicToonPackageTests.Bitmap();
+            byte[] bmpB = EditorClassicToonPackageTests.Bitmap();
+            bmpB[54] = 77;
+            File.WriteAllBytes(System.IO.Path.Combine(modelDir, "missing.bmp"), bmpA);
+            File.WriteAllBytes(System.IO.Path.Combine(modelDir, "keep.bmp"), bmpB);
+
+            var basis = EditorRecoveryPmaIntegrationTests.Model();
+            var m0 = basis.Materials[0];
+            var twoMaterialModel = new PmxModel
+            {
+                Header = basis.Header, Name = "reopen-two-mat", EnglishName = "", Comment = "", EnglishComment = "",
+                Vertices = basis.Vertices, Faces = [basis.Faces[0], basis.Faces[0]],
+                Textures = ["missing.bmp", "keep.bmp"],
+                Materials =
+                [
+                    new() { Name = "mat-missing", EnglishName = "", Diffuse = m0.Diffuse, Specular = m0.Specular,
+                        SpecularPower = m0.SpecularPower, Ambient = m0.Ambient, DrawMode = m0.DrawMode,
+                        EdgeColor = m0.EdgeColor, EdgeSize = m0.EdgeSize, TextureIndex = 0, SphereTextureIndex = -1,
+                        SphereMode = PmxSphereMode.None, ToonMode = PmxToonMode.Common, ToonTextureIndex = 0, Memo = "", FaceVertexCount = 3 },
+                    new() { Name = "mat-keep", EnglishName = "", Diffuse = m0.Diffuse, Specular = m0.Specular,
+                        SpecularPower = m0.SpecularPower, Ambient = m0.Ambient, DrawMode = m0.DrawMode,
+                        EdgeColor = m0.EdgeColor, EdgeSize = m0.EdgeSize, TextureIndex = 1, SphereTextureIndex = -1,
+                        SphereMode = PmxSphereMode.None, ToonMode = PmxToonMode.Common, ToonTextureIndex = 0, Memo = "", FaceVertexCount = 3 }
+                ],
+                Bones = basis.Bones, Morphs = basis.Morphs, DisplayFrames = basis.DisplayFrames,
+                RigidBodies = basis.RigidBodies, Joints = basis.Joints, SoftBodies = basis.SoftBodies
+            };
+            string modelPath = System.IO.Path.Combine(modelDir, "model.pmx");
+            File.WriteAllBytes(modelPath, PmxWriter.ToBytes(twoMaterialModel));
+
+            using var workspace = classic
+                ? files.Workspace()
+                : new EditorProjectWorkspace { PackageCacheDirectory = files.Path("reopen-modern-cache") };
+            workspace.AddModel(modelPath, EditorProjectWorkspace.LoadModelAssetWithLimits(modelPath, workspace.Preferences.PmxMaxBytes, Token), ModelRole.Character);
+            string packagePath = files.Path(classic ? "reopen-missing.pmc" : "reopen-missing.pma");
+            workspace.Save(packagePath, Token);
+            byte[] originalBytes = File.ReadAllBytes(packagePath);
+
+            // Reopen the package so the unedited model's original and edited bundles share one extracted directory.
+            await Task.Run(() => workspace.Open(packagePath, Token), Token);
+            string extractedModelPath = Assert.Single(workspace.Session!.Objects).SourcePath;
+            var extractedModel = PmxReader.Read(extractedModelPath);
+            string extractedMissing = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(extractedModelPath)!, extractedModel.Textures[0]);
+            Assert.True(File.Exists(extractedMissing));
+            File.Delete(extractedMissing);
+
+            var strictError = Assert.ThrowsAny<IOException>(() => workspace.Save(packagePath, Token));
+            var missing = MissingModelDependencyException.Find(strictError);
+            Assert.NotNull(missing);
+            Assert.Equal(extractedModel.Textures[0], missing.TextureReference);
+            Assert.Equal(originalBytes, File.ReadAllBytes(packagePath));
+
+            workspace.Save(packagePath, leaveMissingModelDependenciesEmpty: true, Token);
+            await Task.Run(() => workspace.Open(packagePath, Token), Token);
+            var reopenedModel = Assert.Single(workspace.Motions).Model;
+            Assert.Equal("", reopenedModel.Textures[0]);
+            Assert.NotEqual("", reopenedModel.Textures[1]);
+            var reopenedSurface = Assert.Single(workspace.Session!.Objects).Source.Surface.Snapshot;
+            Assert.Equal(-1, reopenedSurface.Materials[0].DiffuseTexture);
+            Assert.True(reopenedSurface.Materials[1].DiffuseTexture >= 0);
+            Assert.Equal(EditorTextureLoader.Decode(bmpB, "keep.bmp", Token).Rgba.ToArray(),
+                reopenedSurface.Textures[reopenedSurface.Materials[1].DiffuseTexture].Rgba.ToArray());
+            return true;
+        }, Token);
+
+    [Theory]
     [InlineData(SceneMediaKind.Audio, "secret.txt")]
     [InlineData(SceneMediaKind.Video, "secrets.json")]
     [InlineData(SceneMediaKind.BackgroundImage, "private.key")]

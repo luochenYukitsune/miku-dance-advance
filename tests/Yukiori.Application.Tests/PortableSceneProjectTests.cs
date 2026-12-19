@@ -165,6 +165,25 @@ public sealed class PortableSceneProjectTests : IDisposable
     }
 
     [Fact]
+    public void UnreferencedPmdToonSlotsAreNeitherPackagedNorRequiredToExist()
+    {
+        var model = Pmd() with { HasAnimationTail = true, HasToonExtension = true, BoneDisplayFrames = [new("センター", [])],
+            Materials = [Pmd().Materials[0] with { ToonIndex = 0 }],
+            ToonTextures = ["custom.bmp", "private.png", "gone.bmp", .. Enumerable.Range(4, 7).Select(i => $"toon{i:00}.bmp")] };
+        WriteTexture("custom.bmp"); File.WriteAllText(Path.Combine(Source, "private.png"), "private");
+        string path = Path.Combine(Source, "model.pmd"); File.WriteAllBytes(path, PmdWriter.ToBytes(model));
+        SceneProjectStore.Save(Project, Composition(path), new(), Portable, Token);
+        string bundle = Bundle();
+        PmdModel saved;
+        using (var stream = File.OpenRead(Path.Combine(bundle, "model.pmd"))) saved = PmdReader.Read(stream);
+        Assert.Equal(ExpectedTexture(".bmp"), File.ReadAllBytes(Path.Combine(bundle, saved.ToonTextures[0])));
+        Assert.Equal("", saved.ToonTextures[1]); Assert.Equal("", saved.ToonTextures[2]);
+        Assert.Equal(model.ToonTextures[3..], saved.ToonTextures[3..]);
+        foreach (string file in Directory.EnumerateFiles(bundle))
+            Assert.NotEqual("private", File.ReadAllText(file));
+    }
+
+    [Fact]
     public void DuplicateModelsAndTextureContentUseOneImmutableBundle()
     {
         string path = WritePmx(); var composition = Composition(path); composition.Add("second", path, ModelRole.Prop, Frame);
@@ -379,13 +398,13 @@ public sealed class PortableSceneProjectTests : IDisposable
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public void RedirectCheckAttributeAccessFailureFollowsMissingDependencyHandling(bool pmdCommonToon, bool ioError)
+    public void RedirectCheckAttributeAccessFailureFollowsMissingDependencyHandling(bool pmdCustomToon, bool ioError)
     {
         string targetName;
         string modelPath;
-        if (pmdCommonToon)
+        if (pmdCustomToon)
         {
-            targetName = "toon01.bmp";
+            targetName = "custom_toon.bmp";
             File.WriteAllBytes(Path.Combine(Source, targetName), [1, 2, 3]);
             var pmd = Pmd() with
             {
@@ -425,7 +444,7 @@ public sealed class PortableSceneProjectTests : IDisposable
         var optInOptions = SaveOptionsWithAttributes(FailOnTarget, leaveMissingEmpty: true);
         SceneProjectStore.Save(Project, composition, new(), optInOptions, Token);
         string bundle = Bundle();
-        if (pmdCommonToon)
+        if (pmdCustomToon)
         {
             using var stream = File.OpenRead(Path.Combine(bundle, "model.pmd"));
             Assert.Equal("", PmdReader.Read(stream).ToonTextures[0]);
@@ -434,6 +453,40 @@ public sealed class PortableSceneProjectTests : IDisposable
         {
             Assert.Equal("", PmxReader.Read(Path.Combine(bundle, "model.pmx")).Textures[0]);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnreadableLocalPmdBuiltinToonOverrideFallsBackToBuiltinName(bool ioError)
+    {
+        const string targetName = "toon01.bmp";
+        File.WriteAllBytes(Path.Combine(Source, targetName), [1, 2, 3]);
+        var pmd = Pmd() with
+        {
+            HasAnimationTail = true, HasToonExtension = true, BoneDisplayFrames = [new("センター", [])],
+            Materials = [Pmd().Materials[0] with { ToonIndex = 0 }],
+            ToonTextures = [targetName, .. Enumerable.Range(2, 9).Select(i => $"toon{i:00}.bmp")]
+        };
+        string modelPath = Path.Combine(Source, "model.pmd");
+        File.WriteAllBytes(modelPath, PmdWriter.ToBytes(pmd));
+        string targetFullPath = Path.GetFullPath(Path.Combine(Source, targetName));
+        var composition = Composition(modelPath);
+
+        FileAttributes FailOnTarget(string candidate)
+        {
+            if (string.Equals(Path.GetFullPath(candidate), targetFullPath, StringComparison.OrdinalIgnoreCase))
+                throw ioError ? new IOException("Simulated unreadable local toon override.") : new UnauthorizedAccessException("Simulated denied local toon override.");
+            return File.GetAttributes(candidate);
+        }
+
+        var strictOptions = SaveOptionsWithAttributes(FailOnTarget, leaveMissingEmpty: false);
+        SceneProjectStore.Save(Project, composition, new(), strictOptions, Token);
+        string bundle = Bundle();
+        using var stream = File.OpenRead(Path.Combine(bundle, "model.pmd"));
+        Assert.Equal(targetName, PmdReader.Read(stream).ToonTextures[0]);
+        foreach (string file in Directory.EnumerateFiles(bundle))
+            Assert.NotEqual(new byte[] { 1, 2, 3 }, File.ReadAllBytes(file));
     }
 
     [Theory]

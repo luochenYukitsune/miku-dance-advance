@@ -313,8 +313,10 @@ public partial class EditorWindow
             }
             catch (IOException error) when (!leaveMissingModelDependenciesEmpty && MissingModelDependencyException.Find(error) is { } cause)
             {
-                // Nothing was written; the caller asks whether to save anyway.
+                // Nothing was written; the caller asks whether to save anyway. Leave the activity as not
+                // completed so declining that prompt does not show a success indicator.
                 missing = cause;
+                shell.MarkOperationCancelled();
                 shell.OperationStatus = EditorLocalization.Text("Mda.Text.Project.NotSavedMissingTexture");
             }
         });
