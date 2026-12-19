@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-19T07:32:42.6118700Z",
+    "generatedAtUtc":  "2026-12-19T07:33:55.1297196Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -711,13 +711,16 @@
                                                    ],
                          "purpose":  "崩坏：星穹铁道风格现代渲染插件（仅引用中立插件契约）",
                          "status":  "implemented; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  5,
+                         "sourceAndProjectFileCount":  4,
                          "projectReferences":  [
                                                    "src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj"
                                                ],
                          "evidence":  [
                                           "docs/development/plugins.md"
-                                      ]
+                                      ],
+                         "linkedSources":  [
+                                               "src/Mda.StylePlugin.Shared/BuiltInStylePluginHelpers.cs"
+                                           ]
                      },
                      {
                          "name":  "Mda.StylePlugin.WutheringWaves",
@@ -739,7 +742,7 @@
                                           "docs/development/plugins.md"
                                       ],
                          "linkedSources":  [
-                                               "src/Mda.StylePlugin.StarRail/BuiltInStylePluginHelpers.cs"
+                                               "src/Mda.StylePlugin.Shared/BuiltInStylePluginHelpers.cs"
                                            ]
                      },
                      {
@@ -762,7 +765,7 @@
                                           "docs/development/plugins.md"
                                       ],
                          "linkedSources":  [
-                                               "src/Mda.StylePlugin.StarRail/BuiltInStylePluginHelpers.cs"
+                                               "src/Mda.StylePlugin.Shared/BuiltInStylePluginHelpers.cs"
                                            ]
                      },
                      {
@@ -4828,13 +4831,13 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "project",
-                      "bytes":  1104,
-                      "sha256":  "916ee2d1221babe9a54998b9ee6744b44b43f7cfed4394481a617cefa5ee8f44",
+                      "bytes":  1109,
+                      "sha256":  "8210a56fa056ac52c027c3b6d6b811c9172c1139be3b30fb014065d7bc1368de",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
-                      "path":  "src/Mda.StylePlugin.StarRail/BuiltInStylePluginHelpers.cs",
-                      "project":  "Mda.StylePlugin.StarRail",
+                      "path":  "src/Mda.StylePlugin.Shared/BuiltInStylePluginHelpers.cs",
+                      "project":  "Mda.StylePlugin.Shared",
                       "role":  "product",
                       "productModule":  "插件加载器",
                       "relatedProductModules":  [
@@ -4856,8 +4859,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "project",
-                      "bytes":  985,
-                      "sha256":  "014aa8fb446b032b3076d798571e4ba5fdd4068e49ad2c046a21868e61c82c23",
+                      "bytes":  1109,
+                      "sha256":  "8210a56fa056ac52c027c3b6d6b811c9172c1139be3b30fb014065d7bc1368de",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4912,8 +4915,8 @@
                                                     "现代渲染引擎"
                                                 ],
                       "kind":  "project",
-                      "bytes":  1104,
-                      "sha256":  "916ee2d1221babe9a54998b9ee6744b44b43f7cfed4394481a617cefa5ee8f44",
+                      "bytes":  1109,
+                      "sha256":  "8210a56fa056ac52c027c3b6d6b811c9172c1139be3b30fb014065d7bc1368de",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
