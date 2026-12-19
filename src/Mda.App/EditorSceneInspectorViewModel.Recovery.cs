@@ -54,6 +54,10 @@ public sealed partial class EditorSceneInspectorViewModel
             selfShadowPose = saved.SelfShadowPose!.Value;
             selfShadowDraft = saved.SelfShadowDraft;
         }
+        else
+        {
+            selfShadowDraft = false;
+        }
         centerX = saved.CenterX; centerY = saved.CenterY; centerZ = saved.CenterZ;
         rotationX = saved.RotationX; rotationY = saved.RotationY; rotationZ = saved.RotationZ;
         distance = saved.Distance; fov = saved.Fov; perspective = saved.Perspective;

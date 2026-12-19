@@ -140,7 +140,8 @@ public partial class EditorWindow
             if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
             return false;
         }
-        if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document || frame != (uint)shell.CurrentFrame)
+        if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document || frame != (uint)shell.CurrentFrame
+            || shell.Browser.SelectedModel?.ObjectId != selected.ObjectId)
             return false;
         bool committed = false;
         try

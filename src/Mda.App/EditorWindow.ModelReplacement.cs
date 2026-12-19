@@ -16,26 +16,48 @@ public partial class EditorWindow
     private async Task ReplaceSelectedModelAsync()
     {
         if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return;
-        if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync()) return;
+        var document = shell.Workspace.DocumentId;
+        var session = shell.Workspace.Session;
         shell.StopPlayback();
-        var files = await StorageProvider.OpenFilePickerAsync(new()
+        var files = await PickOpenFilesAsync(new()
         {
             Title = Text("Mda.Text.Context.ReplaceModel.Title"), AllowMultiple = false,
             FileTypeFilter = [new("PMX") { Patterns = ["*.pmx"] }]
         });
-        if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+        if (files.FirstOrDefault() is not { } path || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document
+            || !ReferenceEquals(session, shell.Workspace.Session) || shell.Browser.SelectedModel?.ObjectId != selected.ObjectId)
+            return;
+        SceneAnimationModelAsset? preparedAsset = null;
         await ExecuteAsync(Text("Mda.Text.Context.ReplaceModel.Preparing"), async token =>
         {
-            var session = shell.Workspace.Session ?? throw new InvalidOperationException(Text("请先载入模型。"));
+            _ = shell.Workspace.Session ?? throw new InvalidOperationException(Text("请先载入模型。"));
             var asset = await Task.Run(() => EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token), token);
             if (shell.Workspace.RenderEngine is EditorClassicRenderEngine classic)
                 asset = await Task.Run(() => classic.PrepareModelAsset(asset, path, token), token);
-            var plan = await Task.Run(() => session.PrepareModelReplacement(selected.ObjectId, path, asset, token), token);
-            bool keepsMapping = shell.Workspace.ReplacementKeepsMaterialMapping(plan, asset);
+            preparedAsset = asset;
+        });
+        if (preparedAsset is null || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document
+            || !ReferenceEquals(session, shell.Workspace.Session) || shell.Browser.SelectedModel?.ObjectId != selected.ObjectId)
+            return;
+        if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync())
+        {
+            if (ReferenceEquals(shell, _shell) && shell.Workspace.DocumentId == document && shell.ActivityState != EditorActivityState.Failed)
+                shell.MarkOperationCancelled();
+            return;
+        }
+        if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document
+            || !ReferenceEquals(session, shell.Workspace.Session) || shell.Browser.SelectedModel?.ObjectId != selected.ObjectId)
+            return;
+        await ExecuteAsync(Text("Mda.Text.Context.ReplaceModel.Preparing"), async token =>
+        {
+            var currentSession = shell.Workspace.Session ?? throw new InvalidOperationException(Text("请先载入模型。"));
+            var plan = await Task.Run(() => currentSession.PrepareModelReplacement(selected.ObjectId, path, preparedAsset, token), token);
+            bool keepsMapping = shell.Workspace.ReplacementKeepsMaterialMapping(plan, preparedAsset);
             bool? answer = await EditorModelReplacementDialog.ConfirmAsync(this, selected.Name, plan, keepsMapping);
             token.ThrowIfCancellationRequested();
             if (answer is null) { shell.MarkOperationCancelled(); return; }
-            if (!ReferenceEquals(session, shell.Workspace.Session)) throw new InvalidOperationException(Text("Mda.Text.Context.ReplaceModel.Stale"));
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document || !ReferenceEquals(currentSession, shell.Workspace.Session))
+                throw new InvalidOperationException(Text("Mda.Text.Context.ReplaceModel.Stale"));
             shell.CanCancelOperation = false;
             await Task.Run(() => shell.Workspace.ApplyModelReplacement(plan, answer.Value, !keepsMapping, token), token);
             shell.RefreshWorkspace(selected.ObjectId);

@@ -450,11 +450,15 @@ public sealed class EditorRecoveryWindowTests : IAsyncDisposable
             var updatedShadow = new Yukiori.Application.VmdSelfShadowPose(1, 0.025f);
             shell.SceneInspector.SetSelfShadowDraft(updatedShadow);
             Assert.Equal(updatedShadow, viewport.ManualSelfShadowPose);
-            var azimuth = mainLightSection.GetVisualDescendants().OfType<EditorNumericUpDown>().Single(input => input.Name == "LightAzimuth");
-            azimuth.Text = "bad-az";
             var secondSaved = await window.SaveRecoveryCheckpointAsync();
             Assert.NotNull(secondSaved);
             Assert.Equal(EditorAutoSaveStatus.Saved, secondSaved!.Status);
+
+            var azimuth = mainLightSection.GetVisualDescendants().OfType<EditorNumericUpDown>().Single(input => input.Name == "LightAzimuth");
+            azimuth.Text = "bad-az";
+            var thirdSaved = await window.SaveRecoveryCheckpointAsync();
+            Assert.NotNull(thirdSaved);
+            Assert.Equal(EditorAutoSaveStatus.Saved, thirdSaved!.Status);
 
             // Discard live drafts before recovering to prove restoration actually repopulates all observable surfaces.
             azimuth.Text = "0";
@@ -463,7 +467,7 @@ public sealed class EditorRecoveryWindowTests : IAsyncDisposable
             Assert.Null(viewport.ManualSelfShadowPose);
             Assert.Null(((IWorkspaceHostBridge)shell).CaptureSelfShadowDraft());
 
-            Assert.True(await window.RestoreRecoveryCheckpointAsync(secondSaved.Checkpoint!).WaitAsync(TimeSpan.FromSeconds(30), Token));
+            Assert.True(await window.RestoreRecoveryCheckpointAsync(thirdSaved.Checkpoint!).WaitAsync(TimeSpan.FromSeconds(30), Token));
             window.UpdateLayout();
             Dispatcher.UIThread.RunJobs();
 

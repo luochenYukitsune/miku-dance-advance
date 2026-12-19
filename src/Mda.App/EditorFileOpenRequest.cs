@@ -53,7 +53,7 @@ internal sealed record EditorFileOpenRequest(string FullPath, EditorFileOpenKind
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(preferences);
         ArgumentNullException.ThrowIfNull(currentFormat);
-        var request = Prepare([path], preferences, token)!;
+        var request = Prepare(["--open", path], preferences, token)!;
         if (request.Kind is not (EditorFileOpenKind.Project or EditorFileOpenKind.Pmm))
             throw new NotSupportedException(EditorLocalization.Text("Mda.Text.FileOpen.Unsupported"));
         if (request.Kind == EditorFileOpenKind.Project && request.ProjectFormat != currentFormat)

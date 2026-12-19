@@ -768,6 +768,264 @@ public sealed class EditorRecentProjectsAndIoTests : IAsyncDisposable
             }
         }, Token).WaitAsync(TimeSpan.FromSeconds(40), Token);
 
+    [Fact]
+    public async Task ImportingCorruptOrMissingModelPreservesCurrentDraftsAndGuardsConcurrentDocumentSwitch()
+        => await _session.Dispatch(async () =>
+        {
+            Directory.CreateDirectory(_directory);
+            string corruptPmx = Path.Combine(_directory, "corrupt-model.pmx");
+            File.WriteAllText(corruptPmx, "not-a-valid-pmx-binary");
+            string corruptPmd = Path.Combine(_directory, "corrupt-model.pmd");
+            File.WriteAllText(corruptPmd, "not-a-valid-pmd-binary");
+            string missingPmx = Path.Combine(_directory, "missing-model.pmx");
+            string validPmx = Path.Combine(_directory, "valid-extra.pmx");
+            File.WriteAllBytes(validPmx, PmxWriter.ToBytes(EditorRecoveryPmaIntegrationTests.Model()));
+
+            var (window, shell) = CreateEditor("zh-CN");
+            using (shell)
+            try
+            {
+                PopulateWorkspaceWithIllegalModelNameAndCamera(shell, Path.Combine(_directory, "active-import-model"), "ActiveModel");
+                var initialActor = Assert.Single(shell.Workspace.Motions);
+                shell.Browser.SelectedModel = Assert.Single(shell.Browser.Models);
+                shell.Browser.SelectedBoneIndex = 0;
+                shell.Animation.PositionX = 6.25m;
+                shell.SceneInspector.CameraCenterX = 13.5m;
+                shell.SceneInspector.LightColorR = 0.8m;
+                shell.SceneInspector.SetSelfShadowDraft(new VmdSelfShadowPose(2, 0.038f));
+
+                var beforeSession = shell.Workspace.Session;
+                Guid beforeDocument = shell.Workspace.DocumentId;
+                string beforeTitle = shell.ProjectTitle;
+
+                void AssertSessionAndDraftsIntact()
+                {
+                    Assert.Same(beforeSession, shell.Workspace.Session);
+                    Assert.Equal(beforeDocument, shell.Workspace.DocumentId);
+                    Assert.Null(shell.Workspace.ProjectPath);
+                    Assert.True(shell.Workspace.IsDirty);
+                    Assert.Equal(beforeTitle, shell.ProjectTitle);
+                    Assert.Equal(initialActor.ObjectId, Assert.Single(shell.Workspace.Motions).ObjectId);
+                    Assert.True(shell.Animation.HasAnyDraft);
+                    Assert.Equal(6.25m, shell.Animation.PositionX);
+                    Assert.True(shell.SceneInspector.HasCameraDraft);
+                    Assert.Equal(13.5m, shell.SceneInspector.CameraCenterX);
+                    Assert.True(shell.SceneInspector.HasLightDraft);
+                    Assert.Equal(0.8m, shell.SceneInspector.LightColorR);
+                    Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+                    Assert.Equal(new VmdSelfShadowPose(2, 0.038f), shell.SceneInspector.SelfShadowPose);
+                    Assert.Empty(window.OwnedWindows);
+                }
+
+                // 1) Corrupt .pmx via File Menu must fail directly with error dialog, never opening model-import or draft prompts.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { corruptPmx });
+                Task importCorruptPmx = shell.ImportModelRequested!();
+                var corruptPmxDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), corruptPmxDialog.Title);
+                ClickCloseOrCancel(corruptPmxDialog);
+                await importCorruptPmx.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSessionAndDraftsIntact();
+
+                // 2) Corrupt .pmd via OS file association must fail directly and keep all drafts intact.
+                var pmdRequest = EditorFileOpenRequest.Prepare([corruptPmd], new EditorPreferences { Language = "zh-CN" }, Token)!;
+                Task<bool> importCorruptPmd = window.OpenAssociatedFileAsync(pmdRequest);
+                var corruptPmdDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), corruptPmdDialog.Title);
+                ClickCloseOrCancel(corruptPmdDialog);
+                Assert.False(await importCorruptPmd.WaitAsync(Timeout, Token));
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSessionAndDraftsIntact();
+
+                // 3) Missing .pmx via File Menu must fail directly and keep all drafts intact.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { missingPmx });
+                Task importMissingPmx = shell.ImportModelRequested!();
+                var missingPmxDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), missingPmxDialog.Title);
+                ClickCloseOrCancel(missingPmxDialog);
+                await importMissingPmx.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSessionAndDraftsIntact();
+
+                // 4) Corrupt .pmx via drag-and-drop must fail directly and keep all drafts intact.
+                Task<bool> dropCorruptPmx = window.ImportDroppedFilesAsync([corruptPmx]);
+                var dropErrorDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), dropErrorDialog.Title);
+                ClickCloseOrCancel(dropErrorDialog);
+                Assert.False(await dropCorruptPmx.WaitAsync(Timeout, Token));
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSessionAndDraftsIntact();
+
+                // 5) Valid .pmx where user cancels the model-import purpose dialog must mark cancelled and preserve all drafts.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { validPmx });
+                Task cancelChooseTask = shell.ImportModelRequested!();
+                var chooseDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Room.ImportTitle"), chooseDialog.Title);
+                ClickCloseOrCancel(chooseDialog);
+                await cancelChooseTask.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Cancelled, shell.ActivityState);
+                AssertSessionAndDraftsIntact();
+
+                // 6) Valid .pmx where user confirms import options but cancels the unregistered-pose draft prompt must mark cancelled and preserve all drafts.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { validPmx });
+                Task cancelDraftTask = shell.ImportModelRequested!();
+                var chooseForDraft = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Room.ImportTitle"), chooseForDraft.Title);
+                Assert.Single(chooseForDraft.GetVisualDescendants().OfType<RadioButton>(), r => r.Name == "ModelImportPurpose0").IsChecked = true;
+                Dispatcher.UIThread.RunJobs();
+                ClickConfirm(chooseForDraft);
+                var draftPrompt = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("未登记姿态"), draftPrompt.Title);
+                ClickCloseOrCancel(draftPrompt);
+                await cancelDraftTask.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Cancelled, shell.ActivityState);
+                AssertSessionAndDraftsIntact();
+
+                // 7) Concurrent document switch while ChooseModelImportAsync is open must NOT prompt or add the model into the new document.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { validPmx });
+                Task concurrentSwitchTask = shell.ImportModelRequested!();
+                var chooseDuringSwitch = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Room.ImportTitle"), chooseDuringSwitch.Title);
+                shell.Workspace.New();
+                Guid switchedDocument = shell.Workspace.DocumentId;
+                Assert.NotEqual(beforeDocument, switchedDocument);
+                Assert.Single(chooseDuringSwitch.GetVisualDescendants().OfType<RadioButton>(), r => r.Name == "ModelImportPurpose0").IsChecked = true;
+                Dispatcher.UIThread.RunJobs();
+                ClickConfirm(chooseDuringSwitch);
+                await concurrentSwitchTask.WaitAsync(Timeout, Token);
+                Assert.Equal(switchedDocument, shell.Workspace.DocumentId);
+                Assert.Empty(shell.Workspace.Motions);
+                Assert.False(shell.Workspace.IsDirty);
+                Assert.Empty(window.OwnedWindows);
+                return true;
+            }
+            finally
+            {
+                CloseEditor(window);
+            }
+        }, Token).WaitAsync(TimeSpan.FromSeconds(45), Token);
+
+    [Fact]
+    public async Task SiblingModelReplacementMotionImportAndSpoofedPackagePreserveCurrentDraftsBeforeValidation()
+        => await _session.Dispatch(async () =>
+        {
+            Directory.CreateDirectory(_directory);
+            string corruptPmx = Path.Combine(_directory, "replace-corrupt.pmx");
+            File.WriteAllText(corruptPmx, "corrupt-replacement-pmx");
+            string missingPmx = Path.Combine(_directory, "replace-missing.pmx");
+            string corruptVmd = Path.Combine(_directory, "import-corrupt.vmd");
+            File.WriteAllText(corruptVmd, "corrupt-vmd-payload");
+            string missingVmd = Path.Combine(_directory, "import-missing.vmd");
+            string spoofedPma = CreateMinimalNativePackage(Path.Combine(_directory, "spoofed"), "disguised-classic.pma", PmcProjectStore.Format);
+
+            var (window, shell) = CreateEditor("zh-CN");
+            using (shell)
+            try
+            {
+                var store = new EditorRecentProjectsStore(Path.Combine(_directory, "recent-sibling-guard.json"), persistToDisk: true);
+                store.RecordProject(spoofedPma);
+                window.SetRecentProjectsStore(store);
+
+                PopulateWorkspaceWithIllegalModelNameAndCamera(shell, Path.Combine(_directory, "active-sibling"), "SiblingActor");
+                var actor = Assert.Single(shell.Workspace.Motions);
+                shell.Browser.SelectedModel = Assert.Single(shell.Browser.Models);
+                shell.Browser.SelectedBoneIndex = 0;
+                shell.Animation.PositionX = -4.75m;
+                shell.SceneInspector.CameraCenterX = 8.25m;
+                shell.SceneInspector.LightColorR = 0.65m;
+                shell.SceneInspector.SetSelfShadowDraft(new VmdSelfShadowPose(1, 0.031f));
+
+                var beforeSession = shell.Workspace.Session;
+                Guid beforeDocument = shell.Workspace.DocumentId;
+
+                void AssertSiblingDraftsIntact()
+                {
+                    Assert.Same(beforeSession, shell.Workspace.Session);
+                    Assert.Equal(beforeDocument, shell.Workspace.DocumentId);
+                    Assert.True(shell.Workspace.IsDirty);
+                    Assert.Equal(actor.ObjectId, Assert.Single(shell.Workspace.Motions).ObjectId);
+                    Assert.True(shell.Animation.HasAnyDraft);
+                    Assert.Equal(-4.75m, shell.Animation.PositionX);
+                    Assert.True(shell.SceneInspector.HasCameraDraft);
+                    Assert.Equal(8.25m, shell.SceneInspector.CameraCenterX);
+                    Assert.True(shell.SceneInspector.HasLightDraft);
+                    Assert.Equal(0.65m, shell.SceneInspector.LightColorR);
+                    Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+                    Assert.Equal(new VmdSelfShadowPose(1, 0.031f), shell.SceneInspector.SelfShadowPose);
+                    Assert.Empty(window.OwnedWindows);
+                }
+
+                // 1) ReplaceSelectedModel cancelled at picker must never prompt to discard drafts.
+                window.OpenFilePickerOverride = _ => Task.FromResult(Array.Empty<string>());
+                await shell.ReplaceModelRequested!().WaitAsync(Timeout, Token);
+                AssertSiblingDraftsIntact();
+
+                // 2) ReplaceSelectedModel picking a corrupt .pmx must fail directly without prompting to discard drafts.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { corruptPmx });
+                Task replaceCorrupt = shell.ReplaceModelRequested!();
+                var replaceCorruptDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), replaceCorruptDialog.Title);
+                ClickCloseOrCancel(replaceCorruptDialog);
+                await replaceCorrupt.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSiblingDraftsIntact();
+
+                // 3) ReplaceSelectedModel picking a missing .pmx must fail directly without prompting to discard drafts.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { missingPmx });
+                Task replaceMissing = shell.ReplaceModelRequested!();
+                var replaceMissingDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), replaceMissingDialog.Title);
+                ClickCloseOrCancel(replaceMissingDialog);
+                await replaceMissing.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSiblingDraftsIntact();
+
+                // 4) ImportMotion picking a corrupt or missing .vmd must fail directly without prompting to discard drafts.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { corruptVmd });
+                Task importCorruptVmd = shell.ImportMotionRequested!();
+                var corruptVmdDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), corruptVmdDialog.Title);
+                ClickCloseOrCancel(corruptVmdDialog);
+                await importCorruptVmd.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSiblingDraftsIntact();
+
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { missingVmd });
+                Task importMissingVmd = shell.ImportMotionRequested!();
+                var missingVmdDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), missingVmdDialog.Title);
+                ClickCloseOrCancel(missingVmdDialog);
+                await importMissingVmd.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSiblingDraftsIntact();
+
+                // 5) Classic .pmc manifest disguised with .pma extension must be rejected by content inspection before any draft prompt.
+                Task<bool> openSpoofedRecent = window.OpenRecentProjectAsync(spoofedPma);
+                var spoofedRecentDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), spoofedRecentDialog.Title);
+                Assert.Contains("Unsupported PMA format", shell.ActivityDetails, StringComparison.Ordinal);
+                ClickCloseOrCancel(spoofedRecentDialog);
+                Assert.False(await openSpoofedRecent.WaitAsync(Timeout, Token));
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSiblingDraftsIntact();
+
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { spoofedPma });
+                Task openSpoofedMenu = shell.OpenProjectRequested!();
+                var spoofedMenuDialog = await WaitForDialogAsync(window);
+                Assert.Equal(EditorLocalization.Text("操作失败"), spoofedMenuDialog.Title);
+                Assert.Contains("Unsupported PMA format", shell.ActivityDetails, StringComparison.Ordinal);
+                ClickCloseOrCancel(spoofedMenuDialog);
+                await openSpoofedMenu.WaitAsync(Timeout, Token);
+                Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                AssertSiblingDraftsIntact();
+                return true;
+            }
+            finally
+            {
+                CloseEditor(window);
+            }
+        }, Token).WaitAsync(TimeSpan.FromSeconds(45), Token);
+
     private string CreateMinimalNativePackage(string targetDir, string fileName, string format)
     {
         Directory.CreateDirectory(targetDir);

@@ -22,7 +22,8 @@ public partial class EditorWindow
 
     private async Task<bool> ImportModelAsync(string? requestedPath)
     {
-        if (_shell is not { IsBusy: false }) return false;
+        if (_shell is not { IsBusy: false } shell) return false;
+        var document = shell.Workspace.DocumentId;
         string[] paths;
         if (requestedPath is not null)
         {
@@ -40,24 +41,40 @@ public partial class EditorWindow
                 FileTypeFilter = [new(EditorLocalization.Text("MMD 模型")) { Patterns = ["*.pmx", "*.pmd"] }]
             });
         }
-        if (paths.Length == 0) return false;
+        if (paths.Length == 0 || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
         bool committed = false;
         foreach (string path in paths)
         {
-            Guid importedId = Guid.Empty;
-            if (_shell is not { } shell) continue;
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
+            SceneAnimationModelAsset? prepared = null;
+            await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
+                prepared = await Task.Run(() => EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token), token));
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
+            if (prepared is not { } model) continue;
             var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting ?? SceneLightingSnapshot.Empty,
                 EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine));
-            if (options is null) continue;
-            if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync()) return committed;
-            if (!ReferenceEquals(shell, _shell)) return committed;
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
+            if (options is null)
+            {
+                if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
+                continue;
+            }
+            if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync())
+            {
+                if (ReferenceEquals(shell, _shell) && shell.Workspace.DocumentId == document && shell.ActivityState != EditorActivityState.Failed)
+                    shell.MarkOperationCancelled();
+                return committed;
+            }
+            if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
+            Guid importedId = Guid.Empty;
             var workingFocus = shell.SceneInspector.CameraPose.LookAt;
             await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
             {
-                var model = await Task.Run(() => EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token), token);
                 token.ThrowIfCancellationRequested();
                 // Workspace commit and its physics preparation cannot be interrupted safely.
                 shell.CanCancelOperation = false;
+                if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document)
+                { shell.MarkOperationCancelled(); return; }
                 int oldLights = shell.Workspace.Session?.Lighting.Lights.Count ?? 0;
                 var id = await Task.Run(() => shell.Workspace.AddModel(path, model, options, workingFocus));
                 importedId = id;
@@ -77,7 +94,8 @@ public partial class EditorWindow
                 committed = true;
                 RememberOpenDirectory(path);
             });
-            if (importedId != Guid.Empty) await ReviewOrphanRestorationAsync(importedId);
+            if (importedId != Guid.Empty && ReferenceEquals(shell, _shell) && shell.Workspace.DocumentId == document)
+                await ReviewOrphanRestorationAsync(importedId);
         }
         return committed;
     }
@@ -106,7 +124,7 @@ public partial class EditorWindow
             });
             path = files.FirstOrDefault();
         }
-        if (path is null) return false;
+        if (path is null || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
         SceneMotionAsset? prepared = null;
         await ExecuteAsync(EditorLocalization.Text("正在载入动作…"), async token =>
         {
@@ -133,7 +151,7 @@ public partial class EditorWindow
             token.ThrowIfCancellationRequested();
             prepared = decoded;
         });
-        if (prepared is not { } motion || document != shell.Workspace.DocumentId) return false;
+        if (prepared is not { } motion || !ReferenceEquals(shell, _shell) || document != shell.Workspace.DocumentId) return false;
         bool toScene = sceneOnly || EditorProjectInterchange.IsStandaloneSceneMotion(motion.Motion);
         if (toScene && !EditorProjectInterchange.HasSceneKeys(motion.Motion))
         {
@@ -150,8 +168,13 @@ public partial class EditorWindow
             // Decode again with the newly selected model's names, as for an ordinary character import.
             return await ImportMotionAsync(path);
         }
-        if (!await CheckPoseDraftsAsync(preserveModelDrafts: toScene, includeSelfShadowDraft: toScene && motion.Motion.SelfShadowKeyframes.Count != 0)
-            || document != shell.Workspace.DocumentId) return false;
+        if (!await CheckPoseDraftsAsync(preserveModelDrafts: toScene, includeSelfShadowDraft: toScene && motion.Motion.SelfShadowKeyframes.Count != 0))
+        {
+            if (ReferenceEquals(shell, _shell) && shell.Workspace.DocumentId == document && shell.ActivityState != EditorActivityState.Failed)
+                shell.MarkOperationCancelled();
+            return false;
+        }
+        if (!ReferenceEquals(shell, _shell) || document != shell.Workspace.DocumentId) return false;
         bool committed = false;
         await ExecuteAsync(EditorLocalization.Text("正在载入动作…"), async token =>
         {
