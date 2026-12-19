@@ -265,7 +265,10 @@ public sealed class YukioriCommandClient : IAsyncDisposable
 
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
-            long attemptEpoch = Interlocked.Read(ref _connectionEpoch);
+            // Keep attemptEpoch = 0 until an authenticated connection is actually obtained so a
+            // concurrent caller arriving during another thread's hello handshake does not pass
+            // the in-flight new epoch to ReconnectAsync and tear down the healthy new connection.
+            long attemptEpoch = 0;
             try
             {
                 ConnectionState conn = EnsureAuthenticatedConnection();
@@ -385,6 +388,8 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(lastSeenSequence), lastSeenSequence, "LastSeenSequence cannot be negative.");
 
         ConnectionState conn = EnsureAuthenticatedConnection();
+        var subStateLock = new Lock();
+        bool aborted = false;
         YukioriEventSubscription? createdSubscription = null;
 
         try
@@ -415,21 +420,61 @@ public sealed class YukioriCommandClient : IAsyncDisposable
                         _options.ClientEventBufferCapacity,
                         connEpoch);
 
-                    // Register synchronously on the read-loop thread BEFORE ReadLoopAsync reads
-                    // the next frame so immediate live event or resync_required pushes are never lost.
-                    _subscriptions[dto.SubscriptionId] = subscription;
-                    Volatile.Write(ref createdSubscription, subscription);
+                    bool shouldUnsubscribeOrphan = false;
+                    lock (subStateLock)
+                    {
+                        if (aborted)
+                        {
+                            shouldUnsubscribeOrphan = true;
+                        }
+                        else
+                        {
+                            // Register synchronously on the read-loop thread BEFORE ReadLoopAsync reads
+                            // the next frame so immediate live event or resync_required pushes are never lost.
+                            _subscriptions[dto.SubscriptionId] = subscription;
+                            createdSubscription = subscription;
+                        }
+                    }
+
+                    if (shouldUnsubscribeOrphan)
+                    {
+                        subscription.CompleteChannel();
+                        string orphanSubscriptionId = dto.SubscriptionId;
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await UnsubscribeInternalAsync(orphanSubscriptionId, CancellationToken.None).ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                // Best-effort server unsubscribe for an aborted subscription without blocking ReadLoopAsync.
+                            }
+                        });
+                    }
                 }).ConfigureAwait(false);
         }
         catch
         {
-            YukioriEventSubscription? orphan = Volatile.Read(ref createdSubscription);
+            YukioriEventSubscription? orphan;
+            lock (subStateLock)
+            {
+                aborted = true;
+                orphan = createdSubscription;
+                createdSubscription = null;
+            }
+
             if (orphan is not null)
                 await orphan.DisposeAsync().ConfigureAwait(false);
             throw;
         }
 
-        YukioriEventSubscription? registered = Volatile.Read(ref createdSubscription);
+        YukioriEventSubscription? registered;
+        lock (subStateLock)
+        {
+            registered = createdSubscription;
+        }
+
         if (registered is null)
             throw new YukioriCommandClientException(CommandWireErrorCodes.ProtocolError, "Server response did not register an event subscription.");
 

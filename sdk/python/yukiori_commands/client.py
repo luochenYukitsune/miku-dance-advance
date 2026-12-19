@@ -1021,18 +1021,24 @@ class YukioriCommandClient:
             if self._closed:
                 raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Client is already closed.", retryable=False)
             has_existing = self._active_conn_id != 0 or self._transport is not None
+            injected_already_used = self._transport_factory is None and (has_existing or self._connection_id > 0)
+
+        if injected_already_used:
+            raise YukioriTransportError(
+                ERROR_TRANSPORT_CLOSED,
+                "Cannot call connect() more than once with a single injected transport; use transport_factory for reconnects.",
+                retryable=False,
+            )
 
         if has_existing:
             self._teardown_connection_locked(
                 YukioriTransportError(ERROR_TRANSPORT_CLOSED, "Replacing previous IPC connection.", retryable=True),
                 target_conn_id=None,
-                close_transport=(self._transport_factory is not None),
+                close_transport=True,
             )
 
-        owns_created_transport = False
         if self._transport_factory is not None:
             transport = self._transport_factory()
-            owns_created_transport = True
         else:
             if self._injected_transport is None:
                 raise YukioriTransportError(ERROR_TRANSPORT_CLOSED, "No transport or transport_factory configured.", retryable=False)
@@ -1101,7 +1107,7 @@ class YukioriCommandClient:
             self._teardown_connection_locked(
                 exc,
                 target_conn_id=conn_id,
-                close_transport=owns_created_transport or True,
+                close_transport=True,
             )
             raise
 

@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -496,6 +498,335 @@ public sealed class YukioriCommandClientTests
         Assert.True(reconnClient.IsConnected);
     }
 
+    [Fact]
+    public async Task Client_SubmitDuringInProgressReconnectHello_ReusesNewEpochWithoutTearingItDown()
+    {
+        // R2-B1 (C-2): A concurrent SubmitAsync arriving while another caller is in the middle of
+        // the new epoch's hello handshake must pass attemptEpoch = 0 to ReconnectAsync and reuse
+        // the healthy new epoch once hello completes instead of tearing it down.
+        string token = CommandSessionToken.Generate();
+        using var coordinator = new UnifiedCommandCoordinator(
+            new DelegateTarget((ctx, _) => ValueTask.FromResult(new CommandTargetOutcome($"{{\"id\":\"{ctx.Envelope.CommandId}\"}}"))),
+            new ProjectRevisionState("doc-r2b1", 0));
+        await using var listener = new DelaySecondSessionHelloListener();
+        var auth = new TokenCommandSessionAuthenticator(token, new CommandSessionPrincipal("caller-r2b1", CommandScopeSet.Of("scene.write")));
+        await using var server = new CommandIpcServer(coordinator, listener, auth);
+        await server.StartAsync(Ct);
+
+        int factoryCalls = 0;
+        StreamCommandTransportChannel? firstChannel = null;
+        await using var client = new YukioriCommandClient(
+            _ =>
+            {
+                Interlocked.Increment(ref factoryCalls);
+                StreamCommandTransportChannel ch = listener.ConnectClient();
+                firstChannel ??= ch;
+                return ValueTask.FromResult<ICommandTransportChannel>(ch);
+            },
+            new YukioriCommandClientOptions { MaxIdempotentRetryAttempts = 1 });
+
+        await client.ConnectAsync(token, Ct);
+        Assert.Equal(1, Volatile.Read(ref factoryCalls));
+
+        // Force idle disconnect on Epoch 1 so the next SubmitAsync initiates reconnect to Epoch 2.
+        await firstChannel!.DisposeAsync();
+        await WaitUntilAsync(() => !client.IsConnected, Ct);
+
+        // Caller A enters ReconnectAsync, creates Epoch 2, and blocks awaiting the Epoch 2 hello response.
+        Task<CommandResultEnvelope> submitA = client.SubmitAsync("scene.r2b1_a", "{}", commandId: "r2b1-a", cancellationToken: Ct);
+        await listener.SecondSessionHelloInFlight.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        // Caller B arrives while _connectionEpoch is already 2 and _sessionInfo is still null.
+        // EnsureAuthenticatedConnection() fails synchronously and parks Caller B on _reconnectLock.
+        Task<CommandResultEnvelope> submitB = client.SubmitAsync("scene.r2b1_b", "{}", commandId: "r2b1-b", cancellationToken: Ct);
+        Assert.False(submitB.IsCompleted);
+
+        // Allow Epoch 2 hello to complete; both callers must share Epoch 2 with zero teardown.
+        listener.ReleaseSecondSessionHello();
+
+        CommandResultEnvelope[] results = await Task.WhenAll(submitA, submitB).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.All(results, static r => Assert.True(r.Succeeded));
+        Assert.Equal(2, Volatile.Read(ref factoryCalls));
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task Client_SubscribeEvents_CancelAndTimeoutRace_NeverLeaksOrphanSubscription()
+    {
+        // R2-B2 (C-1): Concurrent cancellation or timeout racing with onResponseSync registration
+        // must never leave an orphan subscription in client._subscriptions and must keep the connection healthy.
+        FieldInfo subscriptionsField = typeof(YukioriCommandClient).GetField("_subscriptions", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.NotNull(subscriptionsField);
+
+        // Part 1: Cancellation racing with subscribe response deserialization/registration on ReadLoopAsync.
+        (StreamCommandTransportChannel rawClientCh, StreamCommandTransportChannel serverCh) = InMemoryCommandTransportListener.CreateConnectedPair();
+        await using var _serverDisp = serverCh;
+        int subSeq = 0;
+
+        // Pre-build a moderately sized replayedEvents array so ExtractBody inside onResponseSync has a
+        // measurable CPU window after _pendingRequests.TryRemove while cancellation races concurrently.
+        object[] replayedBatch = Enumerable.Range(1, 150)
+            .Select(i => (object)new
+            {
+                sequence = i,
+                commandId = $"replay-{i}",
+                commandName = "scene.op",
+                documentId = "doc-r2b2",
+                revision = i,
+                mutationKind = "Apply",
+                payload = new { idx = i },
+                occurredAtUtc = new DateTimeOffset(2026, 12, 19, 0, 0, 0, TimeSpan.Zero)
+            })
+            .ToArray();
+
+        Task serverTask = Task.Run(async () =>
+        {
+            while (true)
+            {
+                CommandNdjsonReadResult raw = await serverCh.ReadFrameAsync(cancellationToken: Ct);
+                if (raw.Status != CommandNdjsonReadStatus.Frame)
+                    break;
+
+                using JsonDocument doc = JsonDocument.Parse(raw.Utf8Payload!);
+                string reqId = doc.RootElement.GetProperty("id").GetString()!;
+                string op = doc.RootElement.GetProperty("op").GetString()!;
+
+                if (string.Equals(op, CommandWireOps.Hello, StringComparison.Ordinal))
+                {
+                    await WriteJsonAsync(serverCh, new
+                    {
+                        type = "response",
+                        id = reqId,
+                        ok = true,
+                        body = new
+                        {
+                            sessionId = "s-r2b2",
+                            protocolVersion = "1.0",
+                            callerId = "c-r2b2",
+                            grantedScopes = new[] { "scene.read" },
+                            documentId = "doc-r2b2",
+                            revision = 0,
+                            latestEventSequence = 150
+                        }
+                    }, Ct);
+                }
+                else if (string.Equals(op, CommandWireOps.EventsSubscribe, StringComparison.Ordinal))
+                {
+                    int n = Interlocked.Increment(ref subSeq);
+                    await WriteJsonAsync(serverCh, new
+                    {
+                        type = "response",
+                        id = reqId,
+                        ok = true,
+                        body = new
+                        {
+                            subscriptionId = $"sub-r2b2-{n}",
+                            snapshotResyncRequired = false,
+                            latestSequence = 150,
+                            oldestRetainedSequence = 1,
+                            replayedEvents = replayedBatch
+                        }
+                    }, Ct);
+                }
+                else if (string.Equals(op, CommandWireOps.EventsUnsubscribe, StringComparison.Ordinal))
+                {
+                    string unsubId = doc.RootElement.GetProperty("body").GetProperty("subscriptionId").GetString()!;
+                    await WriteJsonAsync(serverCh, new
+                    {
+                        type = "response",
+                        id = reqId,
+                        ok = true,
+                        body = new { subscriptionId = unsubId, removed = true }
+                    }, Ct);
+                }
+                else if (string.Equals(op, CommandWireOps.Ping, StringComparison.Ordinal))
+                {
+                    await WriteJsonAsync(serverCh, new
+                    {
+                        type = "response",
+                        id = reqId,
+                        ok = true,
+                        body = new
+                        {
+                            serverTimeUtc = new DateTimeOffset(2026, 12, 19, 0, 0, 0, TimeSpan.Zero),
+                            documentId = "doc-r2b2",
+                            revision = 0,
+                            latestEventSequence = 150
+                        }
+                    }, Ct);
+                }
+            }
+        }, Ct);
+
+        Action<byte[]>? onClientReadFrame = null;
+        var wrappedClientCh = new InterceptingReadChannel(rawClientCh, payload => onClientReadFrame?.Invoke(payload));
+
+        await using (var client = new YukioriCommandClient(wrappedClientCh))
+        {
+            await client.ConnectAsync("tok", Ct);
+            var subscriptions = (ConcurrentDictionary<string, YukioriEventSubscription>)subscriptionsField.GetValue(client)!;
+            int cancelledRounds = 0;
+
+            for (int round = 0; round < 20; round++)
+            {
+                using var subCts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+                CancellationTokenSource roundCts = subCts;
+                bool useThreadPool = (round % 2) == 1;
+                int triggered = 0;
+
+                onClientReadFrame = payload =>
+                {
+                    if (Encoding.UTF8.GetString(payload).Contains("\"subscriptionId\":\"sub-r2b2-", StringComparison.Ordinal) &&
+                        Interlocked.Exchange(ref triggered, 1) == 0)
+                    {
+                        if (useThreadPool)
+                        {
+                            ThreadPool.QueueUserWorkItem(static state =>
+                            {
+                                try { ((CancellationTokenSource)state!).Cancel(); }
+                                catch (ObjectDisposedException) { }
+                            }, roundCts);
+                        }
+                        else
+                        {
+                            try { roundCts.Cancel(); }
+                            catch (ObjectDisposedException) { }
+                        }
+                    }
+                };
+
+                try
+                {
+                    await using YukioriEventSubscription sub = await client.SubscribeEventsAsync(cancellationToken: subCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelledRounds++;
+                }
+                finally
+                {
+                    onClientReadFrame = null;
+                }
+
+                // PingAsync acts as a strict FIFO barrier on ReadLoopAsync so any in-flight onResponseSync
+                // for the previous subscribe frame has completed before we assert _subscriptions is empty.
+                CommandPingResponse ping = await client.PingAsync(Ct);
+                Assert.Equal("doc-r2b2", ping.Revision.DocumentId);
+                Assert.Empty(subscriptions);
+            }
+
+            Assert.True(cancelledRounds > 0, "Expected at least one round to hit the cancellation race path.");
+        }
+
+        await serverCh.DisposeAsync();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        // Part 2: Timeout on SubscribeEventsAsync leaves zero local orphan subscriptions and preserves connection health.
+        (StreamCommandTransportChannel timeoutClientCh, StreamCommandTransportChannel timeoutServerCh) = InMemoryCommandTransportListener.CreateConnectedPair();
+        await using var _timeoutServerDisp = timeoutServerCh;
+        var lateReplySent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task timeoutServerTask = Task.Run(async () =>
+        {
+            while (true)
+            {
+                CommandNdjsonReadResult raw = await timeoutServerCh.ReadFrameAsync(cancellationToken: Ct);
+                if (raw.Status != CommandNdjsonReadStatus.Frame)
+                    break;
+
+                using JsonDocument doc = JsonDocument.Parse(raw.Utf8Payload!);
+                string reqId = doc.RootElement.GetProperty("id").GetString()!;
+                string op = doc.RootElement.GetProperty("op").GetString()!;
+
+                if (string.Equals(op, CommandWireOps.Hello, StringComparison.Ordinal))
+                {
+                    await WriteJsonAsync(timeoutServerCh, new
+                    {
+                        type = "response",
+                        id = reqId,
+                        ok = true,
+                        body = new
+                        {
+                            sessionId = "s-r2b2-timeout",
+                            protocolVersion = "1.0",
+                            callerId = "c-r2b2-timeout",
+                            grantedScopes = new[] { "scene.read" },
+                            documentId = "doc-r2b2-timeout",
+                            revision = 0,
+                            latestEventSequence = 0
+                        }
+                    }, Ct);
+                }
+                else if (string.Equals(op, CommandWireOps.EventsSubscribe, StringComparison.Ordinal))
+                {
+                    await Task.Delay(120, Ct);
+                    await WriteJsonAsync(timeoutServerCh, new
+                    {
+                        type = "response",
+                        id = reqId,
+                        ok = true,
+                        body = new
+                        {
+                            subscriptionId = "sub-r2b2-timeout",
+                            snapshotResyncRequired = false,
+                            latestSequence = 0,
+                            oldestRetainedSequence = 0,
+                            replayedEvents = Array.Empty<object>()
+                        }
+                    }, Ct);
+                    lateReplySent.TrySetResult();
+                }
+                else if (string.Equals(op, CommandWireOps.EventsUnsubscribe, StringComparison.Ordinal))
+                {
+                    string unsubId = doc.RootElement.GetProperty("body").GetProperty("subscriptionId").GetString()!;
+                    await WriteJsonAsync(timeoutServerCh, new
+                    {
+                        type = "response",
+                        id = reqId,
+                        ok = true,
+                        body = new { subscriptionId = unsubId, removed = true }
+                    }, Ct);
+                }
+                else if (string.Equals(op, CommandWireOps.Ping, StringComparison.Ordinal))
+                {
+                    await WriteJsonAsync(timeoutServerCh, new
+                    {
+                        type = "response",
+                        id = reqId,
+                        ok = true,
+                        body = new
+                        {
+                            serverTimeUtc = new DateTimeOffset(2026, 12, 19, 0, 0, 0, TimeSpan.Zero),
+                            documentId = "doc-r2b2-timeout",
+                            revision = 0,
+                            latestEventSequence = 0
+                        }
+                    }, Ct);
+                }
+            }
+        }, Ct);
+
+        await using (var timeoutClient = new YukioriCommandClient(
+            timeoutClientCh,
+            new YukioriCommandClientOptions { RequestTimeout = TimeSpan.FromMilliseconds(40) }))
+        {
+            await timeoutClient.ConnectAsync("tok", Ct);
+            var timeoutSubscriptions = (ConcurrentDictionary<string, YukioriEventSubscription>)subscriptionsField.GetValue(timeoutClient)!;
+
+            YukioriCommandClientException timeoutEx = await Assert.ThrowsAsync<YukioriCommandClientException>(() =>
+                timeoutClient.SubscribeEventsAsync(cancellationToken: Ct));
+            Assert.Equal(CommandWireErrorCodes.Timeout, timeoutEx.ErrorCode);
+
+            await lateReplySent.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            CommandPingResponse pingAfterTimeout = await timeoutClient.PingAsync(Ct);
+            Assert.Equal("doc-r2b2-timeout", pingAfterTimeout.Revision.DocumentId);
+            Assert.Empty(timeoutSubscriptions);
+        }
+
+        await timeoutServerCh.DisposeAsync();
+        await timeoutServerTask.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+    }
+
     private static ValueTask WriteJsonAsync<T>(StreamCommandTransportChannel ch, T frame, CancellationToken ct) =>
         ch.WriteFrameAsync(CommandNdjsonFraming.SerializeFrame(frame), cancellationToken: ct);
 
@@ -660,5 +991,77 @@ public sealed class YukioriCommandClientTests
             public ValueTask CloseAsync(CancellationToken cancellationToken = default) => inner.CloseAsync(cancellationToken);
             public ValueTask DisposeAsync() => inner.DisposeAsync();
         }
+    }
+
+    private sealed class DelaySecondSessionHelloListener : ICommandTransportListener
+    {
+        private readonly InMemoryCommandTransportListener _inner = new("memory://delay-second-hello");
+        private int _sessionCount;
+        private readonly TaskCompletionSource _secondHelloInFlight = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseSecondHello = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string TransportKind => _inner.TransportKind;
+        public string EndpointDescription => _inner.EndpointDescription;
+        public Task SecondSessionHelloInFlight => _secondHelloInFlight.Task;
+        public void ReleaseSecondSessionHello() => _releaseSecondHello.TrySetResult();
+        public StreamCommandTransportChannel ConnectClient() => _inner.ConnectClient();
+
+        public async ValueTask<ICommandTransportChannel?> AcceptAsync(CancellationToken cancellationToken = default)
+        {
+            ICommandTransportChannel? ch = await _inner.AcceptAsync(cancellationToken).ConfigureAwait(false);
+            if (ch is null)
+                return null;
+            int idx = Interlocked.Increment(ref _sessionCount);
+            return idx == 2 ? new HoldHelloChannel(ch, this) : ch;
+        }
+
+        public ValueTask DisposeAsync() => _inner.DisposeAsync();
+
+        private sealed class HoldHelloChannel(ICommandTransportChannel inner, DelaySecondSessionHelloListener owner) : ICommandTransportChannel
+        {
+            private int _held;
+            public string TransportKind => inner.TransportKind;
+            public string EndpointDescription => inner.EndpointDescription;
+
+            public async ValueTask<CommandNdjsonReadResult> ReadFrameAsync(int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default)
+            {
+                CommandNdjsonReadResult res = await inner.ReadFrameAsync(maxFrameBytes, cancellationToken).ConfigureAwait(false);
+                if (res.Status == CommandNdjsonReadStatus.Frame &&
+                    Encoding.UTF8.GetString(res.Utf8Payload!).Contains("\"op\":\"hello\"", StringComparison.Ordinal) &&
+                    Interlocked.Exchange(ref _held, 1) == 0)
+                {
+                    owner._secondHelloInFlight.TrySetResult();
+                    await owner._releaseSecondHello.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                return res;
+            }
+
+            public ValueTask WriteFrameAsync(ReadOnlyMemory<byte> utf8LineWithoutNewline, int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default) =>
+                inner.WriteFrameAsync(utf8LineWithoutNewline, maxFrameBytes, cancellationToken);
+
+            public ValueTask CloseAsync(CancellationToken cancellationToken = default) => inner.CloseAsync(cancellationToken);
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    private sealed class InterceptingReadChannel(ICommandTransportChannel inner, Action<byte[]> onReadFrame) : ICommandTransportChannel
+    {
+        public string TransportKind => inner.TransportKind;
+        public string EndpointDescription => inner.EndpointDescription;
+
+        public async ValueTask<CommandNdjsonReadResult> ReadFrameAsync(int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default)
+        {
+            CommandNdjsonReadResult res = await inner.ReadFrameAsync(maxFrameBytes, cancellationToken).ConfigureAwait(false);
+            if (res.Status == CommandNdjsonReadStatus.Frame && res.Utf8Payload is not null)
+                onReadFrame(res.Utf8Payload);
+            return res;
+        }
+
+        public ValueTask WriteFrameAsync(ReadOnlyMemory<byte> utf8LineWithoutNewline, int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes, CancellationToken cancellationToken = default) =>
+            inner.WriteFrameAsync(utf8LineWithoutNewline, maxFrameBytes, cancellationToken);
+
+        public ValueTask CloseAsync(CancellationToken cancellationToken = default) => inner.CloseAsync(cancellationToken);
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 }

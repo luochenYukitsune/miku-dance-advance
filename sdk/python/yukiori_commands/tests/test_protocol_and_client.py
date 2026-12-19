@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 import uuid
 from typing import Any
 
@@ -588,12 +589,15 @@ class ProtocolAndClientTests(unittest.TestCase):
     # ==================== Regression Tests for D-1, D-2, E-1..E-5 ====================
 
     def test_named_pipe_transport_cancel_io_waits_for_get_overlapped_result_and_checks_wait_failed(self) -> None:
-        """D-1: CancelIoEx MUST be followed by GetOverlappedResult(..., True) on close or WAIT_FAILED."""
+        """D-1 / R2-B3: CancelIoEx MUST be followed by GetOverlappedResult(..., True) without Windows-only ctypes calls."""
         calls: list[tuple[str, Any]] = []
 
         class _FakeKernel32:
-            def __init__(self, wait_return: int) -> None:
+            def __init__(self, wait_return: int, *, sync_success: bool = False) -> None:
                 self.wait_return = wait_return
+                self.sync_success = sync_success
+                self.last_error = 0
+                self._pending_len = 1
 
             def ResetEvent(self, h: int) -> int:
                 calls.append(("ResetEvent", h))
@@ -601,18 +605,25 @@ class ProtocolAndClientTests(unittest.TestCase):
 
             def ReadFile(self, h: int, buf: Any, n: int, transferred: Any, ov: Any) -> int:
                 calls.append(("ReadFile", transferred))
-                ctypes.set_last_error(NamedPipeTransport._ERROR_IO_PENDING)
+                self._pending_len = 1
+                if self.sync_success:
+                    buf[0] = ord("A")
+                    return 1
+                self.last_error = NamedPipeTransport._ERROR_IO_PENDING
                 return 0
 
             def WriteFile(self, h: int, buf: Any, n: int, written: Any, ov: Any) -> int:
                 calls.append(("WriteFile", written))
-                ctypes.set_last_error(NamedPipeTransport._ERROR_IO_PENDING)
+                self._pending_len = int(n)
+                if self.sync_success:
+                    return 1
+                self.last_error = NamedPipeTransport._ERROR_IO_PENDING
                 return 0
 
             def WaitForMultipleObjects(self, count: int, handles: Any, wait_all: int, timeout: int) -> int:
                 calls.append(("WaitForMultipleObjects", self.wait_return))
                 if self.wait_return == NamedPipeTransport._WAIT_FAILED:
-                    ctypes.set_last_error(6)  # ERROR_INVALID_HANDLE
+                    self.last_error = 6  # ERROR_INVALID_HANDLE
                 return self.wait_return
 
             def CancelIoEx(self, h: int, ov: Any) -> int:
@@ -621,7 +632,10 @@ class ProtocolAndClientTests(unittest.TestCase):
 
             def GetOverlappedResult(self, h: int, ov: Any, out_bytes: Any, wait: bool) -> int:
                 calls.append(("GetOverlappedResult", bool(wait)))
-                ctypes.set_last_error(NamedPipeTransport._ERROR_OPERATION_ABORTED)
+                if self.sync_success and not wait:
+                    out_bytes._obj.value = self._pending_len
+                    return 1
+                self.last_error = NamedPipeTransport._ERROR_OPERATION_ABORTED
                 return 0
 
             def SetEvent(self, h: int) -> int:
@@ -630,9 +644,13 @@ class ProtocolAndClientTests(unittest.TestCase):
             def CloseHandle(self, h: int) -> int:
                 return 1
 
-        def _make_fake_pipe(wait_return: int) -> NamedPipeTransport:
+        active_k32: list[_FakeKernel32] = []
+
+        def _make_fake_pipe(wait_return: int, *, sync_success: bool = False) -> NamedPipeTransport:
+            k32 = _FakeKernel32(wait_return, sync_success=sync_success)
+            active_k32[:] = [k32]
             t = NamedPipeTransport.__new__(NamedPipeTransport)
-            t._kernel32 = _FakeKernel32(wait_return)  # type: ignore[assignment]
+            t._kernel32 = k32  # type: ignore[assignment]
             t._handle = 101
             t._close_event = 201
             t._read_event = 202
@@ -643,34 +661,66 @@ class ProtocolAndClientTests(unittest.TestCase):
             t._closed = False
             return t
 
-        # 1. ReadFile interrupted by close_event (WAIT_OBJECT_0 + 1)
-        calls.clear()
-        t_read_close = _make_fake_pipe(NamedPipeTransport._WAIT_OBJECT_0 + 1)
-        self.assertEqual(b"", t_read_close._read_one_byte())
-        self.assertIn(("CancelIoEx", 101), calls)
-        self.assertIn(("GetOverlappedResult", True), calls)
-        self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+        def _forbid_set_last_error(*_args: Any, **_kwargs: Any) -> None:
+            raise AssertionError("Cross-platform D-1 test must not call Windows-only ctypes.set_last_error.")
 
-        # 2. ReadFile WAIT_FAILED -> cancels, waits GetOverlappedResult(..., True), raises transport error
-        calls.clear()
-        t_read_fail = _make_fake_pipe(NamedPipeTransport._WAIT_FAILED)
-        with self.assertRaises(YukioriTransportError):
-            t_read_fail._read_one_byte()
-        self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+        # Patch ctypes.get_last_error with create=True so this test runs cleanly on Windows, Linux, and macOS.
+        with mock.patch.object(
+            ctypes,
+            "get_last_error",
+            side_effect=lambda: active_k32[0].last_error,
+            create=True,
+        ), mock.patch.object(
+            ctypes,
+            "set_last_error",
+            side_effect=_forbid_set_last_error,
+            create=True,
+        ):
+            # 1. ReadFile interrupted by close_event (WAIT_OBJECT_0 + 1)
+            calls.clear()
+            t_read_close = _make_fake_pipe(NamedPipeTransport._WAIT_OBJECT_0 + 1)
+            self.assertEqual(b"", t_read_close._read_one_byte())
+            self.assertIn(("ReadFile", None), calls)
+            self.assertIn(("CancelIoEx", 101), calls)
+            self.assertIn(("GetOverlappedResult", True), calls)
+            self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
 
-        # 3. WriteFile interrupted by close_event (WAIT_OBJECT_0 + 1)
-        calls.clear()
-        t_write_close = _make_fake_pipe(NamedPipeTransport._WAIT_OBJECT_0 + 1)
-        with self.assertRaises(YukioriTransportError):
-            t_write_close.write_line(b'{"ok":true}')
-        self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+            # 2. ReadFile WAIT_FAILED -> cancels, waits GetOverlappedResult(..., True), raises transport error
+            calls.clear()
+            t_read_fail = _make_fake_pipe(NamedPipeTransport._WAIT_FAILED)
+            with self.assertRaises(YukioriTransportError):
+                t_read_fail._read_one_byte()
+            self.assertIn(("ReadFile", None), calls)
+            self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
 
-        # 4. WriteFile WAIT_FAILED -> cancels, waits GetOverlappedResult(..., True), raises transport error
-        calls.clear()
-        t_write_fail = _make_fake_pipe(NamedPipeTransport._WAIT_FAILED)
-        with self.assertRaises(YukioriTransportError):
-            t_write_fail.write_line(b'{"ok":true}')
-        self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+            # 3. WriteFile interrupted by close_event (WAIT_OBJECT_0 + 1)
+            calls.clear()
+            t_write_close = _make_fake_pipe(NamedPipeTransport._WAIT_OBJECT_0 + 1)
+            with self.assertRaises(YukioriTransportError):
+                t_write_close.write_line(b'{"ok":true}')
+            self.assertIn(("WriteFile", None), calls)
+            self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+
+            # 4. WriteFile WAIT_FAILED -> cancels, waits GetOverlappedResult(..., True), raises transport error
+            calls.clear()
+            t_write_fail = _make_fake_pipe(NamedPipeTransport._WAIT_FAILED)
+            with self.assertRaises(YukioriTransportError):
+                t_write_fail.write_line(b'{"ok":true}')
+            self.assertIn(("WriteFile", None), calls)
+            self.assertLess(calls.index(("CancelIoEx", 101)), calls.index(("GetOverlappedResult", True)))
+
+            # 5. Synchronous ReadFile/WriteFile completion queries GetOverlappedResult(..., False)
+            calls.clear()
+            t_read_sync = _make_fake_pipe(NamedPipeTransport._WAIT_OBJECT_0, sync_success=True)
+            self.assertEqual(b"A", t_read_sync._read_one_byte())
+            self.assertIn(("ReadFile", None), calls)
+            self.assertIn(("GetOverlappedResult", False), calls)
+
+            calls.clear()
+            t_write_sync = _make_fake_pipe(NamedPipeTransport._WAIT_OBJECT_0, sync_success=True)
+            t_write_sync.write_line(b'{"ok":true}')
+            self.assertIn(("WriteFile", None), calls)
+            self.assertIn(("GetOverlappedResult", False), calls)
 
     def test_named_pipe_transport_concurrent_close_closes_handles_exactly_once_and_real_win32_pipe(self) -> None:
         """D-2: Concurrent close() must touch/close each OS handle strictly once; also test real Win32 pipe."""
@@ -1234,6 +1284,141 @@ class ProtocolAndClientTests(unittest.TestCase):
         finally:
             server_t.close()
             th.join(timeout=2.0)
+
+    def test_injected_transport_repeated_or_concurrent_connect_fails_fast_without_dual_readers(self) -> None:
+        """R2-B4 (E-2): Single injected transport rejects repeat/concurrent connect() immediately without dual readers."""
+
+        class _ConcurrencyCheckingTransport(Transport):
+            def __init__(self, inner: Transport) -> None:
+                self._inner = inner
+                self._lock = threading.Lock()
+                self._active_reads = 0
+                self.max_concurrent_reads = 0
+
+            def read_line(self, max_bytes: int = 1024 * 1024) -> bytes | None:
+                with self._lock:
+                    self._active_reads += 1
+                    if self._active_reads > self.max_concurrent_reads:
+                        self.max_concurrent_reads = self._active_reads
+                try:
+                    return self._inner.read_line(max_bytes)
+                finally:
+                    with self._lock:
+                        self._active_reads -= 1
+
+            def write_line(self, data: bytes, max_bytes: int = 1024 * 1024) -> None:
+                self._inner.write_line(data, max_bytes)
+
+            def close(self) -> None:
+                self._inner.close()
+
+        # Part 1: Sequential repeat connect() on an active injected transport fails fast with retryable=False.
+        server1 = _InMemoryMockIpcServer(token="r2b4-tok", granted_scopes=("scene.read",))
+        try:
+            checked1 = _ConcurrencyCheckingTransport(server1.connect_client())
+            with YukioriCommandClient(transport=checked1) as client1:
+                info1 = client1.connect("r2b4-tok")
+                self.assertTrue(client1.is_connected)
+                self.assertEqual("doc-py-1", info1.document_id)
+
+                t0 = time.monotonic()
+                with self.assertRaises(YukioriTransportError) as ctx1:
+                    client1.connect("r2b4-tok")
+                elapsed1 = time.monotonic() - t0
+
+                self.assertEqual(ERROR_TRANSPORT_CLOSED, ctx1.exception.code)
+                self.assertFalse(ctx1.exception.retryable)
+                # Must NOT wait 2.0s in reader.join(timeout=2.0).
+                self.assertLess(elapsed1, 1.0)
+                self.assertEqual(1, checked1.max_concurrent_reads)
+                # Existing healthy connection stays intact.
+                self.assertTrue(client1.is_connected)
+                self.assertEqual("doc-py-1", client1.ping().document_id)
+        finally:
+            server1.close()
+
+        # Part 2: Concurrent connect() from two threads on a single injected transport allows strictly one winner.
+        server2 = _InMemoryMockIpcServer(token="r2b4-conc", granted_scopes=("scene.read",))
+        try:
+            checked2 = _ConcurrencyCheckingTransport(server2.connect_client())
+            with YukioriCommandClient(transport=checked2) as client2:
+                barrier = threading.Barrier(2)
+                successes: list[Any] = []
+                failures: list[Exception] = []
+                out_lock = threading.Lock()
+
+                def _try_connect() -> None:
+                    barrier.wait()
+                    try:
+                        res = client2.connect("r2b4-conc")
+                        with out_lock:
+                            successes.append(res)
+                    except Exception as exc:
+                        with out_lock:
+                            failures.append(exc)
+
+                t0 = time.monotonic()
+                th1 = threading.Thread(target=_try_connect)
+                th2 = threading.Thread(target=_try_connect)
+                th1.start()
+                th2.start()
+                th1.join(timeout=5.0)
+                th2.join(timeout=5.0)
+                elapsed2 = time.monotonic() - t0
+
+                self.assertEqual(1, len(successes))
+                self.assertEqual(1, len(failures))
+                self.assertIsInstance(failures[0], YukioriTransportError)
+                err2 = failures[0]
+                assert isinstance(err2, YukioriTransportError)
+                self.assertEqual(ERROR_TRANSPORT_CLOSED, err2.code)
+                self.assertFalse(err2.retryable)
+                self.assertLess(elapsed2, 1.0)
+                self.assertEqual(1, checked2.max_concurrent_reads)
+                self.assertEqual("doc-py-1", client2.ping().document_id)
+        finally:
+            server2.close()
+
+        # Part 3: Consumed injected transport (after failed handshake) also rejects second connect() immediately.
+        server3 = _InMemoryMockIpcServer(token="r2b4-good", granted_scopes=("scene.read",))
+        try:
+            checked3 = _ConcurrencyCheckingTransport(server3.connect_client())
+            with YukioriCommandClient(transport=checked3) as client3:
+                with self.assertRaises(YukioriCommandError) as auth_ctx:
+                    client3.connect("r2b4-bad")
+                self.assertEqual(ERROR_UNAUTHORIZED, auth_ctx.exception.code)
+
+                with self.assertRaises(YukioriTransportError) as reuse_ctx:
+                    client3.connect("r2b4-good")
+                self.assertEqual(ERROR_TRANSPORT_CLOSED, reuse_ctx.exception.code)
+                self.assertFalse(reuse_ctx.exception.retryable)
+                self.assertLessEqual(checked3.max_concurrent_reads, 1)
+        finally:
+            server3.close()
+
+        # Part 4: transport_factory mode cleanly closes old transport and joins old reader on repeat connect().
+        server4 = _InMemoryMockIpcServer(token="r2b4-factory", granted_scopes=("scene.read",))
+        created4: list[StreamTransport] = []
+        try:
+            def _factory4() -> StreamTransport:
+                t = server4.connect_client()
+                created4.append(t)
+                return t
+
+            with YukioriCommandClient(transport_factory=_factory4) as client4:
+                client4.connect("r2b4-factory")
+                first_reader = client4._reader_thread
+                self.assertIsNotNone(first_reader)
+
+                client4.connect("r2b4-factory")
+                self.assertEqual(2, len(created4))
+                self.assertTrue(created4[0]._closed)
+                assert first_reader is not None
+                self.assertFalse(first_reader.is_alive())
+                self.assertTrue(client4.is_connected)
+                self.assertEqual("doc-py-1", client4.ping().document_id)
+        finally:
+            server4.close()
 
 
 if __name__ == "__main__":
