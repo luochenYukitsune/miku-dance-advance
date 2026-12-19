@@ -363,7 +363,7 @@ public partial class EditorWindow
 
     private void MaterialListDoubleTapped(object? sender, TappedEventArgs args)
     {
-        if (_shell is not { IsBusy: false } shell || !shell.MaterialInspector.CanEdit) return;
+        if (_shell is not { IsBusy: false, SupportsModernLightingWorkspace: true } shell || !shell.MaterialInspector.CanEdit) return;
         if (args.Source is Visual source
             && (source.FindAncestorOfType<Button>() is not null
                 || source.FindAncestorOfType<ScrollBar>() is not null))

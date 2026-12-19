@@ -2300,5 +2300,22 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "物理ステージ頂灯を再生成",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "以前自動生成された物理ステージ頂灯（手動ライトは保持）を置き換え、現在のステージ形状と注視点から再配置します。",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "{0} 灯の物理ステージ頂灯を再生成しました。",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "物理ステージ頂灯を生成できませんでした（ライト上限またはステージ形状を確認してください）。"
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "物理ステージ頂灯を生成できませんでした（ライト上限またはステージ形状を確認してください）。",
+  "Mda.Text.Workspace.SwitcherName": "ワークスペースモード",
+  "Mda.Text.Workspace.Menu": "ワークスペース",
+  "Mda.Text.Workspace.Animation": "アニメーション",
+  "Mda.Text.Workspace.AnimationTip": "アニメーション用ワークスペース：タイムライン、下部アニメーションドック、簡潔なアウトラインを表示",
+  "Mda.Text.Workspace.ModelEditing": "モデル編集",
+  "Mda.Text.Workspace.ModelEditingTip": "モデル編集ワークスペース：右側の検査・編集ドックを広げ、タイムラインを既定で折りたたみます",
+  "Mda.Text.Workspace.SceneAndRendering": "シーン・描画",
+  "Mda.Text.Workspace.SceneAndRenderingTip": "シーン・描画ワークスペース：スタイル・材質・ライティング調整に集中し、下部ドックを既定で折りたたみます",
+  "Mda.Text.Workspace.ResetCurrentLayout": "現在のワークスペース配置をリセット",
+  "Mda.Text.Workspace.LayoutReadFailed": "ローカル配置設定を読み込めなかったため、既定のワークスペース配置に戻しました。元のファイルは変更されていません。",
+  "Mda.Text.Workspace.ModelEditing.Header": "モデル編集ドック",
+  "Mda.Text.Workspace.ModelEditing.Description": "選択中キャラクターの構造・材質・リグ設定をここで確認できます。アセット編集パネルもここにドッキングされます。",
+  "Mda.Text.Workspace.ModelEditing.NoModel": "構造と材質の概要を表示するには、モデルを読み込むか選択してください。",
+  "Mda.Text.Workspace.ModelEditing.SummaryFormat": "ボーン {0} · モーフ {1} · 材質 {2}",
+  "Mda.Text.Workspace.ModelEditing.ToggleTimeline": "姿勢確認用にタイムラインを表示/非表示",
+  "Mda.Text.Workspace.ModelEditing.MaterialsHeader": "材質の概要",
+  "Mda.Text.Workspace.ModelEditing.QuickActions": "モデル・リグ設定"
 }

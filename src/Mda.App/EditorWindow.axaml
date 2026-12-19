@@ -553,9 +553,17 @@
           <MenuItem Name="ModelMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.c98e118e0a43}" /></MenuItem.Header><MenuItem Header="{DynamicResource Mda.Text.814c34f6f2d1}" Click="OpenModelProperties" IsEnabled="{Binding Browser.HasSelectedModel}" /><MenuItem Name="ModelMaterialStyleMenuItem" Header="{DynamicResource Mda.Text.a0e377b3005d}" IsVisible="{Binding StyleInspector.IsModernEngine}" IsEnabled="{Binding StyleInspector.CanEditSelectedModelStyle}" Click="OpenModelMaterialProperties" /><Separator /><MenuItem Name="ReloadModelMaterialsMenuItem" Header="{DynamicResource Mda.Text.Materials.ReloadSelected}" Click="ReloadSelectedModelMaterials" IsEnabled="{Binding Browser.HasSelectedModel}" /><MenuItem Name="ReloadAllMaterialsMenuItem" Header="{DynamicResource Mda.Text.Materials.ReloadAll}" Click="ReloadAllMaterials" IsEnabled="{Binding HasProject}" /><Separator /><MenuItem Name="RestoreUnownedModelDataMenuItem" Header="{DynamicResource Mda.Text.Context.ReplaceModel.Unowned}" Click="RestoreUnownedModelData" IsEnabled="{Binding Browser.HasSelectedModel}" /><MenuItem Header="{DynamicResource Mda.Text.df725de98db0}" Click="OpenRigSettings" IsEnabled="{Binding Browser.HasSelectedModel}" /></MenuItem>
           <MenuItem Name="MotionMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.b15435ced2c9}" /></MenuItem.Header><MenuItem Header="{DynamicResource Mda.Text.d20383c88bb0}" IsEnabled="{Binding #InlineCurveEditor.IsEnabled}" Click="OpenInterpolation" /><MenuItem Header="{DynamicResource Mda.Text.ca8e993e5d2e}" Command="{Binding Animation.RegisterKeyframeCommand}" InputGesture="Enter" /></MenuItem>
           <MenuItem Name="ViewMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.1c5c06713870}" /></MenuItem.Header>
-            <MenuItem Name="ShowLeftRailMenuItem" Header="{DynamicResource Mda.Text.Layout.AnimationDock}" ToggleType="CheckBox" IsChecked="True" Click="ToggleLeftRail" />
+            <MenuItem Name="WorkspaceMenuItem" Header="{DynamicResource Mda.Text.Workspace.Menu}">
+              <MenuItem Name="WorkspaceAnimationMenuItem" Header="{DynamicResource Mda.Text.Workspace.Animation}" ToggleType="Radio" IsChecked="{Binding IsAnimationWorkspace, Mode=OneWay}" Click="SelectAnimationWorkspace" />
+              <MenuItem Name="WorkspaceModelEditingMenuItem" Header="{DynamicResource Mda.Text.Workspace.ModelEditing}" ToggleType="Radio" IsChecked="{Binding IsModelEditingWorkspace, Mode=OneWay}" Click="SelectModelEditingWorkspace" />
+              <MenuItem Name="WorkspaceSceneRenderingMenuItem" Header="{DynamicResource Mda.Text.Workspace.SceneAndRendering}" ToggleType="Radio" IsChecked="{Binding IsSceneAndRenderingWorkspace, Mode=OneWay}" Click="SelectSceneAndRenderingWorkspace" />
+              <Separator />
+              <MenuItem Name="ResetCurrentWorkspaceLayoutMenuItem" Header="{DynamicResource Mda.Text.Workspace.ResetCurrentLayout}" Click="ResetCurrentWorkspaceLayout" />
+            </MenuItem>
+            <Separator />
+            <MenuItem Name="ShowLeftRailMenuItem" Header="{DynamicResource Mda.Text.Layout.AnimationDock}" ToggleType="CheckBox" IsChecked="True" Click="ToggleAnimationDock" />
             <MenuItem Name="ShowRightRailMenuItem" Header="{DynamicResource Mda.Text.Ux.View.ShowRightRail}" ToggleType="CheckBox" IsChecked="True" Click="ToggleRightRail" />
-            <MenuItem Name="ShowTimelineMenuItem" Header="{DynamicResource Mda.Text.Ux.View.ShowTimeline}" ToggleType="CheckBox" IsChecked="True" Click="ToggleTimeline" />
+            <MenuItem Name="ShowTimelineMenuItem" Header="{DynamicResource Mda.Text.Ux.View.ShowTimeline}" ToggleType="CheckBox" IsChecked="True" Click="ToggleTimelineRail" />
             <Separator />
             <MenuItem Name="ShowWorldGuidesMenuItem" Header="{DynamicResource Mda.Text.Ux.View.ShowWorldGuides}" ToggleType="CheckBox" IsChecked="{Binding ShowWorldGuides, Mode=TwoWay}" />
             <MenuItem Name="ToggleThemeMenuItem" Header="{DynamicResource Mda.Text.Ux.View.ToggleTheme}" Click="ToggleTheme" />
@@ -570,15 +578,29 @@
       </DockPanel>
     </Border>
     <Border Name="ProjectHeaderBar" Grid.Row="1" Classes="panelHeader projectBar" Padding="12,0">
-      <Grid ColumnDefinitions="*,Auto,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto">
         <TextBlock Text="{Binding ProjectTitle}" Classes="projectTitle" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ProjectTitle}" />
-        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" Margin="12,0,20,0" VerticalAlignment="Center" IsVisible="{Binding IsLoading}">
+        <Border Name="WorkspaceModeSwitcher" Grid.Column="1" Classes="segmentedGroup" Margin="10,0" VerticalAlignment="Center"
+                IsEnabled="{Binding CanEditWorkspace}" AutomationProperties.Name="{DynamicResource Mda.Text.Workspace.SwitcherName}">
+          <StackPanel Orientation="Horizontal" Spacing="2">
+            <ToggleButton Name="WorkspaceAnimationButton" Classes="guide" Content="{DynamicResource Mda.Text.Workspace.Animation}"
+                          IsChecked="{Binding IsAnimationWorkspace, Mode=OneWay}" Click="SelectAnimationWorkspace"
+                          ToolTip.Tip="{DynamicResource Mda.Text.Workspace.AnimationTip}" />
+            <ToggleButton Name="WorkspaceModelEditingButton" Classes="guide" Content="{DynamicResource Mda.Text.Workspace.ModelEditing}"
+                          IsChecked="{Binding IsModelEditingWorkspace, Mode=OneWay}" Click="SelectModelEditingWorkspace"
+                          ToolTip.Tip="{DynamicResource Mda.Text.Workspace.ModelEditingTip}" />
+            <ToggleButton Name="WorkspaceSceneRenderingButton" Classes="guide" Content="{DynamicResource Mda.Text.Workspace.SceneAndRendering}"
+                          IsChecked="{Binding IsSceneAndRenderingWorkspace, Mode=OneWay}" Click="SelectSceneAndRenderingWorkspace"
+                          ToolTip.Tip="{DynamicResource Mda.Text.Workspace.SceneAndRenderingTip}" />
+          </StackPanel>
+        </Border>
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" Margin="12,0,20,0" VerticalAlignment="Center" IsVisible="{Binding IsLoading}">
           <Border Width="1" Height="16" Margin="4,0,6,0" Background="{DynamicResource EditorBorder}" />
           <controls:LoadingDots Name="BusyLoadingDots" IsActive="{Binding IsLoading}" Foreground="{DynamicResource EditorLoadingAccent}" Width="70" Height="12" />
           <TextBlock Text="{Binding LoadingStatus}" Classes="caption" MaxWidth="260" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip.Tip="{Binding LoadingStatus}" />
           <Button Name="CancelOperationButton" Content="{DynamicResource Mda.Text.2cd0f3be8738}" Click="CancelOperation" IsVisible="{Binding IsBusy}" IsEnabled="{Binding CanCancelOperation}" MinWidth="48" FontSize="12" ToolTip.Tip="{Binding CancelOperationHint}" ToolTip.ShowOnDisabled="True" AutomationProperties.Name="{DynamicResource Mda.Text.a7084fcb218d}" />
         </StackPanel>
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Button Name="ToolbarUndoButton" Classes="action icon" Width="30" Height="28" Padding="0" Command="{Binding UndoCommand}"
                   ToolTip.Tip="{DynamicResource Mda.Text.Ux.Toolbar.UndoTip}" AutomationProperties.Name="{DynamicResource Mda.Text.926a50b98ece}">
             <PathIcon Data="{StaticResource Mda.Icon.Undo}" Width="14" Height="14" />
@@ -985,7 +1007,7 @@
               </StackPanel></ScrollViewer>
               <GridSplitter Name="OutlineSplitter" Grid.Row="1" ResizeDirection="Rows" VerticalAlignment="Stretch" HorizontalAlignment="Stretch" />
               <Grid Grid.Row="2" RowDefinitions="Auto,Auto,*">
-            <Border Name="ModelSelectionHeader" IsVisible="{Binding !IsLightingPage}" Classes="panelHeader secondaryBar" BorderThickness="0,1,0,1" Padding="8,5">
+            <Border Name="ModelSelectionHeader" IsVisible="{Binding ShowsModelSelectionHeader}" Classes="panelHeader secondaryBar" BorderThickness="0,1,0,1" Padding="8,5">
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                 <ComboBox Name="CurrentModelSelector" Grid.Column="0" PlaceholderText="{DynamicResource Mda.Text.Context.ReplaceModel.Current}" ItemsSource="{Binding Browser.Models}"
                           SelectedItem="{Binding Browser.SelectedModel, Mode=TwoWay}" IsEnabled="{Binding Browser.HasModels}"
@@ -1006,8 +1028,65 @@
                 </StackPanel>
               </Grid>
             </Border>
+            <!-- Dedicated ModelEditing dock host; reserves ModelEditingDockSlot for PR-6B-1/PR-6B-2 asset panels. -->
+            <ScrollViewer Name="ModelEditingWorkspaceHost" Grid.Row="1" Grid.RowSpan="2" IsVisible="{Binding IsModelEditingWorkspace}"
+                          HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <StackPanel Margin="12,10,12,16" Spacing="10">
+                <Border Classes="parameterHeader">
+                  <TextBlock Text="{DynamicResource Mda.Text.Workspace.ModelEditing.Header}" Classes="group" />
+                </Border>
+                <TextBlock Text="{DynamicResource Mda.Text.Workspace.ModelEditing.Description}" Classes="caption" TextWrapping="Wrap" />
+                <TextBlock Text="{DynamicResource Mda.Text.Workspace.ModelEditing.NoModel}" Classes="caption" TextWrapping="Wrap"
+                           IsVisible="{Binding !HasModelEditingSelection}" />
+                <Border Background="{DynamicResource EditorInputSurface}" BorderBrush="{DynamicResource EditorBorder}"
+                        BorderThickness="1" CornerRadius="5" Padding="10" IsVisible="{Binding HasModelEditingSelection}">
+                  <StackPanel Spacing="4">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                      <TextBlock Name="ModelEditingSelectedNameText" Text="{Binding ModelEditingSelectedName}" FontWeight="SemiBold"
+                                 TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ModelEditingSelectedName}" />
+                      <TextBlock Grid.Column="1" Text="{Binding ModelEditingSelectedRole}" Classes="caption" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock Name="ModelEditingStructureSummaryText" Text="{Binding ModelEditingStructureSummary}" Classes="caption" TextWrapping="Wrap" />
+                  </StackPanel>
+                </Border>
+                <Border Classes="parameterHeader">
+                  <TextBlock Text="{DynamicResource Mda.Text.Workspace.ModelEditing.QuickActions}" Classes="group" />
+                </Border>
+                <StackPanel Spacing="6">
+                  <Button Name="WorkspaceModelPropertiesButton" Classes="action" Content="{DynamicResource Mda.Text.814c34f6f2d1}"
+                          Click="OpenModelProperties" IsEnabled="{Binding Browser.HasSelectedModel}" HorizontalAlignment="Stretch" />
+                  <Button Name="WorkspaceModelRigButton" Classes="action" Content="{DynamicResource Mda.Text.df725de98db0}"
+                          Click="OpenRigSettings" IsEnabled="{Binding Browser.HasSelectedModel}" HorizontalAlignment="Stretch" />
+                  <Button Name="WorkspaceModelMaterialsButton" Classes="action" Content="{DynamicResource Mda.Text.a0e377b3005d}"
+                          Click="OpenModelMaterialProperties" IsVisible="{Binding SupportsModernLightingWorkspace}"
+                          IsEnabled="{Binding StyleInspector.CanEditSelectedModelStyle}" HorizontalAlignment="Stretch" />
+                  <Button Name="WorkspaceClassicEffectsButton" Classes="action" Content="{DynamicResource Mda.Text.Mme.Assignment}"
+                          Click="OpenClassicEffects" IsVisible="{Binding !SupportsModernLightingWorkspace}"
+                          IsEnabled="{Binding #ClassicEffectAssignment.IsEffectivelyEnabled}" HorizontalAlignment="Stretch" />
+                  <Button Name="WorkspaceClassicToonButton" Classes="action" Content="{DynamicResource Mda.Text.Mme.ToonSlots}"
+                          Click="OpenClassicToonSlots" IsVisible="{Binding !SupportsModernLightingWorkspace}"
+                          IsEnabled="{Binding #ClassicToonSlots.IsEffectivelyEnabled}" HorizontalAlignment="Stretch" />
+                  <Button Name="WorkspaceModelToggleTimelineButton" Classes="action" Content="{DynamicResource Mda.Text.Workspace.ModelEditing.ToggleTimeline}"
+                          Click="ToggleTimelineRail" HorizontalAlignment="Stretch" />
+                </StackPanel>
+                <StackPanel Name="WorkspaceModelMaterialSection" Spacing="6" IsVisible="{Binding ShowsModelEditingMaterialSummary}">
+                  <Border Classes="parameterHeader">
+                    <TextBlock Text="{DynamicResource Mda.Text.Workspace.ModelEditing.MaterialsHeader}" Classes="group" />
+                  </Border>
+                  <ListBox Name="WorkspaceModelMaterialList" ItemsSource="{Binding MaterialInspector.Materials}"
+                           SelectedItem="{Binding MaterialInspector.SelectedMaterial, Mode=TwoWay}" MaxHeight="200"
+                           DoubleTapped="MaterialListDoubleTapped"
+                           Background="{DynamicResource EditorInputSurface}" BorderBrush="{DynamicResource EditorBorder}" BorderThickness="1" CornerRadius="5"
+                           AutomationProperties.Name="{DynamicResource Mda.Text.Workspace.ModelEditing.MaterialsHeader}">
+                    <ListBox.ItemTemplate><DataTemplate x:DataType="local:EditorMaterialPropertiesItem"><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}" /></DataTemplate></ListBox.ItemTemplate>
+                  </ListBox>
+                </StackPanel>
+                <ContentControl Name="ModelEditingDockSlot" />
+              </StackPanel>
+            </ScrollViewer>
             <!-- Index zero remains reserved for previously saved inspector state. -->
-            <TabControl Name="InspectorPageTabs" Grid.Row="1" Classes="inspectorPages" Height="32" MinHeight="0" SelectedIndex="{Binding RightInspectorPageIndex, Mode=OneWay}"
+            <TabControl Name="InspectorPageTabs" Grid.Row="1" Classes="inspectorPages" Height="32" MinHeight="0"
+                        IsVisible="{Binding ShowsInspectorPagesInWorkspace}" SelectedIndex="{Binding RightInspectorPageIndex, Mode=OneWay}"
                         SelectionChanged="SelectInspectorPage"
                         AutomationProperties.Name="{DynamicResource Mda.Text.Context.Inspector.TabGroup}">
               <TabControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate></TabControl.ItemsPanel>
@@ -1021,7 +1100,7 @@
               <TabItem Header="{DynamicResource Mda.Text.Context.Inspector.Tab.Lighting}" AutomationProperties.Name="{DynamicResource Mda.Text.Context.Inspector.Tab.Lighting}" ToolTip.Tip="{DynamicResource Mda.Text.Context.Inspector.Tab.Lighting}" />
               <TabItem Name="PluginsTab" IsVisible="{Binding PluginPanels.HasDockedPluginPanels}" Header="{DynamicResource Mda.Text.Plugins.Title}" AutomationProperties.Name="{DynamicResource Mda.Text.Plugins.Title}" ToolTip.Tip="{DynamicResource Mda.Text.Plugins.Title}" />
             </TabControl>
-            <Grid Grid.Row="2">
+            <Grid Grid.Row="2" IsVisible="{Binding ShowsInspectorPagesInWorkspace}">
               <!-- Page 1: project-default style; only explicit selection commits, inherited models only. -->
               <ScrollViewer Name="StyleInspectorPage" IsVisible="{Binding IsStylePage}" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel Margin="12,10,12,14" Spacing="8">

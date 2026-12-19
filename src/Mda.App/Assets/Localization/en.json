@@ -2300,5 +2300,22 @@
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLights": "Regenerate Stage Area Lights",
   "Mda.Text.Context.Lighting.Global.RegeneratePhysicalStageLightsHint": "Replaces previously auto-generated physical stage area lights (preserving manual lights) based on the current stage geometry and focus.",
   "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsStatus": "Regenerated {0} physical stage area light(s).",
-  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "No physical stage area lights were created (check light capacity or stage geometry)."
+  "Mda.Text.Context.Lighting.Global.RegeneratedPhysicalStageLightsNone": "No physical stage area lights were created (check light capacity or stage geometry).",
+  "Mda.Text.Workspace.SwitcherName": "Workspace mode",
+  "Mda.Text.Workspace.Menu": "Workspace",
+  "Mda.Text.Workspace.Animation": "Animation",
+  "Mda.Text.Workspace.AnimationTip": "Animation workspace: shows the timeline, bottom animation dock, and compact outline",
+  "Mda.Text.Workspace.ModelEditing": "Model",
+  "Mda.Text.Workspace.ModelEditingTip": "Model editing workspace: widens the right inspection and editing dock and collapses the timeline by default",
+  "Mda.Text.Workspace.SceneAndRendering": "Scene & Render",
+  "Mda.Text.Workspace.SceneAndRenderingTip": "Scene & rendering workspace: focuses on style, materials, and lighting review with the bottom dock collapsed by default",
+  "Mda.Text.Workspace.ResetCurrentLayout": "Reset Current Workspace Layout",
+  "Mda.Text.Workspace.LayoutReadFailed": "Could not read the local layout settings. Restored the default workspace layout without modifying the original file.",
+  "Mda.Text.Workspace.ModelEditing.Header": "Model Editing Dock",
+  "Mda.Text.Workspace.ModelEditing.Description": "Inspect the selected character's structure, materials, and rig settings here; asset editing panels dock in this space.",
+  "Mda.Text.Workspace.ModelEditing.NoModel": "Import or select a model to inspect its structure and material summary.",
+  "Mda.Text.Workspace.ModelEditing.SummaryFormat": "Bones {0} · Morphs {1} · Materials {2}",
+  "Mda.Text.Workspace.ModelEditing.ToggleTimeline": "Toggle Timeline for Pose Check",
+  "Mda.Text.Workspace.ModelEditing.MaterialsHeader": "Material Summary",
+  "Mda.Text.Workspace.ModelEditing.QuickActions": "Model & Rig Actions"
 }

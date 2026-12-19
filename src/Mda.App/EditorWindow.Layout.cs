@@ -14,14 +14,14 @@ namespace Mda.App;
 
 public partial class EditorWindow
 {
-    private const double DefaultLeftRailWidth = 296;
-    private const double DefaultRightRailWidth = 294;
-    private const double DefaultSplitterSize = 4;
+    private const double DefaultLeftRailWidth = EditorWorkspacePresets.DefaultLeftRailWidth;
+    private const double DefaultRightRailWidth = EditorWorkspacePresets.DefaultAnimationRightRailWidth;
+    private const double DefaultSplitterSize = EditorWorkspacePresets.DefaultSplitterSize;
     private bool _isLeftRailVisible = true;
     private bool _isRightRailVisible = true;
     private double _savedLeftRailWidth = DefaultLeftRailWidth;
     private double _savedRightRailWidth = DefaultRightRailWidth;
-    private double _outlineHeight = 220;
+    private double _outlineHeight = EditorWorkspacePresets.DefaultOutlineHeight;
 
     private void ApplyTheme(EditorShellViewModel shell)
     {
@@ -34,29 +34,20 @@ public partial class EditorWindow
         if (_shell is not null) _shell.SelectedThemeIndex = 1 - _shell.SelectedThemeIndex;
     }
 
-    private void ToggleLeftRail(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
-        => SetAnimationDockVisible(!animationDockExpanded);
+    private void ToggleAnimationDock(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
+    {
+        SetAnimationDockVisible(!animationDockExpanded);
+        NotifyWorkspaceLayoutMutated();
+    }
 
     private void ToggleRightRail(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
         => SetRightRailVisible(!_isRightRailVisible);
 
-    private void ToggleTimeline(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
+    private void ToggleTimelineRail(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
         => SetLeftRailVisible(!_isLeftRailVisible);
 
     private void ResetPanelLayout(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
-    {
-        _savedLeftRailWidth = DefaultLeftRailWidth;
-        _savedRightRailWidth = DefaultRightRailWidth;
-        _outlineHeight = 220;
-        SetLeftRailVisible(true);
-        SetRightRailVisible(true);
-        SetAnimationDockVisible(true);
-        SetOutlineVisible(true);
-        _nonLightingOutlineFilter = 0;
-        OutlineFilter.SelectedIndex = _shell?.IsLightingPage == true ? 2 : 0;
-        GetColumn("UpperStageColumnsGrid", 0).Width = new GridLength(DefaultLeftRailWidth);
-        GetColumn("WorkspaceColumnsGrid", 2).Width = new GridLength(DefaultRightRailWidth);
-    }
+        => ResetCurrentWorkspaceLayoutCore();
 
     private ColumnDefinition GetColumn(string gridName, int index)
         => this.FindControl<Grid>(gridName)!.ColumnDefinitions[index];
@@ -68,12 +59,12 @@ public partial class EditorWindow
         var splitter = this.FindControl<GridSplitter>("LeftRailSplitter")!;
         var column = GetColumn("UpperStageColumnsGrid", 0);
         var splitterColumn = GetColumn("UpperStageColumnsGrid", 1);
-        if (!visible && _isLeftRailVisible)
+        if (!visible && _isLeftRailVisible && !IsApplyingWorkspaceLayout)
         {
             double width = column.Width.IsAbsolute && column.Width.Value > 0 ? column.Width.Value : panel.Bounds.Width;
             if (width > 0) _savedLeftRailWidth = width;
         }
-        column.MinWidth = visible ? 168 : 0;
+        column.MinWidth = visible ? EditorWorkspacePresets.MinLeftRailWidth : 0;
         _isLeftRailVisible = visible;
         panel.IsVisible = visible;
         line.IsVisible = visible;
@@ -82,6 +73,7 @@ public partial class EditorWindow
         splitterColumn.Width = visible ? new GridLength(DefaultSplitterSize) : new GridLength(0);
         if (this.FindControl<MenuItem>("ShowTimelineMenuItem") is { } menuItem)
             menuItem.IsChecked = visible;
+        NotifyWorkspaceLayoutMutated();
     }
 
     private void SetRightRailVisible(bool visible)
@@ -91,12 +83,12 @@ public partial class EditorWindow
         var splitter = this.FindControl<GridSplitter>("RightRailSplitter")!;
         var column = GetColumn("WorkspaceColumnsGrid", 2);
         var splitterColumn = GetColumn("WorkspaceColumnsGrid", 1);
-        if (!visible && _isRightRailVisible)
+        if (!visible && _isRightRailVisible && !IsApplyingWorkspaceLayout)
         {
             double width = column.Width.IsAbsolute && column.Width.Value > 0 ? column.Width.Value : panel.Bounds.Width;
             if (width > 0) _savedRightRailWidth = width;
         }
-        column.MinWidth = visible ? 232 : 0;
+        column.MinWidth = visible ? EditorWorkspacePresets.MinRightRailWidth : 0;
         _isRightRailVisible = visible;
         panel.IsVisible = visible;
         line.IsVisible = visible;
@@ -105,6 +97,7 @@ public partial class EditorWindow
         splitterColumn.Width = visible ? new GridLength(DefaultSplitterSize) : new GridLength(0);
         if (this.FindControl<MenuItem>("ShowRightRailMenuItem") is { } menuItem)
             menuItem.IsChecked = visible;
+        NotifyWorkspaceLayoutMutated();
     }
 
     private void ZoomTimelineOut(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
