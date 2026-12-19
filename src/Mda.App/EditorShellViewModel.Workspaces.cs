@@ -74,28 +74,25 @@ public sealed partial class EditorShellViewModel
         return true;
     }
 
-    internal void SetWorkspaceMode(EditorWorkspaceMode mode)
+    internal void SetWorkspaceMode(EditorWorkspaceMode mode, bool refreshMaterialSummary = true)
     {
         mode = EditorWorkspacePresets.NormalizeMode(mode);
         if (_activeWorkspaceMode == mode) return;
         _activeWorkspaceMode = mode;
-        NotifyWorkspaceModeChanged();
+        NotifyWorkspaceModeChanged(refreshMaterialSummary);
     }
 
-    internal void RefreshWorkspaceModelSummary()
+    internal void RefreshWorkspaceModelSummary(bool refreshMaterials = true)
     {
-        OnPropertyChanged(nameof(HasModelEditingSelection));
-        OnPropertyChanged(nameof(ModelEditingSelectedName));
-        OnPropertyChanged(nameof(ModelEditingSelectedRole));
-        OnPropertyChanged(nameof(ModelEditingStructureSummary));
-        OnPropertyChanged(nameof(ShowsModelSelectionHeader));
-        if (CanRefreshWorkspaceMaterialSummary?.Invoke() == true
-            && IsModelEditingWorkspace
-            && SupportsModernLightingWorkspace)
-        {
-            MaterialInspector.Refresh(Workspace, Browser.SelectedModel?.ObjectId, !IsBusy, true);
-        }
-        OnPropertyChanged(nameof(ShowsModelEditingMaterialSummary));
+        NotifyWorkspaceModelSummaryProperties();
+        if (refreshMaterials)
+            RefreshWorkspaceMaterialSummary();
+    }
+
+    internal void RefreshAfterWorkspaceSwitch()
+    {
+        if (!TryRefreshInspectorPages())
+            RefreshWorkspaceMaterialSummary();
     }
 
     internal void RefreshWorkspaceCommandStates()
@@ -105,7 +102,7 @@ public sealed partial class EditorShellViewModel
         _switchToSceneAndRenderingWorkspaceCommand?.RaiseCanExecuteChanged();
     }
 
-    private void NotifyWorkspaceModeChanged()
+    private void NotifyWorkspaceModeChanged(bool refreshMaterialSummary)
     {
         OnPropertyChanged(nameof(ActiveWorkspaceMode));
         OnPropertyChanged(nameof(IsAnimationWorkspace));
@@ -114,6 +111,28 @@ public sealed partial class EditorShellViewModel
         OnPropertyChanged(nameof(ShowsInspectorPagesInWorkspace));
         OnPropertyChanged(nameof(ShowsModelSelectionHeader));
         OnPropertyChanged(nameof(ActiveWorkspaceLabel));
-        RefreshWorkspaceModelSummary();
+        NotifyWorkspaceModelSummaryProperties();
+        if (refreshMaterialSummary)
+            RefreshWorkspaceMaterialSummary();
+    }
+
+    private void NotifyWorkspaceModelSummaryProperties()
+    {
+        OnPropertyChanged(nameof(HasModelEditingSelection));
+        OnPropertyChanged(nameof(ModelEditingSelectedName));
+        OnPropertyChanged(nameof(ModelEditingSelectedRole));
+        OnPropertyChanged(nameof(ModelEditingStructureSummary));
+        OnPropertyChanged(nameof(ShowsModelSelectionHeader));
+    }
+
+    private void RefreshWorkspaceMaterialSummary()
+    {
+        if (CanRefreshWorkspaceMaterialSummary?.Invoke() == true
+            && IsModelEditingWorkspace
+            && SupportsModernLightingWorkspace)
+        {
+            MaterialInspector.Refresh(Workspace, Browser.SelectedModel?.ObjectId, !IsBusy, true);
+        }
+        OnPropertyChanged(nameof(ShowsModelEditingMaterialSummary));
     }
 }

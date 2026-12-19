@@ -85,17 +85,21 @@ public sealed partial class EditorShellViewModel
     public void ShowInspectorPage(EditorInspectorPage page) => RightInspectorPageIndex = (int)page;
 
     /// <summary>Refresh page context from the current workspace and selection. Page choice is untouched.</summary>
-    internal void RefreshInspectorPages()
+    internal void RefreshInspectorPages() => _ = TryRefreshInspectorPages();
+
+    private bool TryRefreshInspectorPages()
     {
         // A shell constructed before Avalonia initialization (headless tooling) has no resource catalog yet;
         // page context is filled again by the next selection/workspace refresh after the host attaches.
-        if (Avalonia.Application.Current is null) return;
+        if (Avalonia.Application.Current is null) return false;
         StyleInspector.AttachWorkspace(Workspace);
         StyleInspector.Refresh(Workspace.Session, Browser.SelectedModel?.ObjectId, !IsBusy, HasProject);
         // The material row draft is only materialized for the visible page; other pages keep selection cheap.
         bool buildMaterialDraft = SupportsModernLightingWorkspace
-            && (InspectorPage == EditorInspectorPage.Material || IsModelEditingWorkspace);
+            && (InspectorPage == EditorInspectorPage.Material
+                || (IsModelEditingWorkspace && CanRefreshWorkspaceMaterialSummary?.Invoke() != false));
         MaterialInspector.Refresh(Workspace, Browser.SelectedModel?.ObjectId, !IsBusy, buildMaterialDraft);
         OnPropertyChanged(nameof(ShowsModelEditingMaterialSummary));
+        return true;
     }
 }

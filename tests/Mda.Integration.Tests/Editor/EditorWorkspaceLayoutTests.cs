@@ -36,9 +36,13 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
     [Fact]
     public async Task WorkspaceSwitchPreservesSessionSelectionFrameDraftsUndoHistoryAndDirtyState() => await session.Dispatch(() =>
     {
-        var (window, shell, actorId) = CreateEditor();
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        EditorWindow? window = null;
+        EditorShellViewModel? shell = null;
         try
         {
+            Guid actorId;
+            (window, shell, actorId) = CreateEditor();
             Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
             Assert.True(shell.IsAnimationWorkspace);
             Assert.True(window.FindControl<ToggleButton>("WorkspaceAnimationButton")!.IsChecked);
@@ -140,16 +144,23 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
                 Assert.Equal(expectedDirty, shell.Workspace.IsDirty);
             }
         }
-        finally { Close(window, shell); }
+        finally
+        {
+            CloseIfCreated(window, shell);
+            EditorLocalization.SetLanguage(previousLanguage);
+        }
         return true;
     }, Token);
 
     [Fact]
     public async Task LeavingSceneAndRenderingRejectsSwitchWhenInlineLightingInputIsInvalid() => await session.Dispatch(() =>
     {
-        var (window, shell, _) = CreateEditor();
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        EditorWindow? window = null;
+        EditorShellViewModel? shell = null;
         try
         {
+            (window, shell, _) = CreateEditor();
             var light = new NativeSceneLight(Guid.NewGuid(), "Key Light", SceneLightKind.Point,
                 new Vector3(1, 2, 3), Quaternion.Identity, Vector3.One);
             shell.Workspace.EditLighting(new(new SceneLightingSnapshot([light])));
@@ -191,13 +202,18 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
             Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.Animation));
             Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
         }
-        finally { Close(window, shell); }
+        finally
+        {
+            CloseIfCreated(window, shell);
+            EditorLocalization.SetLanguage(previousLanguage);
+        }
         return true;
     }, Token);
 
     [Fact]
     public async Task LayoutStatePersistsAcrossWindowRestartAndRecoversSafelyFromCorruptOrOutOfRangeFiles() => await session.Dispatch(() =>
     {
+        string previousLanguage = EditorLocalization.CurrentLanguage;
         string tempDir = Path.Combine(Path.GetTempPath(), "mda-workspace-layout-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
         string layoutPath = Path.Combine(tempDir, "editor-layout.json");
@@ -364,6 +380,7 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
         }
         finally
         {
+            EditorLocalization.SetLanguage(previousLanguage);
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); }
             catch (IOException) { }
         }
@@ -462,6 +479,7 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
     [Fact]
     public async Task WorkspaceSwitchAndResetPreserveIndependentRailWidthsAndOutlineHeight() => await session.Dispatch(() =>
     {
+        string previousLanguage = EditorLocalization.CurrentLanguage;
         string tempDir = Path.Combine(Path.GetTempPath(), "mda-workspace-iso-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
         string layoutPath = Path.Combine(tempDir, "editor-layout.json");
@@ -577,6 +595,7 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
         }
         finally
         {
+            EditorLocalization.SetLanguage(previousLanguage);
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); }
             catch (IOException) { }
         }
@@ -586,9 +605,12 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
     [Fact]
     public async Task InvalidWorkspaceModeEnumNormalizesToAnimation() => await session.Dispatch(() =>
     {
-        var (window, shell, _) = CreateEditor();
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        EditorWindow? window = null;
+        EditorShellViewModel? shell = null;
         try
         {
+            (window, shell, _) = CreateEditor();
             Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
             Flush(window);
             Assert.Equal(EditorWorkspaceMode.ModelEditing, shell.ActiveWorkspaceMode);
@@ -603,50 +625,48 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
             Assert.False(window.FindControl<ToggleButton>("WorkspaceModelEditingButton")!.IsChecked);
             Assert.False(window.FindControl<ToggleButton>("WorkspaceSceneRenderingButton")!.IsChecked);
         }
-        finally { Close(window, shell); }
+        finally
+        {
+            CloseIfCreated(window, shell);
+            EditorLocalization.SetLanguage(previousLanguage);
+        }
         return true;
     }, Token);
 
     [Fact]
     public async Task ClassicEngineSceneAndRenderingWorkspaceHidesModernLightingPostProcessAndSkyControls() => await session.Dispatch(() =>
     {
+        string previousLanguage = EditorLocalization.CurrentLanguage;
         string scratch = Path.Combine(Path.GetTempPath(), "mda-classic-ws-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
         try
         {
-            string[] dllNames = ["Mda.D3D9.Compatibility.dll", "d3dx9_43.dll", "d3dcompiler_43.dll"];
-            foreach (string dll in dllNames) File.WriteAllBytes(Path.Combine(scratch, dll), [1]);
-            var classicEngine = new EditorClassicRenderEngine(
-                new(Path.Combine(scratch, dllNames[0]), Path.Combine(scratch, dllNames[1]), Path.Combine(scratch, dllNames[2])),
-                scratch);
-
-            var shell = new EditorShellViewModel(new PmmCameraPose(new Vector3(0, 10, 0), Vector3.Zero, -45, 30, true), classicEngine);
-            string classicModelPath = Path.Combine(scratch, "classic-fixture.pmx");
-            var classicModel = EditorClassicToonPackageTests.Model();
-            var classicComposition = new SceneCompositionEditor();
-            var classicAsset = EditorProjectWorkspace.CreateModelAsset(classicModel, classicModelPath, Token);
-            Guid classicModelId = classicComposition.Add("ClassicActor", classicModelPath, ModelRole.Character, classicAsset.Source).Id;
-            var classicSession = new SceneProjectSession(
-                classicComposition,
-                new(),
-                [new(classicModelId, classicModel, new VmdMotion(), PhysicsEnabled: false)],
-                new NoPhysics());
-            typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(shell.Workspace, classicSession);
-            shell.RefreshWorkspace(classicModelId);
-            var window = new EditorWindow(false, new EditorPreferences { Language = "zh-CN" }, null)
-            {
-                Width = 1480,
-                Height = 940
-            };
-            window.FindControl<EditorViewportHost>("SceneViewport")!.IsVisible = false;
-            window.DataContext = shell;
-            window.Show();
-            Flush(window);
+            var (shell, classicModelId) = CreateClassicShell(scratch);
+            EditorWindow? window = null;
             try
             {
+                window = new EditorWindow(false, new EditorPreferences { Language = "zh-CN" }, null)
+                {
+                    Width = 1480,
+                    Height = 940
+                };
+                window.FindControl<EditorViewportHost>("SceneViewport")!.IsVisible = false;
+                window.DataContext = shell;
+                window.Show();
+                Flush(window);
+
                 Assert.False(shell.SupportsModernLightingWorkspace);
+
+                // Direct Material page navigation is rejected under Classic engine; even if Material page state
+                // was already present (e.g. restored state), switching into SceneAndRendering exits Material cleanly.
+                shell.ShowInspectorPage(EditorInspectorPage.Material);
+                Assert.Equal(EditorInspectorPage.Style, shell.InspectorPage);
+                SetInspectorPageField(shell, EditorInspectorPage.Material);
+                Assert.Equal(EditorInspectorPage.Material, shell.InspectorPage);
+
                 Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.SceneAndRendering));
                 Flush(window);
+                Assert.Equal(EditorInspectorPage.Style, shell.InspectorPage);
 
                 // Style/MME page must hide Modern post-process, sky, style global params, and Modern light buttons.
                 Assert.False(window.FindControl<Button>("AddViewportLightButton")!.IsEffectivelyVisible);
@@ -677,10 +697,11 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
                 Assert.True(window.FindControl<Button>("WorkspaceClassicEffectsButton")!.IsEffectivelyVisible);
                 Assert.True(window.FindControl<Button>("WorkspaceClassicToonButton")!.IsEffectivelyVisible);
             }
-            finally { Close(window, shell); }
+            finally { CloseIfCreated(window, shell); }
         }
         finally
         {
+            EditorLocalization.SetLanguage(previousLanguage);
             try { if (Directory.Exists(scratch)) Directory.Delete(scratch, recursive: true); }
             catch (IOException) { }
         }
@@ -693,11 +714,13 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
     [InlineData("ja")]
     public async Task MinimumWindowFitsAllThreeWorkspacesWithoutZeroWidthCollapseOrHeaderClipping(string language) => await session.Dispatch(() =>
     {
-        var (window, shell, _) = CreateEditor(width: 1100, height: 720, language: language);
         string previous = EditorLocalization.CurrentLanguage;
+        EditorWindow? window = null;
+        EditorShellViewModel? shell = null;
         try
         {
-            EditorLocalization.SetLanguage(language);
+            (window, shell, _) = CreateEditor(width: 1100, height: 720, language: language);
+            Assert.Equal(language, EditorLocalization.CurrentLanguage);
             Flush(window);
 
             var headerBar = window.FindControl<Border>("ProjectHeaderBar")!;
@@ -736,9 +759,10 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
         }
         finally
         {
+            CloseIfCreated(window, shell);
             EditorLocalization.SetLanguage(previous);
-            Close(window, shell);
         }
+        Assert.Equal(previous, EditorLocalization.CurrentLanguage);
         return true;
     }, Token);
 
@@ -767,9 +791,52 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
             coordinator.AttachShell(shell);
             Assert.Equal(EditorLocalization.Text("Mda.Text.Workspace.LayoutReadFailed"), shell.OperationStatus);
 
+            // Attached coordinator wires both delegates dynamically; verify before detaching to prevent vacuous null checks.
+            Assert.NotNull(shell.SwitchWorkspaceRequested);
+            Assert.NotNull(shell.CanRefreshWorkspaceMaterialSummary);
+            host.AllowMaterialSummaryRefresh = false;
+            Assert.False(shell.CanRefreshWorkspaceMaterialSummary!());
+            host.AllowMaterialSummaryRefresh = true;
+            Assert.True(shell.CanRefreshWorkspaceMaterialSummary!());
+            host.AllowMaterialSummaryRefresh = false;
+            Assert.False(shell.CanRefreshWorkspaceMaterialSummary!());
+
             // Flushing without user mutation leaves the corrupt file byte-for-byte untouched.
             coordinator.FlushPendingSave(captureCurrent: true);
             Assert.Equal(corruptHash, SHA256.HashData(File.ReadAllBytes(layoutPath)));
+
+            // Busy-state gate rejects workspace switches via shell and coordinator, re-syncs controls, and schedules no save.
+            SetShellBusy(shell, true);
+            try
+            {
+                Assert.True(shell.IsBusy);
+                Assert.False(shell.CanEditWorkspace);
+                Assert.False(shell.SwitchToModelEditingWorkspaceCommand.CanExecute(null));
+                int syncCountBeforeBusy = host.SyncModeControlsCount;
+                Assert.False(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+                Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
+                Assert.Equal(0, host.ScheduledDebounceCount);
+
+                Assert.False(coordinator.TrySwitchWorkspace(EditorWorkspaceMode.SceneAndRendering));
+                Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
+                Assert.Equal(EditorWorkspaceMode.Animation, host.LastSyncedMode);
+                Assert.True(host.SyncModeControlsCount > syncCountBeforeBusy);
+                Assert.Equal(0, host.ScheduledDebounceCount);
+
+                int syncBeforeSelect = host.SyncModeControlsCount;
+                coordinator.SelectWorkspace(EditorWorkspaceMode.ModelEditing);
+                Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
+                Assert.Equal(EditorWorkspaceMode.Animation, host.LastSyncedMode);
+                Assert.True(host.SyncModeControlsCount > syncBeforeSelect);
+                Assert.Equal(0, host.ScheduledDebounceCount);
+            }
+            finally
+            {
+                SetShellBusy(shell, false);
+            }
+            Assert.False(shell.IsBusy);
+            Assert.True(shell.CanEditWorkspace);
+            Assert.True(shell.SwitchToModelEditingWorkspaceCommand.CanExecute(null));
 
             // Inline lighting rejection blocks leaving Lighting page and re-syncs controls.
             shell.ShowInspectorPage(EditorInspectorPage.Lighting);
@@ -821,6 +888,43 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
             coordinator.AttachShell(null);
             Assert.Null(shell.SwitchWorkspaceRequested);
             Assert.Null(shell.CanRefreshWorkspaceMaterialSummary);
+
+            // Classic engine entering SceneAndRendering via coordinator exits Material inspector page to Style.
+            string classicScratch = Path.Combine(tempDir, "classic-coord");
+            Directory.CreateDirectory(classicScratch);
+            var (classicShell, _) = CreateClassicShell(classicScratch);
+            using (classicShell)
+            {
+                var classicHost = new FakeWorkspaceLayoutHost();
+                var classicCoordinator = new EditorWorkspaceLayoutCoordinator(classicHost, shouldPersist: false);
+                classicCoordinator.Initialize();
+                classicCoordinator.AttachShell(classicShell);
+                Assert.False(classicShell.SupportsModernLightingWorkspace);
+
+                SetInspectorPageField(classicShell, EditorInspectorPage.Material);
+                Assert.Equal(EditorInspectorPage.Material, classicShell.InspectorPage);
+
+                Assert.True(classicShell.RequestWorkspaceMode(EditorWorkspaceMode.SceneAndRendering));
+                Assert.Equal(EditorWorkspaceMode.SceneAndRendering, classicShell.ActiveWorkspaceMode);
+                Assert.Equal(EditorInspectorPage.Style, classicShell.InspectorPage);
+                classicCoordinator.AttachShell(null);
+            }
+
+            // FlushPendingSave catches the full IsStorageFailure family (e.g. ArgumentException from an invalid path)
+            // after read-only recovery is unlocked by a user mutation.
+            var invalidPathHost = new FakeWorkspaceLayoutHost();
+            var invalidPathCoordinator = new EditorWorkspaceLayoutCoordinator(invalidPathHost, shouldPersist: true, "bad\0layout.json");
+            invalidPathCoordinator.Initialize();
+            Assert.True(invalidPathCoordinator.IsReadOnlyRecovery);
+            using var invalidPathShell = new EditorShellViewModel();
+            invalidPathCoordinator.AttachShell(invalidPathShell);
+            Assert.True(invalidPathShell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+            Assert.False(invalidPathCoordinator.IsReadOnlyRecovery);
+            Assert.True(invalidPathCoordinator.IsDirty);
+            var flushException = Record.Exception(() => invalidPathCoordinator.FlushPendingSave(captureCurrent: true));
+            Assert.Null(flushException);
+            Assert.False(invalidPathCoordinator.IsDirty);
+            invalidPathCoordinator.AttachShell(null);
         }
         finally
         {
@@ -844,25 +948,158 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
         Assert.Equal(EditorWorkspaceMode.ModelEditing, shell.ActiveWorkspaceMode);
         Assert.False(shell.MaterialInspector.HasMaterials);
 
-        // With an explicit callback returning false, refresh remains suppressed; returning true invokes it.
+        // With an explicit callback returning false, switching into ModelEditing suppresses refresh;
+        // returning true invokes it exactly once.
         int callbackCount = 0;
+        int materialRefreshCount = 0;
         bool allowRefresh = false;
+        shell.MaterialInspector.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(EditorMaterialInspectorViewModel.Materials))
+                materialRefreshCount++;
+        };
         shell.CanRefreshWorkspaceMaterialSummary = () =>
         {
             callbackCount++;
             return allowRefresh;
         };
 
-        shell.RefreshWorkspaceModelSummary();
+        Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.Animation));
+        callbackCount = 0;
+        materialRefreshCount = 0;
+
+        Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
         Assert.Equal(1, callbackCount);
+        Assert.Equal(0, materialRefreshCount);
         Assert.False(shell.MaterialInspector.HasMaterials);
 
+        Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.Animation));
+        callbackCount = 0;
+        materialRefreshCount = 0;
         allowRefresh = true;
-        shell.RefreshWorkspaceModelSummary();
-        Assert.Equal(2, callbackCount);
+
+        Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+        Assert.Equal(1, callbackCount);
+        Assert.Equal(1, materialRefreshCount);
         Assert.True(shell.MaterialInspector.HasMaterials);
         Assert.True(shell.ShowsModelEditingMaterialSummary);
     }
+
+    [Fact]
+    public async Task ModelEditingSwitchAndAttachDeduplicateMaterialInspectorRefreshAndHonorHostCallback() => await session.Dispatch(() =>
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "mda-workspace-dedup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string layoutPath = Path.Combine(tempDir, "editor-layout.json");
+        try
+        {
+            var model = MorphApplicationTests.Model([]);
+            string modelPath = Path.Combine(tempDir, "dedup-fixture.pmx");
+            using var shell = new EditorShellViewModel();
+            Guid id = shell.Workspace.AddModel(modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath, Token), ModelRole.Character);
+            shell.RefreshWorkspace(id);
+
+            int materialRefreshCount = 0;
+            shell.MaterialInspector.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorMaterialInspectorViewModel.Materials))
+                    materialRefreshCount++;
+            };
+
+            var host = new FakeWorkspaceLayoutHost { AllowMaterialSummaryRefresh = false };
+            var coordinator = new EditorWorkspaceLayoutCoordinator(host, shouldPersist: true, layoutPath);
+            coordinator.Initialize();
+            coordinator.AttachShell(shell);
+
+            // Switching to ModelEditing while host opts out refreshes MaterialInspector once with buildMaterialDraft=false.
+            materialRefreshCount = 0;
+            Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+            Assert.Equal(1, materialRefreshCount);
+            Assert.False(shell.MaterialInspector.HasMaterials);
+
+            // Switching to ModelEditing while host allows refresh invokes MaterialInspector.Refresh once (not 3x).
+            Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.Animation));
+            host.AllowMaterialSummaryRefresh = true;
+            materialRefreshCount = 0;
+            Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+            Assert.Equal(1, materialRefreshCount);
+            Assert.True(shell.MaterialInspector.HasMaterials);
+            Assert.True(shell.ShowsModelEditingMaterialSummary);
+
+            // Persist ModelEditing and verify AttachShell onto a fresh shell refreshes MaterialInspector once (not 2x).
+            coordinator.FlushPendingSave(captureCurrent: true);
+            coordinator.AttachShell(null);
+
+            using var reopenedShell = new EditorShellViewModel();
+            Guid reopenedId = reopenedShell.Workspace.AddModel(
+                modelPath, EditorProjectWorkspace.CreateModelAsset(model, modelPath, Token), ModelRole.Character);
+            reopenedShell.RefreshWorkspace(reopenedId);
+
+            int attachRefreshCount = 0;
+            reopenedShell.MaterialInspector.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(EditorMaterialInspectorViewModel.Materials))
+                    attachRefreshCount++;
+            };
+
+            var reopenHost = new FakeWorkspaceLayoutHost { AllowMaterialSummaryRefresh = true };
+            var reopenCoordinator = new EditorWorkspaceLayoutCoordinator(reopenHost, shouldPersist: true, layoutPath);
+            reopenCoordinator.Initialize();
+            reopenCoordinator.AttachShell(reopenedShell);
+            Assert.Equal(EditorWorkspaceMode.ModelEditing, reopenedShell.ActiveWorkspaceMode);
+            Assert.Equal(1, attachRefreshCount);
+            Assert.True(reopenedShell.MaterialInspector.HasMaterials);
+            reopenCoordinator.AttachShell(null);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); }
+            catch (IOException) { }
+        }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task BusyOperationRejectsWorkspaceSwitchInWindowAndRestoresAfterCompletion() => await session.Dispatch(async () =>
+    {
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        EditorWindow? window = null;
+        EditorShellViewModel? shell = null;
+        try
+        {
+            (window, shell, _) = CreateEditor();
+            var switcher = window.FindControl<Border>("WorkspaceModeSwitcher")!;
+            var animBtn = window.FindControl<ToggleButton>("WorkspaceAnimationButton")!;
+            var modelBtn = window.FindControl<ToggleButton>("WorkspaceModelEditingButton")!;
+
+            await shell.RunOperationAsync("busy-workspace-test", () =>
+            {
+                Flush(window);
+                Assert.True(shell.IsBusy);
+                Assert.False(shell.CanEditWorkspace);
+                Assert.False(switcher.IsEffectivelyEnabled);
+                Assert.False(shell.SwitchToModelEditingWorkspaceCommand.CanExecute(null));
+                Assert.False(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+                Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
+                Assert.True(animBtn.IsChecked);
+                Assert.False(modelBtn.IsChecked);
+                return Task.CompletedTask;
+            });
+
+            Flush(window);
+            Assert.False(shell.IsBusy);
+            Assert.True(switcher.IsEffectivelyEnabled);
+            Assert.True(shell.SwitchToModelEditingWorkspaceCommand.CanExecute(null));
+            Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+            Assert.Equal(EditorWorkspaceMode.ModelEditing, shell.ActiveWorkspaceMode);
+        }
+        finally
+        {
+            CloseIfCreated(window, shell);
+            EditorLocalization.SetLanguage(previousLanguage);
+        }
+        return true;
+    }, Token);
 
     [Fact]
     public void SharedLocalJsonStorageServesPreferencesAndLayoutWithIndependentBounds()
@@ -924,26 +1161,65 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
                 PositionOffsets = [new(0, Vector3.UnitY)]
             }).ToArray());
         var shell = new EditorShellViewModel();
-        string path = Path.Combine(Path.GetTempPath(), "workspace-layout-fixture.pmx");
-        Guid id = shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path, Token), ModelRole.Character);
-        shell.Workspace.CommitMotion(id, new VmdMotion
+        EditorWindow? window = null;
+        try
         {
-            BoneKeyframes = [new() { BoneName = "root", Frame = 3 }],
-            MorphKeyframes = [MorphApplicationTests.Key("eyes", 0, 0), MorphApplicationTests.Key("eyes", 10, 1)]
-        });
-        shell.RefreshWorkspace(id);
+            string path = Path.Combine(Path.GetTempPath(), "workspace-layout-fixture.pmx");
+            Guid id = shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path, Token), ModelRole.Character);
+            shell.Workspace.CommitMotion(id, new VmdMotion
+            {
+                BoneKeyframes = [new() { BoneName = "root", Frame = 3 }],
+                MorphKeyframes = [MorphApplicationTests.Key("eyes", 0, 0), MorphApplicationTests.Key("eyes", 10, 1)]
+            });
+            shell.RefreshWorkspace(id);
 
-        var window = new EditorWindow(false, new EditorPreferences { Language = language }, workspaceLayoutPath)
+            window = new EditorWindow(false, new EditorPreferences { Language = language }, workspaceLayoutPath)
+            {
+                Width = width,
+                Height = height
+            };
+            window.FindControl<EditorViewportHost>("SceneViewport")!.IsVisible = false;
+            window.DataContext = shell;
+            window.Show();
+            Flush(window);
+            return (window, shell, id);
+        }
+        catch
         {
-            Width = width,
-            Height = height
-        };
-        window.FindControl<EditorViewportHost>("SceneViewport")!.IsVisible = false;
-        window.DataContext = shell;
-        window.Show();
-        Flush(window);
-        return (window, shell, id);
+            CloseIfCreated(window, shell);
+            throw;
+        }
     }
+
+    private static (EditorShellViewModel Shell, Guid ModelId) CreateClassicShell(string scratch)
+    {
+        string[] dllNames = ["Mda.D3D9.Compatibility.dll", "d3dx9_43.dll", "d3dcompiler_43.dll"];
+        foreach (string dll in dllNames) File.WriteAllBytes(Path.Combine(scratch, dll), [1]);
+        var classicEngine = new EditorClassicRenderEngine(
+            new(Path.Combine(scratch, dllNames[0]), Path.Combine(scratch, dllNames[1]), Path.Combine(scratch, dllNames[2])),
+            scratch);
+
+        var shell = new EditorShellViewModel(new PmmCameraPose(new Vector3(0, 10, 0), Vector3.Zero, -45, 30, true), classicEngine);
+        string classicModelPath = Path.Combine(scratch, "classic-fixture.pmx");
+        var classicModel = EditorClassicToonPackageTests.Model();
+        var classicComposition = new SceneCompositionEditor();
+        var classicAsset = EditorProjectWorkspace.CreateModelAsset(classicModel, classicModelPath, Token);
+        Guid classicModelId = classicComposition.Add("ClassicActor", classicModelPath, ModelRole.Character, classicAsset.Source).Id;
+        var classicSession = new SceneProjectSession(
+            classicComposition,
+            new(),
+            [new(classicModelId, classicModel, new VmdMotion(), PhysicsEnabled: false)],
+            new NoPhysics());
+        typeof(EditorProjectWorkspace).GetProperty("Session")!.SetValue(shell.Workspace, classicSession);
+        shell.RefreshWorkspace(classicModelId);
+        return (shell, classicModelId);
+    }
+
+    private static void SetInspectorPageField(EditorShellViewModel shell, EditorInspectorPage page)
+        => typeof(EditorShellViewModel).GetField("inspectorPage", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(shell, page);
+
+    private static void SetShellBusy(EditorShellViewModel shell, bool busy)
+        => typeof(EditorShellViewModel).GetProperty(nameof(EditorShellViewModel.IsBusy))!.SetValue(shell, busy);
 
     private static void AssertFitIn(Control container, params Control[] children)
     {
@@ -981,6 +1257,14 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
         Dispatcher.UIThread.RunJobs();
     }
 
+    private static void CloseIfCreated(EditorWindow? window, EditorShellViewModel? shell)
+    {
+        if (window is not null && shell is not null)
+            Close(window, shell);
+        else
+            shell?.Dispose();
+    }
+
     private static void Close(EditorWindow window, EditorShellViewModel shell)
     {
         typeof(EditorWindow).GetField("_closingConfirmed", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(window, true);
@@ -999,6 +1283,7 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
         public bool AllowInlineLightingCommit { get; set; } = true;
         public bool AllowMaterialSummaryRefresh { get; set; }
         public EditorWorkspaceMode LastSyncedMode { get; private set; }
+        public int SyncModeControlsCount { get; private set; }
         public int ResetOutlineFilterCount { get; private set; }
         public int ScheduledDebounceCount { get; private set; }
 
@@ -1009,7 +1294,11 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
             => CurrentLayout = layout with { LeftRailWidth = fittedLeftWidth, RightRailWidth = fittedRightWidth };
 
         public void ApplyProgressiveDisclosure(EditorWorkspaceMode mode) { }
-        public void SyncModeControls(EditorWorkspaceMode mode) => LastSyncedMode = mode;
+        public void SyncModeControls(EditorWorkspaceMode mode)
+        {
+            LastSyncedMode = mode;
+            SyncModeControlsCount++;
+        }
         public void ResetOutlineFilter(bool isLightingPage) => ResetOutlineFilterCount++;
         public bool TryCommitInlineLighting() => AllowInlineLightingCommit;
         public bool CanRefreshMaterialSummary() => AllowMaterialSummaryRefresh;

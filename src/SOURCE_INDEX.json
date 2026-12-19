@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-19T08:01:16.3117889Z",
+    "generatedAtUtc":  "2026-12-19T08:27:32.9931503Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -3344,8 +3344,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  5137,
-                      "sha256":  "af92ab9c35ef0bb39ac85cc93143b37300bef0da9568cad1aeb5a95ebcc7441a",
+                      "bytes":  5319,
+                      "sha256":  "915c7ea583028ab233c702be64bb941a8c9602243ed83dc8a72d38b6ade6c921",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3357,8 +3357,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  5913,
-                      "sha256":  "5904daefcc9a3257cb67feb6ebbd2d17b32dee5a7888f0b53ca898ec45e4793d",
+                      "bytes":  6527,
+                      "sha256":  "7d1b61df3b946c4f36eea4d8dabad44b372eedf28f9d3fffd8086a9d696b588b",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3695,8 +3695,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  25789,
-                      "sha256":  "91ab4edc9c3c8aac5cf36cd9c6679738169cb8f5d9653d19f57688e7e1dd2d6c",
+                      "bytes":  25812,
+                      "sha256":  "87b174e3471291b242806779ff6f7c1aadf2deb9f0c27f43558ada9cf2660801",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -4085,8 +4085,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  11104,
-                      "sha256":  "11c456b9cd3a5c414c0397a41ba3f9cbc5c4abe9192244f24224f04ec69100ac",
+                      "bytes":  11239,
+                      "sha256":  "8bf0a3ef9d781a73f9e0908f8a725f956a058a3078ce125309397fbd64cb2b12",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14938,8 +14938,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  57842,
-                      "sha256":  "7f49224e681e441a1ebce6c423c85096f34bae160fce8b167b9e80d4d2743d35",
+                      "bytes":  72479,
+                      "sha256":  "6c5096b6d5f68664a317d6cbaaae70efa3636b9bf26d438f7cb23e5779ca26ff",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

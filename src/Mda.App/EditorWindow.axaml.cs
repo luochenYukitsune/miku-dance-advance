@@ -205,7 +205,7 @@ public partial class EditorWindow : Window
             && sender is EditorShellViewModel pageShell)
         {
             OnInspectorPageChanged(pageShell);
-            pageShell.RefreshWorkspaceModelSummary();
+            pageShell.RefreshWorkspaceModelSummary(refreshMaterials: false);
         }
         if (args.PropertyName == nameof(EditorShellViewModel.IsBusy))
             _shell?.RefreshWorkspaceCommandStates();

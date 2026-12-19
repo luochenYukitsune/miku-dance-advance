@@ -96,7 +96,7 @@ internal sealed class EditorWorkspaceLayoutCoordinator
         shell.Workspace.Changed += OnProjectChanged;
 
         var mode = _state.ActiveWorkspace;
-        shell.SetWorkspaceMode(mode);
+        shell.SetWorkspaceMode(mode, refreshMaterialSummary: false);
         ApplyLayout(mode);
         _host.ApplyProgressiveDisclosure(mode);
         _host.SyncModeControls(mode);
@@ -114,7 +114,13 @@ internal sealed class EditorWorkspaceLayoutCoordinator
     /// moving the playhead, or mutating undo history. Validates active inline lighting input before leaving.</summary>
     internal bool TrySwitchWorkspace(EditorWorkspaceMode targetMode)
     {
-        if (_shell is not { IsBusy: false } shell) return false;
+        if (_shell is null) return false;
+        if (_shell.IsBusy)
+        {
+            _host.SyncModeControls(_shell.ActiveWorkspaceMode);
+            return false;
+        }
+        var shell = _shell;
         targetMode = EditorWorkspacePresets.NormalizeMode(targetMode);
         if (shell.ActiveWorkspaceMode == targetMode)
         {
@@ -142,14 +148,13 @@ internal sealed class EditorWorkspaceLayoutCoordinator
             && shell.InspectorPage == EditorInspectorPage.Material)
             shell.ShowInspectorPage(EditorInspectorPage.Style);
 
-        shell.SetWorkspaceMode(targetMode);
+        shell.SetWorkspaceMode(targetMode, refreshMaterialSummary: false);
         _state = _state.WithActiveWorkspace(targetMode);
 
         ApplyLayout(targetMode);
         _host.ApplyProgressiveDisclosure(targetMode);
         _host.SyncModeControls(targetMode);
-        shell.RefreshInspectorPages();
-        shell.RefreshWorkspaceModelSummary();
+        shell.RefreshAfterWorkspaceSwitch();
         _host.RefreshPostSwitchPresentation(shell);
 
         ScheduleSave();
@@ -226,7 +231,7 @@ internal sealed class EditorWorkspaceLayoutCoordinator
         {
             _state.Save(_layoutPath);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception error) when (EditorLocalJsonStorage.IsStorageFailure(error))
         {
             System.Diagnostics.Trace.WriteLine(error);
         }
