@@ -279,7 +279,7 @@ public sealed partial class PmmProjectPlayback : IDisposable
     {
         IReadOnlyList<PmmOutsideParent> parents;
         if(saved)parents=model.OutsideParentStates.Select(s=>s.Parent).ToArray();
-        else{var key=new[]{model.InitialModelKeyframe}.Concat(model.ModelKeyframes).Where(k=>k.Frame<=frame).OrderBy(k=>k.Frame).LastOrDefault();parents=key?.OutsideParents??[];}
+        else{parents=PmmMotionAdapter.EvaluateDiscreteKeyframe(model.InitialModelKeyframe,model.ModelKeyframes,frame).OutsideParents;}
         if(parents.Count!=model.OutsideParentSubjectBoneIndices.Count)throw new InvalidDataException("PMM outside-parent slot count mismatch.");
         var result=new Dictionary<int,PmmOutsideParent>();
         for(int i=0;i<parents.Count;i++)

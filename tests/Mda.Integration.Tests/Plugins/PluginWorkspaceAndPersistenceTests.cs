@@ -2690,6 +2690,91 @@ public sealed class PluginWorkspaceAndPersistenceTests : IDisposable
         Assert.Equal(0.75m, draftValue);
     }
 
+    [Fact]
+    public async Task PreFirstKeyframeVisibility_StagedFallbackAndLiveSnapshotsMatchTimelineAndRealtime()
+    {
+        using var ws = CreateHeadlessWorkspace();
+        string pmxPath = WriteRiggedTestPmx("pre_first_key_vis.pmx");
+        var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.pre-first-vis", PluginCapabilities.All));
+
+        Guid modelId = Guid.Empty;
+        WorkspaceSnapshot? stagedFrame0 = null;
+        var res = await api.EditAsync("Add model and visibility keys after frame 0", async tx =>
+        {
+            var added = await tx.AddModelAsync(new WorkspaceAddModelRequest(pmxPath, Role: WorkspaceModelRole.Character), Token);
+            modelId = added.ObjectId;
+            tx.RegisterIkKeyframe(modelId, new IkKeyframeData(5, false));
+            tx.RegisterIkKeyframe(modelId, new IkKeyframeData(10, true));
+            stagedFrame0 = tx.Snapshot;
+        }, Token);
+        Assert.True(res.Succeeded, res.ErrorMessage);
+        Assert.NotNull(stagedFrame0);
+
+        // First visibility key is frame 5 (Visible=false). Frame 0 must clamp to false in staged tx.Snapshot,
+        // matching MmdModelVisibilityTrack and committed live evaluation.
+        var stagedModel = Assert.Single(stagedFrame0!.Scene.Models);
+        Assert.Equal(modelId, stagedModel.ObjectId);
+        Assert.False(stagedModel.Visible);
+
+        var liveFrame0 = await api.GetSnapshotAsync(Token);
+        Assert.False(Assert.Single(liveFrame0.Scene.Models).Visible);
+        Assert.False(ws.Session!.Actors[0].Visible);
+
+        // Fallback evaluation when HostBridge frame differs from Session.CurrentFrame must evaluate visibility
+        // at HostBridge's requested frame rather than returning stale Session.Actors[i].Visible.
+        var bridge = new TrackingHostBridge();
+        ws.HostBridge = bridge;
+
+        ws.Session!.Seek(10.0, Token);
+        Assert.True(ws.Session.Actors[0].Visible);
+        await api.SeekAsync(0.0, runPhysicsPreRoll: false, Token);
+        Assert.Equal(10.0, ws.Session.CurrentFrame);
+        var fallbackFrame0 = await api.GetSnapshotAsync(Token);
+        Assert.False(Assert.Single(fallbackFrame0.Scene.Models).Visible);
+
+        ws.Session.Seek(0.0, Token);
+        Assert.False(ws.Session.Actors[0].Visible);
+        await api.SeekAsync(10.0, runPhysicsPreRoll: false, Token);
+        Assert.Equal(0.0, ws.Session.CurrentFrame);
+        var fallbackFrame10 = await api.GetSnapshotAsync(Token);
+        Assert.True(Assert.Single(fallbackFrame10.Scene.Models).Visible);
+
+        // Verify same-frame duplicate records at the earliest keyframe (frame 5: true then false -> last-wins false)
+        // in staged snapshot at frame 0.
+        ws.HostBridge = null;
+        var actorMotion = Assert.Single(ws.Motions);
+        var duplicateMotion = new VmdMotion
+        {
+            ModelName = actorMotion.Motion.ModelName,
+            IkKeyframes =
+            [
+                new() { Frame = 5, Visible = true },
+                new() { Frame = 5, Visible = false },
+                new() { Frame = 10, Visible = true }
+            ]
+        };
+        var dupAsset = SceneMotionAsset.FromMotion(duplicateMotion, "dup-vis.vmd");
+        ws.Session.Edit(edit =>
+        {
+            edit.Motions[0] = edit.Motions[0] with
+            {
+                Motion = dupAsset.Motion,
+                Asset = dupAsset
+            };
+        }, Token);
+        Assert.False(ws.Session.Actors[0].Visible);
+
+        WorkspaceSnapshot? stagedDupFrame0 = null;
+        var dupRes = await api.EditAsync("Touch transform to observe staged snapshot with duplicate first key", tx =>
+        {
+            tx.SetModelTransform(modelId, new Vector3(1f, 0f, 0f), Quaternion.Identity, 1f);
+            stagedDupFrame0 = tx.Snapshot;
+            return ValueTask.CompletedTask;
+        }, Token);
+        Assert.True(dupRes.Succeeded, dupRes.ErrorMessage);
+        Assert.False(Assert.Single(stagedDupFrame0!.Scene.Models).Visible);
+    }
+
     public void Dispose()
     {
         if (!Directory.Exists(_directory)) return;

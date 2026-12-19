@@ -254,7 +254,7 @@ public sealed class EditorRigSettingsViewModel : INotifyPropertyChanged
                     .SelectMany(key => key.Switches).Where(item => !knownNames.Contains(item.BoneName));
                 var switches = unknown.Concat(IkControllers.Select(item => new VmdIkSwitch(item.BoneName, item.Enabled))).ToArray();
                 var records = new VmdMotion { IkKeyframes = [new VmdIkKeyframe { Frame = (uint)Frame,
-                    Visible = new MmdModelVisibilityTrack(actor.Motion).Evaluate(Frame), Switches = switches }] };
+                    Visible = MmdModelVisibilityTrack.Evaluate(actor.Motion, Frame), Switches = switches }] };
                 var staged = new MotionEditor(actor.Motion);
                 var plan = staged.PrepareRegister(records);
                 if (plan.Conflicts.Count != 0 && (ConfirmOverwriteAsync is null || !await ConfirmOverwriteAsync(plan)))

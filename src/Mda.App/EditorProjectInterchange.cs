@@ -97,10 +97,10 @@ public static class EditorProjectInterchange
         {
             int slotCount = model.OutsideParentSubjectBoneIndices.Count;
             if (slotCount == 0 || model.OutsideParentStates.Count != slotCount) continue;
-            var registered = new[] { model.InitialModelKeyframe }.Concat(model.ModelKeyframes)
-                .OrderBy(k => k.Frame)
-                .LastOrDefault(k => k.Frame <= plan.Document.CurrentFrame)
-                ?? model.InitialModelKeyframe;
+            var registered = PmmMotionAdapter.EvaluateDiscreteKeyframe(
+                model.InitialModelKeyframe,
+                model.ModelKeyframes,
+                Math.Max(0, plan.Document.CurrentFrame));
             if (registered.OutsideParents.Count != slotCount) continue;
             int modelDiffs = 0;
             for (int slot = 0; slot < slotCount; slot++)
