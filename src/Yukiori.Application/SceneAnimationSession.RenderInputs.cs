@@ -182,9 +182,9 @@ public sealed partial class SceneAnimationSession
     internal (Guid? ObjectId, int? BoneIndex) ResolveCameraParentIdentity()
     {
         RequireHealthyWithoutPreviewCompletion();
-        if (CameraPose is { } pose && pose.ParentModelIndex >= 0 && pmmControls is not null)
+        if (ResolveCurrentCameraPoseData() is { } pose && pose.ParentModelIndex >= 0 && controlTracks is not null)
         {
-            var resolved = pmmControls.ResolveCameraParent(pose);
+            var resolved = controlTracks.ResolveCameraParent(pose.ParentModelIndex, pose.ParentBoneIndex);
             if (resolved is not null)
                 return (resolved.ObjectId, resolved.BoneIndex);
         }

@@ -13,6 +13,9 @@ namespace Yukiori.Application;
 /// <summary>A static cross-model attachment. Offset is applied before the target bone's scene-world transform.</summary>
 public sealed record SceneOutsideParentBinding(Guid ObjectId, int BoneIndex, Guid ParentObjectId, int ParentBoneIndex, Matrix4x4 Offset);
 
+/// <summary>Identifies a bone pinned to scene ground by an outside-parent control track.</summary>
+public sealed record ScenePmmGroundOutsideParent(Guid ObjectId, int BoneIndex);
+
 public sealed partial class SceneAnimationSession
 {
     private SceneOutsideParentBinding[] outsideBindings = [];
@@ -107,7 +110,7 @@ public sealed partial class SceneAnimationSession
     internal void ReplaceOutsideParents(IReadOnlyList<SceneOutsideParentBinding> bindings, CancellationToken token = default)
     {
         RequireHealthyWithoutPreviewCompletion(); ArgumentNullException.ThrowIfNull(bindings); token.ThrowIfCancellationRequested();
-        RequireProjectControlEdit();
+        RequireMutableSceneStructure();
         CompletePreviewLeaves(token);
         ReplaceGraph(bindings.ToArray(), entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!).ToArray(), token);
     }
@@ -115,7 +118,7 @@ public sealed partial class SceneAnimationSession
     private void ReplaceGraph(SceneOutsideParentBinding[] bindings, SceneActorMotion[] motions, CancellationToken token,
         Action<Entry[]>? validateCandidate = null)
     {
-        RequireProjectControlEdit();
+        RequireMutableSceneStructure();
         var byId = motions.ToDictionary(item => item.ObjectId);
         var next = entries.Select(entry => new Entry(entry.Object, byId.GetValueOrDefault(entry.Object.Id), null, null, entry.Object.Source, EditorObject: entry.EditorObject)).ToArray();
         int[] order = ValidateOutsideParents(bindings, next);

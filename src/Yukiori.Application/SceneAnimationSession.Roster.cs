@@ -15,7 +15,7 @@ public sealed partial class SceneAnimationSession
     // scene, binds project tracks, starts preview work or installs outside parents.
     internal void JoinGuest(RuntimeSceneObject item, SceneActorMotion motion, CancellationToken token)
     {
-        RequireProjectControlEdit();
+        RequireMutableSceneStructure();
         RequireHealthy();
         _ = ValidatedSceneLayout.CreateRuntime([entries[0].Object, item]);
         var guest = PrepareEntry(item, motion, CurrentFrame, token);
@@ -44,7 +44,7 @@ public sealed partial class SceneAnimationSession
 
     internal void LeaveGuest(CancellationToken token)
     {
-        RequireProjectControlEdit();
+        RequireMutableSceneStructure();
         RequireHealthy();
         var guest = entries[1];
         CommitRoster([entries[0]], token, world => world.RemoveActor(guest.Object.Id));

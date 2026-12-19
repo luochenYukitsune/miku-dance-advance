@@ -74,7 +74,7 @@ public sealed partial class RealtimeRosterSession : IDisposable
         CancellationToken cancellationToken = default)
         => JoinCore(source, () => actor, cancellationToken);
 
-    private Member JoinCore(Revision source, Func<RealtimeRosterActor> resolveActor,
+    internal Member JoinCore(Revision source, Func<RealtimeRosterActor> resolveActor,
         CancellationToken cancellationToken)
     {
         Execute(source, cancellationToken, () =>

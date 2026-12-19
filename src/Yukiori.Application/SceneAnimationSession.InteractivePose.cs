@@ -17,7 +17,7 @@ public sealed partial class SceneAnimationSession
     /// Independent unparented actors can update only the edited controller. Soft graphs and ordinary
     /// independent cross-parent graphs retain complete detached evaluation.</summary>
     internal bool SupportsInteractiveBones => entries.Any(entry => entry.Motion is not null)
-        && (pmmControls is not null || sharedPhysicsFactory is not null || outsideBindings.Length == 0)
+        && (HasControlTracks || sharedPhysicsFactory is not null || outsideBindings.Length == 0)
         && entries.All(entry => entry.Motion?.Model.SoftBodies.Count is not > 0
             && entry.Controller?.SoftBodiesEnabled != true);
     private double interactiveAccumulator;
@@ -53,7 +53,7 @@ public sealed partial class SceneAnimationSession
             captured.Add(bone, value with { Rotation = Quaternion.Normalize(value.Rotation) });
         }
         CompletePreviewLeaves(cancellationToken); entry = entries[index]; controller = entry.Controller!; motion = entry.Motion!;
-        if (pmmControls is not null || sharedPhysicsFactory is not null)
+        if (HasControlTracks || sharedPhysicsFactory is not null)
             return PreviewInteractiveBoundary(objectId, captured, elapsedSeconds, cancellationToken);
         var next = (Entry[])entries.Clone();
         try

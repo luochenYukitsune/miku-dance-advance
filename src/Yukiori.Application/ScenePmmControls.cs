@@ -21,8 +21,6 @@ public sealed record ScenePmmActorBinding(Guid ObjectId, byte PmmModelIndex, int
     public string[]? NativeBindingNames { get; init; }
     public int[]? DetachedBoneOrdinals { get; init; }
 }
-/// <summary>A resolved camera target. PMM ordinals retain provenance; BoneIndex is matched by native name in PMX.</summary>
-public sealed record ScenePmmCameraParent(Guid ObjectId, int BoneIndex, int PmmModelIndex, int PmmBoneIndex);
 /// <summary>Detached storage DTO, validated again on restore. Origin identifies the initial canonical PMM snapshot.</summary>
 public sealed record ScenePmmControlPayload(byte[] DocumentBytes, string Sha256, string OriginSha256,
     int AnsiCodePage, ScenePmmActorBinding[] Actors)
@@ -34,7 +32,6 @@ public sealed record ScenePmmOrphanRedirection(Guid SourceObjectId, int BoneOrdi
     public string[] TargetBoneNames { get; init; } = [];
     public bool IsDetached { get; init; }
 }
-public sealed record ScenePmmGroundOutsideParent(Guid ObjectId, int BoneIndex);
 public sealed record ScenePmmControlSample(PmmGravityPose Gravity,
     IReadOnlyDictionary<Guid, IReadOnlyList<int>> DisabledBoneIndices,
     IReadOnlyList<SceneOutsideParentBinding> OutsideParents)
@@ -48,8 +45,56 @@ public sealed record ScenePmmControlSample(PmmGravityPose Gravity,
 
 /// <summary>Immutable PMM control/provenance bridge. Reuses the PMM evaluator and transactional editor.
 /// This is authored metadata; no solver, noise-generator or simulation history is captured.</summary>
-public sealed partial class ScenePmmControlState
+public sealed partial class ScenePmmControlState : IRuntimeSceneControlTrackProvider
 {
+    IRuntimeSceneControlTrackSession IRuntimeSceneControlTrackProvider.CreateRuntimeControlSession()
+        => new RuntimeControlTrackSession(this);
+
+    private sealed class RuntimeControlTrackSession(ScenePmmControlState state) : IRuntimeSceneControlTrackSession
+    {
+        private readonly PmmGravityNoise noise = new();
+
+        public uint DurationFrames => state.DurationFrames;
+        public IReadOnlyList<int> BoundaryFrames => state.BoundaryFrames;
+        public int ParentIntervalCount => state.ParentIntervalCount;
+        public bool HasOutsideParentTrack(Guid objectId) => state.HasOutsideParentTrack(objectId);
+        public void ValidateActors(IReadOnlyDictionary<Guid, PmxModel> models) => state.ValidateActors(models);
+        public int ParentIntervalIndexAt(double frame) => state.ParentIntervalIndexAt(frame);
+        public SceneOutsideParentBinding[] OutsideParentsArrayAtInterval(int intervalIndex) => state.OutsideParentsArrayAtInterval(intervalIndex);
+        public IReadOnlyList<ScenePmmGroundOutsideParent> GroundOutsideParentsAtInterval(int intervalIndex) => state.GroundOutsideParentsAtInterval(intervalIndex);
+        public ScenePmmGroundOutsideParent[] GroundParentsForActorAtInterval(Guid objectId, int intervalIndex) => state.GroundParentsForActorAtInterval(objectId, intervalIndex);
+        public IReadOnlyDictionary<int, OutsideParentTrackWindow>? TrackWindowsForActorAtInterval(Guid objectId, int intervalIndex) => state.TrackWindowsForActorAtInterval(objectId, intervalIndex);
+        public int DisabledIntervalIndexAt(double frame) => state.DisabledIntervalIndexAt(frame);
+        public IReadOnlySet<int>? DisabledBoneSetForActorAtInterval(Guid objectId, int intervalIndex) => state.DisabledBoneSetForActorAtInterval(objectId, intervalIndex);
+
+        public Vector3 ResetGravity(double frame)
+        {
+            var pose = state.GravityAt(frame);
+            noise.Reset(pose);
+            return noise.Current;
+        }
+
+        public Vector3 AdvanceGravity(double frame, double deltaSeconds)
+            => noise.Advance(state.GravityAt(frame), deltaSeconds);
+
+        public Vector3 HoldGravity(double frame)
+        {
+            var pose = state.GravityAt(frame);
+            return pose.NoiseEnabled ? noise.Current : pose.WorldGravity;
+        }
+
+        public RuntimeCameraPoseData CameraDataAt(double frame)
+        {
+            var pose = state.CameraAt(frame);
+            return new(pose.LookAt, pose.Angle, pose.Distance, pose.Fov, pose.Perspective,
+                pose.ParentModelIndex, pose.ParentBoneIndex, pose.IgnoreParentRotation, pose.ViewOffset);
+        }
+
+        public ScenePmmCameraParent? CameraParentAt(double frame) => state.CameraParentAt(frame);
+
+        public ScenePmmCameraParent? ResolveCameraParent(int parentModelIndex, int parentBoneIndex)
+            => state.ResolveCameraParent(new PmmCameraPose(default, default, 0, 0, false, parentModelIndex, parentBoneIndex));
+    }
     public const int MaxPayloadBytes = 8 * 1024 * 1024;
     private static readonly IReadOnlyList<int> EmptyBones = Array.AsReadOnly(Array.Empty<int>());
     private static readonly IReadOnlyList<SceneOutsideParentBinding> EmptyOutsideParents = Array.AsReadOnly(Array.Empty<SceneOutsideParentBinding>());
@@ -805,7 +850,7 @@ public sealed partial class ScenePmmControlState
             : throw new InvalidDataException("PMM control actors require explicit non-null skeletons.")).ToArray();
     }
 
-    private static PmmDocument Read(byte[] data, int codePage)
+    internal static PmmDocument Read(byte[] data, int codePage)
         => PmmReader.Read(new MemoryStream(data, writable: false), new() { AnsiCodePage = codePage == 0 ? 936 : codePage, MaxInputBytes = MaxPayloadBytes });
     private static void ValidateDigest(string digest)
     {
