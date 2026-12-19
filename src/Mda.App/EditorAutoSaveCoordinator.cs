@@ -192,7 +192,7 @@ public sealed class EditorAutoSaveCoordinator : IDisposable
                     release.Add(session);
                 }
         }
-        foreach (var session in release) session.Dispose();
+        EditorDisposalCleanup.DisposeAll(release, "One or more recovery sessions failed to close.");
     }
 
     public void Dispose() => Abandon();

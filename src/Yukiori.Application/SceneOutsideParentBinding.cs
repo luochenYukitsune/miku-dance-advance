@@ -143,9 +143,10 @@ public sealed partial class SceneAnimationSession
             try { oldShared?.Dispose(); }
             catch (Exception exception) { cleanupDiagnostics.Add($"Old shared-world cleanup failed: {exception.Message}"); }
         }
-        catch
+        catch (Exception error)
         {
-            candidateShared?.Dispose(); sharedStatus = previousStatus; sharedAccumulator = previousAccumulator; sharedSampleFrame = previousSampleFrame;
+            PhysicsCleanup.DisposeAfterFailure(candidateShared, error);
+            sharedStatus = previousStatus; sharedAccumulator = previousAccumulator; sharedSampleFrame = previousSampleFrame;
             foreach (var entry in next) Release(entry);
             throw;
         }

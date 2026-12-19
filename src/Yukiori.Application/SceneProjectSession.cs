@@ -305,7 +305,7 @@ public sealed partial class SceneProjectSession : IDisposable
         var provider = new ProjectPhysicsProvider(physics);
         var prepared = SceneAnimationProjectStore.Load(path, loadModel, provider, cancellationToken);
         try { return new(prepared, provider, cancellationToken); }
-        catch { prepared.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(prepared, error); throw; }
     }
     private SceneAnimationSession Prepare(Content next, double frame, CancellationToken token, SceneSnapshot? initialTextureSource = null)
     {
@@ -397,6 +397,6 @@ public sealed partial class SceneProjectSession : IDisposable
     {
         if (disposed) return;
         RequireDisposalAllowed();
-        disposed = true; stateEpoch++; animation.Dispose(); undo.Clear(); redo.Clear();
+        disposed = true; stateEpoch++; undo.Clear(); redo.Clear(); animation.Dispose();
     }
 }

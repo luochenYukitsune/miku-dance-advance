@@ -77,9 +77,11 @@ public sealed partial class SceneAnimationSession
 
         public void Dispose()
         {
-            foreach (var item in Physical) item.Pose.Dispose();
+            var failures = new PhysicsCleanup.Failures();
+            foreach (var item in Physical) failures.Dispose(item.Pose);
             if (SoftOnly is not null)
-                foreach (var item in SoftOnly) item.Pose.Dispose();
+                foreach (var item in SoftOnly) failures.Dispose(item.Pose);
+            failures.ThrowIfFailed();
         }
     }
 

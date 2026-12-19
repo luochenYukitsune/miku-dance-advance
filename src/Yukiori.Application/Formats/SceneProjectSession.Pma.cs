@@ -6,6 +6,7 @@
 
 using System.Text.Json.Nodes;
 using Yukiori.Formats;
+using Yukiori.Physics;
 
 namespace Yukiori.Application;
 
@@ -93,6 +94,6 @@ public sealed partial class SceneProjectSession
         var provider = new ProjectPhysicsProvider(physics);
         var prepared = SceneAnimationProjectStore.LoadPma(path, loadModel, provider, verification, token, accessoryPersistence);
         try { return new(prepared, provider, token); }
-        catch { prepared.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(prepared, error); throw; }
     }
 }

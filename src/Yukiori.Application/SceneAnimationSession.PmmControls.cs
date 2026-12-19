@@ -143,7 +143,11 @@ public sealed partial class SceneAnimationSession
                 var backend = physicsFactory(RequireEditorObject(entry.EditorObject)) ?? throw new InvalidOperationException("PMM control physics factory returned no backend.");
                 if (!allocated.Add(backend)) throw new InvalidOperationException("Independent PMM control actors require distinct backend instances.");
                 if (backend is not ICharacterPhysicsMutableBackend mutable)
-                { backend.Dispose(); throw new NotSupportedException("PMM dynamic controls require an incremental mutable physics backend."); }
+                {
+                    var unsupported = new NotSupportedException("PMM dynamic controls require an incremental mutable physics backend.");
+                    PhysicsCleanup.DisposeAfterFailure(backend, unsupported, reportWorldCleanup);
+                    throw unsupported;
+                }
                 var actor = new[] { entry };
                 var world = CreateSharedWorld(actor, frame, mutable);
                 controlledWorlds.Add(entry.Object.Id, world); controlledStatuses.Add(sharedStatus!); source[i] = actor[0];
@@ -152,7 +156,12 @@ public sealed partial class SceneAnimationSession
             sharedAccumulator = 0; sharedSampleFrame = frame;
             return controlledWorlds.Values.FirstOrDefault();
         }
-        catch { DisposeSessionWorlds(); throw; }
+        catch (Exception error)
+        {
+            var failures = new PhysicsCleanup.Failures(error);
+            DisposeSessionWorlds(ref failures);
+            throw;
+        }
     }
 
     private SharedCharacterPhysicsSession? ActorWorld(Entry entry, SharedCharacterPhysicsSession? fallback)
@@ -181,9 +190,20 @@ public sealed partial class SceneAnimationSession
 
     private void DisposeSessionWorlds()
     {
-        if (controlledWorlds.Count == 0) sharedWorld?.Dispose();
-        else foreach (var world in controlledWorlds.Values) world.Dispose();
+        var failures = new PhysicsCleanup.Failures();
+        DisposeSessionWorlds(ref failures);
+        failures.ThrowIfFailed();
+    }
+
+    private void DisposeSessionWorlds(ref PhysicsCleanup.Failures failures)
+    {
+        var shared = sharedWorld;
+        var worlds = controlledWorlds.Count == 0 ? null : controlledWorlds.Values.ToArray();
         controlledWorlds.Clear(); controlledStatuses.Clear(); sharedWorld = null;
+        // Each SharedCharacterPhysicsSession already reports its own backend cleanup failures;
+        // do not pass reportWorldCleanup again or SharedReplay/RealtimeRoster will log duplicates.
+        if (worlds is null) failures.Dispose(shared);
+        else foreach (var world in worlds) failures.Dispose(world);
     }
 
     private void RequireProjectControlEdit()

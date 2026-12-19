@@ -135,7 +135,9 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             // Seek intentionally resets every solver history and is also capable of recovering from
             // a failed partial membership mutation. Abandon stale slots before disposing old views.
             backend.Initialize(new([], [], []), []);
-            foreach (var actor in actors.Values) { actor.Backend.Abandon(); actor.Session.Dispose(); }
+            var abandonFailures = new PhysicsCleanup.Failures();
+            foreach (var actor in actors.Values) { actor.Backend.Abandon(); abandonFailures.Dispose(actor.Session); }
+            abandonFailures.ThrowIfFailed();
             foreach (var sample in samples)
             {
                 var previous = actors[sample.ActorId]; var mapped = new ActorBackend(backend, previous.Backend.Placement, reportCleanup);
@@ -152,7 +154,13 @@ public sealed class SharedCharacterPhysicsSession : IDisposable
             actors.Clear(); foreach (var pair in rebuilt) actors.Add(pair.Key, pair.Value);
             IsFaulted = false; StepCount = 0;
         }
-        catch { foreach (var actor in rebuilt.Values) { try { actor.Session.Dispose(); } catch { } } IsFaulted = true; throw; }
+        catch (Exception error)
+        {
+            var failures = new PhysicsCleanup.Failures(error);
+            foreach (var actor in rebuilt.Values) failures.Dispose(actor.Session);
+            IsFaulted = true;
+            throw;
+        }
     }
     public void SetGravity(Vector3 gravity) { RequireHealthy(); backend.SetGravity(gravity); }
     /// <summary>Maps actor-local anchor indices into stable owner slots. Targets and samples stay in world space.</summary>
