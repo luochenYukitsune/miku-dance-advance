@@ -63,7 +63,7 @@ public sealed partial class SceneCompositionEditor
         int index=Index(id);var updated=objects[index] with{Position=position,Rotation=rotation,Scale=scale};
         if(updated==objects[index])return;Save();objects[index]=updated;cached=null;
     }
-    internal static void ValidateTransform(Vector3 position,Quaternion rotation,float scale)
+    public static void ValidateTransform(Vector3 position,Quaternion rotation,float scale)
         =>RuntimeSceneObject.ValidateTransform(position,rotation,scale);
     public void Remove(Guid id)
     {

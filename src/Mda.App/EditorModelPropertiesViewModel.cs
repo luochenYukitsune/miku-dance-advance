@@ -358,7 +358,7 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
         return styleId;
     }
 
-    private string SafeProfileName() { string value = Name.Trim(); if (value.Length == 0) value = Text("模型材质映射"); return value[..Math.Min(value.Length, 128)]; }
+    private string SafeProfileName() => D3D12MaterialBindingProfile.SanitizeName(Name, Text("模型材质映射"));
     private void RebuildMaterials()
     {
         int oldIndex = SelectedMaterial?.LocalMaterialIndex ?? 0;
