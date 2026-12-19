@@ -33,7 +33,7 @@ public partial class EditorWindow : Window
     private ViewOutputPresetMigrationInfo _previewQualityMigration = ViewOutputPresetMigrationInfo.None;
     private CancellationTokenSource? _startupPreviewMigrationProbeCts;
     private Task _startupPreviewMigrationTask = Task.CompletedTask;
-    private EditorPreviewCapabilities? _overrideCachedCapabilities;
+    private (EditorPreviewCapabilities Capabilities, string RequestedAdapter, string? ObservedAdapter, int Width, int Height)? _overrideCachedCapabilities;
 
     public EditorWindow() : this(true) { }
     public EditorWindow(bool persistPreferences) : this(persistPreferences, null) { }
@@ -57,6 +57,7 @@ public partial class EditorWindow : Window
             if (args.Property == Expander.IsExpandedProperty) RefreshLightingInspector();
         };
         InitializeFileDrop();
+        InitializeRecentProjects();
         InitializeClassicEffects();
         var modelBrowser = this.FindControl<EditorModelBrowser>("ModelBrowserSurface")!;
         modelBrowser.OpenModelPropertiesRequested += (_, _) => OpenModelProperties(this, new Avalonia.Interactivity.RoutedEventArgs());
@@ -124,6 +125,7 @@ public partial class EditorWindow : Window
         RefreshClassicEffectsMenu();
         var viewport = this.FindControl<EditorViewportHost>("SceneViewport")!;
         viewport.SetPlaybackActive(shell?.IsPlaying == true);
+        viewport.SetInteractiveScrubbing(false);
         viewport.SnapshotProvider = null; viewport.FrameDecorator = null; viewport.PoseInputPending = null; viewport.PlaybackAdvance = null;
         viewport.MainLightViewport = null; viewport.LightController = null; viewport.BoneController = null;
         DetachCameraController(viewport);
@@ -341,9 +343,17 @@ public partial class EditorWindow : Window
         catch (Exception error) { await ShowErrorAsync(error); }
     }
 
-    private void BeginTimelineScrub(object? sender, EventArgs args) => _shell?.BeginScrub();
+    private void BeginTimelineScrub(object? sender, EventArgs args)
+    {
+        this.FindControl<EditorViewportHost>("SceneViewport")?.SetInteractiveScrubbing(true);
+        _shell?.BeginScrub();
+    }
 
-    private void EndTimelineScrub(object? sender, EventArgs args) => _shell?.EndScrub();
+    private void EndTimelineScrub(object? sender, EventArgs args)
+    {
+        _shell?.EndScrub();
+        this.FindControl<EditorViewportHost>("SceneViewport")?.SetInteractiveScrubbing(false);
+    }
 
     private void SelectTimelineKeys(object? sender, EventArgs args)
     {

@@ -79,7 +79,7 @@ public sealed partial class EditorProjectWorkspace
             candidate = before.PrepareToonEdit(sessionEdit, replacement.Package, token);
         }, token);
         ProjectMetadata = candidate;
-        RecordHistory(new(session, session, true, mappings, SnapshotMappings(), before, candidate, true));
+        history.Record(new SessionStep(session, mappings, SnapshotMappings(), before, candidate, preservePoseDrafts: true));
         MarkChanged(true);
     }
 }

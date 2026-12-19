@@ -4,9 +4,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Yukiori.Plugins.Contracts;
 using Xunit;
 
@@ -261,6 +264,202 @@ public sealed class PluginPackageInstallTests
         workspace.AssertNoStagingDirectories();
     }
 
+    [Fact(Timeout = 15_000)]
+    public async Task Reparse_point_installation_directory_and_target_plugin_directory_are_rejected_without_elevation()
+    {
+        var workspace = new InstallWorkspace();
+        var archive = workspace.CreateFixtureArchive();
+        var externalTarget = Path.Combine(workspace.Root, "external-target");
+        Directory.CreateDirectory(externalTarget);
+        var sentinel = Path.Combine(externalTarget, "sentinel.txt");
+        File.WriteAllText(sentinel, "external-untouched");
+
+        // 1. Installation root itself is a non-elevated directory junction / symlink.
+        CreateNonElevatedDirectoryLink(workspace.Installation, externalTarget);
+        try
+        {
+            var rootResult = await PluginPackageInstaller.InstallAsync(archive, workspace.Installation,
+                TestContext.Current.CancellationToken);
+            Assert.False(rootResult.Succeeded);
+            Assert.Contains("reparse points", rootResult.Diagnostic, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("already exists", rootResult.Diagnostic ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("external-untouched", File.ReadAllText(sentinel));
+            Assert.Single(Directory.EnumerateFileSystemEntries(externalTarget));
+            workspace.AssertNoStagingDirectories();
+        }
+        finally
+        {
+            RemoveDirectoryLink(workspace.Installation);
+        }
+
+        // 2. Non-existent installation root under a junction ancestor (cannot collide with "already exists").
+        var redirectedParent = Path.Combine(workspace.Root, "redirected-parent");
+        var nestedUnderLink = Path.Combine(redirectedParent, "nonexistent-plugins");
+        CreateNonElevatedDirectoryLink(redirectedParent, externalTarget);
+        try
+        {
+            var parentResult = await PluginPackageInstaller.InstallAsync(archive, nestedUnderLink,
+                TestContext.Current.CancellationToken);
+            Assert.False(parentResult.Succeeded);
+            Assert.Contains("reparse points", parentResult.Diagnostic, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("already exists", parentResult.Diagnostic ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("external-untouched", File.ReadAllText(sentinel));
+            Assert.Single(Directory.EnumerateFileSystemEntries(externalTarget));
+            workspace.AssertNoStagingDirectories();
+        }
+        finally
+        {
+            RemoveDirectoryLink(redirectedParent);
+        }
+
+        // 3. Target plugin folder inside installation root is a non-elevated directory junction / symlink.
+        // Assert the reparse-point diagnostic explicitly so this cannot false-pass via the ordinary "already exists" check.
+        Directory.CreateDirectory(workspace.Installation);
+        var targetLink = Path.Combine(workspace.Installation, "install-probe");
+        CreateNonElevatedDirectoryLink(targetLink, externalTarget);
+        try
+        {
+            var targetResult = await PluginPackageInstaller.InstallAsync(archive, workspace.Installation,
+                TestContext.Current.CancellationToken);
+            Assert.False(targetResult.Succeeded);
+            Assert.Contains("reparse points", targetResult.Diagnostic, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("already exists", targetResult.Diagnostic ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("external-untouched", File.ReadAllText(sentinel));
+            Assert.Single(Directory.EnumerateFileSystemEntries(externalTarget));
+            workspace.AssertNoStagingDirectories();
+        }
+        finally
+        {
+            RemoveDirectoryLink(targetLink);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task Plugin_deployment_lifecycle_verifies_disabled_discovery_enable_disable_repeat_disable_and_failed_upgrade_rollback()
+    {
+        var workspace = new InstallWorkspace();
+        var source = Path.Combine(AppContext.BaseDirectory, "ExamplePlugin");
+        var archive = workspace.CreateArchive(source);
+
+        var installed = await PluginPackageInstaller.InstallAsync(archive, workspace.Installation,
+            TestContext.Current.CancellationToken);
+        Assert.True(installed.Succeeded, installed.Diagnostic);
+        var deployedAssembly = Path.Combine(installed.Directory!, "Mda.HelloPlugin.dll");
+        var deployedManifest = Path.Combine(installed.Directory!, "mda-plugin.json");
+        var originalAssemblyBytes = File.ReadAllBytes(deployedAssembly);
+        var originalManifestBytes = File.ReadAllBytes(deployedManifest);
+
+        await using (var manager = CreateManager())
+        {
+            Assert.True((await manager.RefreshAsync([workspace.Installation], TestContext.Current.CancellationToken)).Succeeded);
+            Assert.Equal(PluginState.Disabled, Assert.Single(manager.Plugins).State);
+            Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>("editor.commands"));
+
+            Assert.True((await manager.EnableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
+            var command = Assert.Single(manager.Extensions.GetExtensions<IPluginCommand>("editor.commands"));
+            var loadContext = AssemblyLoadContext.GetLoadContext(command.Value.GetType().Assembly);
+            Assert.NotNull(loadContext);
+            Assert.True(loadContext.IsCollectible);
+            var unloading = false;
+            loadContext.Unloading += _ => unloading = true;
+
+            var execution = await command.Value.ExecuteAsync(
+                new PluginCommandContext("zh-CN", WorkspaceSelectionSummary.Empty, null),
+                TestContext.Current.CancellationToken);
+            Assert.Equal("hello", command.RegistrationId);
+            Assert.Contains("3", execution.Message, StringComparison.Ordinal);
+
+            Assert.True((await manager.DisableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
+            Assert.True(unloading);
+            Assert.Empty(manager.Extensions.GetExtensions<IPluginCommand>("editor.commands"));
+
+            // Repeated disable stays safe and idempotent.
+            Assert.True((await manager.DisableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
+            Assert.Equal(PluginState.Disabled, Assert.Single(manager.Plugins).State);
+        }
+
+        // Failed upgrade attempts targeting the same plugin ID ("mda.hello") must fail with clear diagnostics,
+        // clean staging, leave zero residue in workspace.Installation, and preserve original bytes verbatim.
+        var badSchemaUpgrade = workspace.CreateCorruptManifestArchive(source, schemaVersion: 99);
+        var badSchemaResult = await PluginPackageInstaller.InstallAsync(badSchemaUpgrade, workspace.Installation,
+            TestContext.Current.CancellationToken);
+        Assert.False(badSchemaResult.Succeeded);
+        Assert.Contains("schemaVersion", badSchemaResult.Diagnostic, StringComparison.Ordinal);
+
+        var duplicateUpgradeResult = await PluginPackageInstaller.InstallAsync(archive, workspace.Installation,
+            TestContext.Current.CancellationToken);
+        Assert.False(duplicateUpgradeResult.Succeeded);
+        Assert.Contains("already exists", duplicateUpgradeResult.Diagnostic, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(originalAssemblyBytes, File.ReadAllBytes(deployedAssembly));
+        Assert.Equal(originalManifestBytes, File.ReadAllBytes(deployedManifest));
+        Assert.Equal(installed.Directory, Assert.Single(Directory.EnumerateDirectories(workspace.Installation)));
+        Assert.Empty(Directory.EnumerateFiles(workspace.Installation));
+        workspace.AssertNoStagingDirectories();
+
+        // Confirm the preserved original mda.hello plugin can still be discovered, enabled, executed, and disabled cleanly.
+        await using (var postFailureManager = CreateManager())
+        {
+            Assert.True((await postFailureManager.RefreshAsync([workspace.Installation], TestContext.Current.CancellationToken)).Succeeded);
+            Assert.Equal(PluginState.Disabled, Assert.Single(postFailureManager.Plugins).State);
+            Assert.True((await postFailureManager.EnableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
+            var postFailureCommand = Assert.Single(postFailureManager.Extensions.GetExtensions<IPluginCommand>("editor.commands"));
+            Assert.Equal("hello", postFailureCommand.RegistrationId);
+            var postFailureExec = await postFailureCommand.Value.ExecuteAsync(
+                new PluginCommandContext("zh-CN", WorkspaceSelectionSummary.Empty, null),
+                TestContext.Current.CancellationToken);
+            Assert.Contains("3", postFailureExec.Message, StringComparison.Ordinal);
+            Assert.True((await postFailureManager.DisableAsync("mda.hello", TestContext.Current.CancellationToken)).Succeeded);
+            Assert.Empty(postFailureManager.Extensions.GetExtensions<IPluginCommand>("editor.commands"));
+        }
+    }
+
+    private static void CreateNonElevatedDirectoryLink(string linkPath, string targetDirectory)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetDirectory}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            Assert.NotNull(process);
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(15_000))
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail($"Timed out creating directory junction at '{linkPath}'.");
+            }
+            var stdout = stdoutTask.GetAwaiter().GetResult();
+            var stderr = stderrTask.GetAwaiter().GetResult();
+            Assert.True(process.ExitCode == 0,
+                $"mklink /J failed with exit code {process.ExitCode}: {stdout} {stderr}");
+            Assert.True((File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0);
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(linkPath, targetDirectory);
+        }
+    }
+
+    private static void RemoveDirectoryLink(string linkPath)
+    {
+        if (!Directory.Exists(linkPath))
+            return;
+        if (OperatingSystem.IsWindows())
+        {
+            var attrs = File.GetAttributes(linkPath);
+            Assert.True((attrs & FileAttributes.ReparsePoint) != 0,
+                $"Refusing to delete non-reparse directory '{linkPath}'.");
+        }
+        Directory.Delete(linkPath, recursive: false);
+    }
+
     private static PluginManager CreateManager() => new(new(new Version(0, 1, 22), 3, "zh-CN"),
         [new("editor.commands", typeof(IPluginCommand))]);
 
@@ -289,6 +488,28 @@ public sealed class PluginPackageInstallTests
             using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
             foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
                 archive.CreateEntryFromFile(file, prefix + Path.GetRelativePath(source, file).Replace('\\', '/'));
+            return path;
+        }
+
+        internal string CreateCorruptManifestArchive(string source, int schemaVersion)
+        {
+            Assert.True(Directory.Exists(source), "The actual compiled plugin package is missing.");
+            var path = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".zip");
+            using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(source, file).Replace('\\', '/');
+                if (string.Equals(rel, "mda-plugin.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    var node = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+                    node["schemaVersion"] = schemaVersion;
+                    WriteEntry(archive, rel, node.ToJsonString());
+                }
+                else
+                {
+                    archive.CreateEntryFromFile(file, rel);
+                }
+            }
             return path;
         }
 
