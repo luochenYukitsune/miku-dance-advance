@@ -22,6 +22,7 @@ public sealed partial class EditorStartupWindow : Window
     private readonly DispatcherTimer copyFeedbackTimer;
     private string technicalDetails = string.Empty;
     private bool windowClosed;
+    private bool firstPaintQueued;
     private bool firstPaintCommitted;
     private string copyFeedback = "复制详情";
 
@@ -155,7 +156,22 @@ public sealed partial class EditorStartupWindow : Window
     public override void Render(Avalonia.Media.DrawingContext context)
     {
         base.Render(context);
-        if (firstPaintCommitted) return;
+        if (firstPaintCommitted || firstPaintQueued || windowClosed || !IsVisible) return;
+        if (Bounds.Width <= 0 || Bounds.Height <= 0) return;
+        firstPaintQueued = true;
+        EditorStartupSurfaceReadiness.ObserveFirstRenderCommit(
+            this,
+            CompleteFirstPaintCommit,
+            () => firstPaintQueued = false);
+    }
+
+    private void CompleteFirstPaintCommit()
+    {
+        if (windowClosed || !IsVisible || firstPaintCommitted)
+        {
+            firstPaintQueued = false;
+            return;
+        }
         firstPaintCommitted = true;
         FirstPaintCommitted?.Invoke();
     }

@@ -57,12 +57,34 @@ internal sealed partial class EditorStartupApplication
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        metrics.RecordFirstInteractive(EditorStartupInteractiveSource.RenderEngineSelection);
         startup.SetUpdateMessage(EditorLocalization.Text("Mda.Text.RenderEngineSelection.Title"));
         startup.StopAnimation(); // Waiting for the user is not background initialization work.
         var selection = new EditorRenderEngineSelectionWindow(choices);
+        bool dialogCompleted = false;
+        void OnSelectionOpened(object? sender, EventArgs args)
+        {
+            selection.Opened -= OnSelectionOpened;
+            ObserveSurfaceInteractiveAsync(
+                selection,
+                EditorStartupInteractiveSource.RenderEngineSelection,
+                cancellationToken,
+                () => !dialogCompleted && !closed && !lifetimeExited);
+        }
+        selection.Opened += OnSelectionOpened;
         using var registration = cancellationToken.Register(() => Dispatcher.UIThread.Post(() => selection.Close()));
-        try { return await selection.ShowDialog<string?>(startup); }
-        finally { if (!closed && !lifetimeExited) startup.ResetUpdateSurface(); }
+        try
+        {
+            string? selected = await selection.ShowDialog<string?>(startup);
+            dialogCompleted = true;
+            if (!cancellationToken.IsCancellationRequested && !closed && !lifetimeExited)
+                metrics.RecordFirstInteractive(EditorStartupInteractiveSource.RenderEngineSelection);
+            return selected;
+        }
+        finally
+        {
+            dialogCompleted = true;
+            selection.Opened -= OnSelectionOpened;
+            if (!closed && !lifetimeExited) startup.ResetUpdateSurface();
+        }
     }
 }

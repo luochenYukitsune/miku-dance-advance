@@ -112,7 +112,6 @@ internal sealed partial class EditorStartupApplication
         {
             metrics.RecordReducedMotion(startup.IsReducedMotionActive);
             await YieldToStartupFrameAsync();
-            metrics.RecordFirstPaint();
             // Controlled hosts/tests supply their own storage and never initialize real user data.
             if (configuration is null) await Task.Run(EditorUserDataPaths.InitializeProduction, token);
             SetPhase(EditorStartupPhase.LoadingPreferences);
@@ -137,9 +136,19 @@ internal sealed partial class EditorStartupApplication
                 configuration?.RenderEngineSelector is { } customSelector
                     ? async (choices, ct) =>
                     {
-                        metrics.RecordFirstInteractive(EditorStartupInteractiveSource.RenderEngineSelection);
                         startup.StopAnimation();
-                        return await customSelector(choices, ct);
+                        var selectionTask = customSelector(choices, ct);
+                        if (!selectionTask.IsCompleted)
+                        {
+                            ObserveCustomInputInteractiveAsync(
+                                EditorStartupInteractiveSource.RenderEngineSelection,
+                                ct,
+                                () => !selectionTask.IsCompleted && !closed && !lifetimeExited);
+                        }
+                        string? selected = await selectionTask;
+                        if (!ct.IsCancellationRequested && !closed && !lifetimeExited)
+                            metrics.RecordFirstInteractive(EditorStartupInteractiveSource.RenderEngineSelection);
+                        return selected;
                     }
                     : ShowRenderEngineSelectionAsync;
             var renderEngine = await ChooseRenderEngineAsync(configuration, selectEngine, token,
@@ -199,10 +208,23 @@ internal sealed partial class EditorStartupApplication
             startup.Closed -= OnStartupClosed;
             completed = true;
             startup.StopAnimation();
-            SetPhase(EditorStartupPhase.Ready);
-            DetachMetricsHooks();
+            if (!editor.IsVisible) editor.Show();
             editor.Activate();
             startup.Close();
+
+            bool editorInteractive = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(
+                editor,
+                token,
+                () => !lifetimeExited);
+            if (!editorInteractive || lifetimeExited)
+            {
+                DetachMetricsHooks();
+                TryExportMetrics();
+                return;
+            }
+
+            SetPhase(EditorStartupPhase.Ready);
+            DetachMetricsHooks();
             TryExportMetrics();
             // Recovery choices belong to the visible, fully initialized editor. Errors here
             // retain the editor and its copies rather than re-entering startup failure cleanup.
@@ -223,6 +245,16 @@ internal sealed partial class EditorStartupApplication
                 startup.Activate();
             }
             if (closed || lifetimeExited)
+            {
+                DetachMetricsHooks();
+                TryExportMetrics();
+                return;
+            }
+            bool failureInteractive = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(
+                startup,
+                CancellationToken.None,
+                () => !closed && !lifetimeExited);
+            if (!failureInteractive || closed || lifetimeExited)
             {
                 DetachMetricsHooks();
                 TryExportMetrics();
@@ -424,6 +456,33 @@ internal sealed partial class EditorStartupApplication
         DetachMetricsHooks();
         cancellation.Dispose();
         if (ReferenceEquals(Current, this)) Current = null;
+    }
+
+    private async void ObserveSurfaceInteractiveAsync(
+        Window surface,
+        EditorStartupInteractiveSource source,
+        CancellationToken cancellationToken,
+        Func<bool> isStillRelevant)
+    {
+        try
+        {
+            if (await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(surface, cancellationToken, isStillRelevant))
+                metrics.RecordFirstInteractive(source);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
+
+    private async void ObserveCustomInputInteractiveAsync(
+        EditorStartupInteractiveSource source,
+        CancellationToken cancellationToken,
+        Func<bool> isStillRelevant)
+    {
+        try
+        {
+            if (await EditorStartupSurfaceReadiness.AwaitInputReadinessAsync(cancellationToken, isStillRelevant))
+                metrics.RecordFirstInteractive(source);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
 
     private void OnStartupFirstPaintCommitted() => metrics.RecordFirstPaint();
