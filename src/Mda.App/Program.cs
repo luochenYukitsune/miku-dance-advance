@@ -5,20 +5,23 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using Avalonia;
+using Yukiori.Plugins.Isolation;
 
 namespace Mda.App;
 
 internal static class Program
 {
     [STAThread]
-    public static void Main(string[] args)
+    public static int Main(string[] args)
     {
+        if (IsolatedPluginWorkerHost.TryRunFromArgs(args, out int workerExitCode))
+            return workerExitCode;
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
             if (args.ExceptionObject is Exception error) EditorFailureLog.Write("crash", error);
         };
         WindowsAppIdentity.Initialize();
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
 }
