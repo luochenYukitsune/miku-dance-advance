@@ -14,7 +14,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
-using Avalonia.VisualTree;
 using Yukiori.Plugins.Contracts;
 using static Mda.App.EditorLocalization;
 
@@ -235,8 +234,7 @@ public partial class OutputSettingsWindow : Window
 
     private async void StartExport(object? sender, RoutedEventArgs args)
     {
-        if (this.GetVisualDescendants().OfType<Control>()
-            .Any(control => control.IsEffectivelyEnabled && DataValidationErrors.GetHasErrors(control)))
+        if (EditorDialogValidation.TryRevealInvalidInput(this))
         { ViewModel.SetValidationMessage("请先修正标出的输入值，再导出。"); return; }
         if (ViewModel.IsGiEnabled && !await EnsureGiCapabilitiesAsync()) return;
         if (closed) return;
@@ -247,8 +245,7 @@ public partial class OutputSettingsWindow : Window
 
     private async void ApplyConfiguration(object? sender, RoutedEventArgs args)
     {
-        if (this.GetVisualDescendants().OfType<Control>()
-            .Any(control => control.IsEffectivelyEnabled && DataValidationErrors.GetHasErrors(control)))
+        if (EditorDialogValidation.TryRevealInvalidInput(this))
         {
             ViewModel.SetValidationMessage("请先修正标出的输入值，再应用配置。");
             return;

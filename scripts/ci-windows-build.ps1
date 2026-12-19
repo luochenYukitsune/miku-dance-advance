@@ -36,12 +36,16 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $PSScriptRoot 'ci-cache-helpers.ps1')
 . (Join-Path $PSScriptRoot 'packaging-common.ps1')
+. (Join-Path $PSScriptRoot 'dotnet-runtime-notices.ps1')
+$dotnetRuntimeManifest = Get-DotNetRuntimeNoticeManifest $repo
+$pinnedRuntimePackVersion = [string]$dotnetRuntimeManifest.runtimePackVersion
 & (Join-Path $PSScriptRoot 'ci-bullet.ps1') -OutputDirectory "$work/native"
 Invoke-CachedMikktspaceBuild -RepoRoot $repo -OutputDirectory "$work/native/mikk" -BuildDirectory "$work/mikk-build"
 dotnet restore src/Mda.App/Mda.App.csproj --locked-mode
 if ($LASTEXITCODE) { throw 'Windows locked restore failed.' }
-dotnet publish src/Mda.App -c Release -r win-x64 --self-contained true -o $output -p:PublishReadyToRun=false -p:PublishSingleFile=false "-p:BulletNativeLibrary=$work/native/rigid/mmd_bullet.dll" "-p:SoftBodyNativeLibrary=$work/native/soft/mmd_bullet_soft.dll" "-p:MikktspaceNativeLibrary=$work/native/mikk/mmd_mikktspace.dll" @publishVersionArgs
+dotnet publish src/Mda.App -c Release -r win-x64 --self-contained true -o $output -p:PublishReadyToRun=false -p:PublishSingleFile=false "-p:RuntimeFrameworkVersion=$pinnedRuntimePackVersion" -p:TargetLatestRuntimePatch=false "-p:BulletNativeLibrary=$work/native/rigid/mmd_bullet.dll" "-p:SoftBodyNativeLibrary=$work/native/soft/mmd_bullet_soft.dll" "-p:MikktspaceNativeLibrary=$work/native/mikk/mmd_mikktspace.dll" @publishVersionArgs
 if ($LASTEXITCODE) { throw 'Windows publish failed.' }
+$null = Assert-PublishedDotNetRuntimePin -PublishedDirectory $output -RepoRoot $repo
 Copy-NativeBuildProvenance -WorkNativeDirectory "$work/native" -OutputDirectory $output
 Assert-NativeBuildProvenance $output
 & (Join-Path $PSScriptRoot 'verify-bundled-plugins.ps1') -AppDirectory $output -WorkDirectory "$work/plugin-probe" -ExpectedVersion $normalizedVersion

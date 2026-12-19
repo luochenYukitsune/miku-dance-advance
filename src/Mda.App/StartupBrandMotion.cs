@@ -22,6 +22,7 @@ internal sealed class StartupBrandMotion : Control
     private const double KeyRise = .12;
     private const double FormEnd = 2.60;
     private const double Signed = 3.20;
+    internal const double EntranceDurationSeconds = Signed;
     private const double SweepPeriod = 3.20;
     private const double SweepStart = .40;
     private const double SweepEnd = 2.00;
@@ -65,6 +66,17 @@ internal sealed class StartupBrandMotion : Control
         RenderOptions.SetBitmapInterpolationMode(this, Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
     }
 
+    internal bool IsPlaying => ReferenceEquals(logo.Child, this);
+    internal bool HasPlayed => played;
+    internal double ElapsedSeconds => seconds;
+    internal event Action? Started;
+    internal event Action<bool>? Finished;
+
+    private void OnScalingChanged(object? sender, EventArgs args)
+    {
+        if (ReferenceEquals(logo.Child, this)) InvalidateVisual();
+    }
+
     private void ActivityChanged(object? sender, AvaloniaPropertyChangedEventArgs change)
     {
         if ((change.Property == LoadingDots.IsActiveProperty || change.Property == LoadingDots.AnimationsEnabledProperty)
@@ -79,9 +91,11 @@ internal sealed class StartupBrandMotion : Control
         played = true;
         if (!dots.IsActive || !dots.AnimationsEnabled) return;
         dots.PropertyChanged += ActivityChanged;
+        window.ScalingChanged += OnScalingChanged;
         started = clock.GetTimestamp();
         logo.Background = null;
         logo.Child = this;
+        Started?.Invoke();
         Tick(default);
     }
 
@@ -114,9 +128,11 @@ internal sealed class StartupBrandMotion : Control
         played = true;
         if (!ReferenceEquals(logo.Child, this)) return;
         dots.PropertyChanged -= ActivityChanged;
+        window.ScalingChanged -= OnScalingChanged;
         logo.Child = null;
         logo.Background = artwork;
         signature.Opacity = 1;
+        Finished?.Invoke(seconds < Signed);
     }
 
     private static double Ease(double start, double end, double value)

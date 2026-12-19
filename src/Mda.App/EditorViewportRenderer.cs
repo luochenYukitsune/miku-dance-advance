@@ -114,7 +114,10 @@ internal sealed class EditorViewportRenderer(
                 SmaaQuality = frame.SmaaQuality,
                 UpscalingInputWidth = frame.UpscalingInputWidth,
                 UpscalingInputHeight = frame.UpscalingInputHeight,
-                TemporalUpscaling = frame.TemporalUpscaling is not { } temporal ? null : new(temporal.RenderWidth, temporal.RenderHeight)
+                TemporalUpscaling = frame.TemporalUpscaling is not { } temporal ? null : new(temporal.RenderWidth, temporal.RenderHeight),
+                PathTracing = frame.PathTracing is not { } pathTracing ? null : new(
+                    pathTracing.Active, pathTracing.ProgressiveAccumulation, pathTracing.AccumulatedFrames, pathTracing.MaxAccumulatedFrames,
+                    pathTracing.RequestedSamplesPerFrame, pathTracing.EffectiveSamplesPerFrame, pathTracing.HistoryReset, pathTracing.HistoryResetReason)
             })
         {
             Timing = statistics.Timing is not { } timing ? null : new(timing.RecordAndSubmitMilliseconds,
