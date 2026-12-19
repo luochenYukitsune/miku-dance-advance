@@ -22,7 +22,7 @@ public partial class EditorWindow
 
     private async Task<bool> ImportModelAsync(string? requestedPath)
     {
-        if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync()) return false;
+        if (_shell is not { IsBusy: false }) return false;
         string[] paths;
         if (requestedPath is not null)
         {
@@ -40,6 +40,7 @@ public partial class EditorWindow
                 FileTypeFilter = [new(EditorLocalization.Text("MMD 模型")) { Patterns = ["*.pmx", "*.pmd"] }]
             });
         }
+        if (paths.Length == 0) return false;
         bool committed = false;
         foreach (string path in paths)
         {
@@ -48,6 +49,8 @@ public partial class EditorWindow
             var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting ?? SceneLightingSnapshot.Empty,
                 EditorRenderEngineOptions.UsesModernQualityPreferences(shell.Workspace.RenderEngine));
             if (options is null) continue;
+            if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync()) return committed;
+            if (!ReferenceEquals(shell, _shell)) return committed;
             var workingFocus = shell.SceneInspector.CameraPose.LookAt;
             await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
             {
@@ -200,7 +203,7 @@ public partial class EditorWindow
 
     private async Task OpenProjectAsync()
     {
-        if (!await CheckUnsavedAsync() || _shell is not { } shell) return;
+        if (_shell is not { IsBusy: false } shell) return;
         string extension = shell.Workspace.ProjectFormat.Extension;
         using var startFolder = await TryGetStartLocationAsync(
             CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory, _recentProjects.Current.LastOpenDirectory);
@@ -212,7 +215,33 @@ public partial class EditorWindow
             FileTypeFilter = [new(EditorLocalization.Text("MDA / MMD 工程")) { Patterns = ["*" + extension, "*.pmm"] }]
         });
         if (files.FirstOrDefault() is not { } path) return;
-        await OpenProjectPathAsync(path);
+        await OpenGuardedProjectFileAsync(path);
+    }
+
+    private async Task<bool> OpenGuardedProjectFileAsync(string path)
+    {
+        if (_shell is not { IsBusy: false } shell) return false;
+        var document = shell.Workspace.DocumentId;
+        var preferences = _preferences;
+        var format = shell.Workspace.ProjectFormat;
+        EditorFileOpenRequest? request = null;
+        await ExecuteAsync(EditorLocalization.Text("正在打开工程…"), async token =>
+            request = await Task.Run(() => EditorFileOpenRequest.PrepareProject(path, preferences, format, token), token));
+        if (request is null || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
+        if (request.Kind == EditorFileOpenKind.Pmm)
+        {
+            bool openedPmm = await OpenPmmAsync(request.FullPath, checkUnsavedBeforeAdopt: true);
+            if (openedPmm) RememberOpenedOrSavedProject(request.FullPath);
+            else if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
+            return openedPmm;
+        }
+        if (!await CheckUnsavedAsync())
+        {
+            if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
+            return false;
+        }
+        if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
+        return await OpenProjectPathAsync(request.FullPath);
     }
 
     private async Task<bool> OpenProjectPathAsync(string path)
@@ -229,6 +258,7 @@ public partial class EditorWindow
         await ExecuteAsync(EditorLocalization.Text("正在打开工程…"), async token =>
         {
             await Task.Run(() => shell.Workspace.Open(path, token), token);
+            shell.RefreshWorkspace();
             shell.CurrentFrame = (int)shell.Workspace.Session!.CurrentFrame;
             shell.OperationStatus = shell.Workspace.NeedsUpgradeCopy
                 ? EditorLocalization.Text("Mda.Text.Project.UpgradeOpened")

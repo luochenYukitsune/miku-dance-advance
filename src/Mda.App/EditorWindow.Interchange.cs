@@ -17,9 +17,10 @@ namespace Mda.App;
 
 public partial class EditorWindow
 {
-    private async Task<bool> OpenPmmAsync(string path)
+    private async Task<bool> OpenPmmAsync(string path, bool checkUnsavedBeforeAdopt = false)
     {
         if (_shell is not { } shell) return false;
+        var document = shell.Workspace.DocumentId;
         PmmProjectImportPlan? plan = null;
         await ExecuteAsync(Text("正在检查模型资源…"), async token =>
             plan = await Task.Run(() => EditorProjectInterchange.PreparePmm(path, token: token), token));
@@ -52,6 +53,9 @@ public partial class EditorWindow
             }
             else if (choice != 0) return false;
         }
+        if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
+        if (checkUnsavedBeforeAdopt && (!await CheckUnsavedAsync()
+            || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document)) return false;
         bool committed = false;
         await ExecuteAsync(Text("正在打开工程…"), async token =>
         {
@@ -109,7 +113,7 @@ public partial class EditorWindow
         if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return false;
         shell.StopPlayback();
         shell.SynchronizePendingScrub();
-        if (!await CheckPoseDraftsAsync()) return false;
+        var document = shell.Workspace.DocumentId;
         string? path = requestedPath;
         if (path is null)
         {
@@ -124,16 +128,28 @@ public partial class EditorWindow
             });
             path = files.FirstOrDefault();
         }
-        if (path is null) return false;
+        if (path is null || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
+        uint frame = (uint)shell.CurrentFrame;
+        VmdMotion? prepared = null;
+        await ExecuteAsync(Text("正在载入动作…"), async token =>
+            prepared = await Task.Run(() => EditorProjectInterchange.PrepareVpd(path, selected.PmxModel, frame, token: token), token));
+        if (prepared is not { } records || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document
+            || frame != (uint)shell.CurrentFrame || shell.Browser.SelectedModel?.ObjectId != selected.ObjectId) return false;
+        if (!await CheckPoseDraftsAsync())
+        {
+            if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
+            return false;
+        }
+        if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document || frame != (uint)shell.CurrentFrame)
+            return false;
         bool committed = false;
         try
         {
-            var actor = shell.Workspace.Motions.Single(value => value.ObjectId == selected.ObjectId);
+            var actor = shell.Workspace.Motions.FirstOrDefault(value => value.ObjectId == selected.ObjectId);
             var session = shell.Workspace.Session;
-            uint frame = (uint)shell.CurrentFrame;
+            if (actor is null || session is null) return false;
             await ExecuteAsync(Text("正在载入动作…"), async token =>
             {
-                var records = await Task.Run(() => EditorProjectInterchange.PrepareVpd(path, selected.PmxModel, frame, token: token), token);
                 var staged = new MotionEditor(actor.Motion); var plan = staged.PrepareRegister(records);
                 if (plan.Conflicts.Count != 0 && !await EditorDialogs.ConfirmAsync(this, "覆盖关键帧",
                     Format("目标位置已有 {0} 个关键帧。覆盖后可以撤销。", plan.Conflicts.Count), Text("覆盖")))

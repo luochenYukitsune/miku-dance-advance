@@ -408,5 +408,97 @@ public sealed class EditorRecoveryWindowTests : IAsyncDisposable
         return true;
     }, Token);
 
+    [Fact]
+    public async Task RealWindowRecoveryRestoresUnregisteredSelfShadowDraftAndLightAngleText() => await session.Dispatch(async () =>
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "mda-recovery-selfshadow-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var preferences = new EditorPreferences { RecoveryDirectory = Path.Combine(directory, "recovery") };
+        var shell = new EditorShellViewModel();
+        shell.Workspace.PackageCacheDirectory = Path.Combine(directory, "cache");
+        var window = new EditorWindow(false, preferences) { DataContext = shell };
+        var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+        viewport.IsSuspended = true;
+        viewport.IsVisible = false;
+        try
+        {
+            window.Show();
+            var model = EditorRecoveryPmaIntegrationTests.Model();
+            string source = Path.Combine(directory, "source.pmx");
+            await File.WriteAllBytesAsync(source, PmxWriter.ToBytes(model), Token);
+            Guid id = shell.Workspace.AddModel(source, EditorProjectWorkspace.CreateModelAsset(model, source), Yukiori.Application.ModelRole.Prop);
+            shell.RefreshWorkspace(id);
+            shell.CurrentFrame = 9;
+            shell.ShowInspectorPage(EditorInspectorPage.Lighting);
+            var mainLightSection = window.FindControl<Expander>("MainLightSection")!;
+            mainLightSection.IsExpanded = true;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            foreach (var inner in mainLightSection.GetVisualDescendants().OfType<Expander>())
+                inner.IsExpanded = true;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            var initialShadow = new Yukiori.Application.VmdSelfShadowPose(2, 0.046f);
+            shell.SceneInspector.SetSelfShadowDraft(initialShadow);
+            Assert.Equal(initialShadow, viewport.ManualSelfShadowPose);
+            var firstSaved = await window.SaveRecoveryCheckpointAsync();
+            Assert.NotNull(firstSaved);
+            Assert.Equal(EditorAutoSaveStatus.Saved, firstSaved!.Status);
+
+            // Editing only the unregistered self-shadow draft must invalidate the auto-save fingerprint.
+            var updatedShadow = new Yukiori.Application.VmdSelfShadowPose(1, 0.025f);
+            shell.SceneInspector.SetSelfShadowDraft(updatedShadow);
+            Assert.Equal(updatedShadow, viewport.ManualSelfShadowPose);
+            var azimuth = mainLightSection.GetVisualDescendants().OfType<EditorNumericUpDown>().Single(input => input.Name == "LightAzimuth");
+            azimuth.Text = "bad-az";
+            var secondSaved = await window.SaveRecoveryCheckpointAsync();
+            Assert.NotNull(secondSaved);
+            Assert.Equal(EditorAutoSaveStatus.Saved, secondSaved!.Status);
+
+            // Discard live drafts before recovering to prove restoration actually repopulates all observable surfaces.
+            azimuth.Text = "0";
+            shell.SceneInspector.DiscardAllDrafts();
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Null(viewport.ManualSelfShadowPose);
+            Assert.Null(((IWorkspaceHostBridge)shell).CaptureSelfShadowDraft());
+
+            Assert.True(await window.RestoreRecoveryCheckpointAsync(secondSaved.Checkpoint!).WaitAsync(TimeSpan.FromSeconds(30), Token));
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(9, shell.CurrentFrame);
+            Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(updatedShadow, shell.SceneInspector.SelfShadowPose);
+            Assert.Equal(updatedShadow, viewport.ManualSelfShadowPose);
+            var bridgeShadow = ((IWorkspaceHostBridge)shell).CaptureSelfShadowDraft();
+            Assert.NotNull(bridgeShadow);
+            Assert.Equal((updatedShadow.Mode, updatedShadow.Distance), (bridgeShadow!.Mode, bridgeShadow.Distance));
+            Assert.Equal("bad-az", azimuth.Text);
+            Assert.False(azimuth.IsInputValid);
+
+            // Fixing the invalid angle text allows registering the recovered self-shadow draft into real authored VMD keyframes.
+            azimuth.Text = "0";
+            Dispatcher.UIThread.RunJobs();
+            var registerTask = window.CheckPoseDraftsAsync(preserveModelDrafts: true, includeSelfShadowDraft: true);
+            var prompt = Assert.Single(window.OwnedWindows, child => child.IsVisible);
+            Assert.Equal(EditorLocalization.Text("未登记姿态"), prompt.Title);
+            prompt.Close(2);
+            Assert.True(await registerTask.WaitAsync(TimeSpan.FromSeconds(15), Token));
+            var authoredKey = Assert.Single(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!.Motion.SelfShadowKeyframes);
+            Assert.Equal((9u, updatedShadow.Mode, updatedShadow.Distance), (authoredKey.Frame, authoredKey.Mode, authoredKey.Distance));
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Null(viewport.ManualSelfShadowPose);
+        }
+        finally
+        {
+            await window.CompleteRecoveryShutdownAsync();
+            foreach (var child in window.OwnedWindows.ToArray()) child.Close();
+            window.DataContext = null; window.Close(); shell.Dispose(); Dispatcher.UIThread.RunJobs();
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+        return true;
+    }, Token);
+
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
 }

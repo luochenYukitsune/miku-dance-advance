@@ -16,8 +16,10 @@ public sealed partial class EditorSceneInspectorViewModel
         SceneSelectionIndex = sceneSelectionIndex,
         CameraPose = cameraPose,
         LightPose = lightPose,
+        SelfShadowPose = selfShadowPose,
         CameraDraft = cameraDraft,
         LightDraft = lightDraft,
+        SelfShadowDraft = selfShadowDraft,
         CenterX = centerX, CenterY = centerY, CenterZ = centerZ,
         RotationX = rotationX, RotationY = rotationY, RotationZ = rotationZ,
         Distance = distance, Fov = fov, Perspective = perspective,
@@ -46,6 +48,12 @@ public sealed partial class EditorSceneInspectorViewModel
         sceneSelectionIndex = saved.SceneSelectionIndex;
         cameraPose = saved.CameraPose; lightPose = saved.LightPose;
         cameraDraft = saved.CameraDraft; lightDraft = saved.LightDraft;
+        bool hasSavedSelfShadow = saved.SelfShadowPose.HasValue;
+        if (hasSavedSelfShadow)
+        {
+            selfShadowPose = saved.SelfShadowPose!.Value;
+            selfShadowDraft = saved.SelfShadowDraft;
+        }
         centerX = saved.CenterX; centerY = saved.CenterY; centerZ = saved.CenterZ;
         rotationX = saved.RotationX; rotationY = saved.RotationY; rotationZ = saved.RotationZ;
         distance = saved.Distance; fov = saved.Fov; perspective = saved.Perspective;
@@ -59,5 +67,7 @@ public sealed partial class EditorSceneInspectorViewModel
             nameof(LightColorG), nameof(LightColorB), nameof(LightIntensity), nameof(LightDirectionX),
             nameof(LightDirectionY), nameof(LightDirectionZ) }) Changed(name);
         DraftChanged(); PublishCamera(); PublishLight();
+        if (hasSavedSelfShadow) PublishSelfShadow();
+        else LoadSelfShadow();
     }
 }

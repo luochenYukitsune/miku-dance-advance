@@ -131,7 +131,14 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
                         if (!window.IsVisible) window.Show(owner);
                         Pump(window);
                         using var frame = window.CaptureRenderedFrame();
-                        frame!.Save(Path.Combine(output, $"{name}-{theme}.png"));
+                        if (frame is null)
+                            throw new InvalidOperationException("CaptureRenderedFrame returned null.");
+                        if (frame.PixelSize.Width <= 0 || frame.PixelSize.Height <= 0)
+                            throw new InvalidOperationException($"Captured frame has empty size {frame.PixelSize.Width}x{frame.PixelSize.Height}.");
+                        string pngPath = Path.Combine(output, $"{name}-{theme}.png");
+                        frame.Save(pngPath);
+                        if (new FileInfo(pngPath).Length < 64)
+                            throw new InvalidOperationException($"Captured PNG is unexpectedly empty: {pngPath}");
                     }
                     catch (Exception error) { failures.Add($"{name}-{theme}: {error.GetType().Name}: {error.Message}"); }
                     finally
