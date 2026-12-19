@@ -59,7 +59,8 @@ public sealed class YukioriThreeEBoundaryTests
     private static readonly string[] ForbiddenLowerLayerNamespaces =
     [
         "Yukiori.Application.MotionEditing",
-        "Yukiori.Application.Commands"
+        "Yukiori.Application.Commands",
+        "Yukiori.Application.Mcp"
     ];
 
     private static readonly string[] RuntimeFiles =
@@ -171,6 +172,13 @@ public sealed class YukioriThreeEBoundaryTests
         "Commands/UnifiedCommandCoordinator.cs",
         "EditableSceneObjectRuntimeMapping.cs",
         "EngineShowcaseController.cs",
+        "Mcp/McpAuthorizationPolicy.cs",
+        "Mcp/McpConfirmationTokenStore.cs",
+        "Mcp/McpError.cs",
+        "Mcp/McpJsonRpcDispatcher.cs",
+        "Mcp/McpNdjsonTransport.cs",
+        "Mcp/McpSession.cs",
+        "Mcp/McpToolCatalog.cs",
         "MotionEditing/MotionEditor.cs",
         "MotionEditing/PmmTrackEditor.cs",
         "MotionEditing/PmmTrackEditorRecords.cs",
@@ -399,11 +407,15 @@ public sealed class YukioriThreeEBoundaryTests
         Assert.True(stale.Length == 0,
             $"Stale src/Yukiori.Application file(s) listed in 5-module DAG manifest: {string.Join(", ", stale)}");
 
-        // Verify #137 Commands/*, #138 CharacterFrozenAttachmentReprojector.cs, and C12 ProjectPhysicsSettings.cs coverage.
+        // Verify #137 Commands/*, 5D PR1 Mcp/*, #138 CharacterFrozenAttachmentReprojector.cs, and C12 ProjectPhysicsSettings.cs coverage.
         string[] commandFiles = actualFiles.Where(f => f.StartsWith("Commands/", StringComparison.OrdinalIgnoreCase)).ToArray();
         Assert.NotEmpty(commandFiles);
         foreach (string commandFile in commandFiles)
             Assert.Equal(LogicalModule.Editing, seen[commandFile]);
+        string[] mcpFiles = actualFiles.Where(f => f.StartsWith("Mcp/", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Assert.NotEmpty(mcpFiles);
+        foreach (string mcpFile in mcpFiles)
+            Assert.Equal(LogicalModule.Editing, seen[mcpFile]);
         Assert.Equal(LogicalModule.Runtime, seen["CharacterFrozenAttachmentReprojector.cs"]);
         Assert.Equal(LogicalModule.Projects, seen["ProjectPhysicsSettings.cs"]);
     }
@@ -691,7 +703,7 @@ public sealed class YukioriThreeEBoundaryTests
         {
             var scan = CSharpBoundaryScanner.ParseFile(Path.Combine(appDir, file));
             CSharpBoundaryScanner.AssertNoForbiddenIdentifiers($"Timeline/{file}", scan, RealtimeIdentifiers);
-            CSharpBoundaryScanner.AssertNoForbiddenNamespaces($"Timeline/{file}", scan, ["Yukiori.Application.Commands"]);
+            CSharpBoundaryScanner.AssertNoForbiddenNamespaces($"Timeline/{file}", scan, ["Yukiori.Application.Commands", "Yukiori.Application.Mcp"]);
         }
 
         foreach (string file in RealtimeFiles)
@@ -894,7 +906,8 @@ public sealed class YukioriThreeEBoundaryTests
                     var nsEdge = (file, ns);
                     bool zeroExceptionNamespace =
                         sourceModule is LogicalModule.Runtime or LogicalModule.Realtime
-                        || ns.Equals("Yukiori.Application.Commands", StringComparison.Ordinal);
+                        || ns.Equals("Yukiori.Application.Commands", StringComparison.Ordinal)
+                        || ns.Equals("Yukiori.Application.Mcp", StringComparison.Ordinal);
                     if (!zeroExceptionNamespace && compatNamespaceAllowlist.Contains(nsEdge))
                     {
                         observedNamespaceAllowlistHits.Add(nsEdge);
