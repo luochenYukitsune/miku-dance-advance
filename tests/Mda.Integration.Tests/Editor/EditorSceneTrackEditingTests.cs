@@ -667,7 +667,199 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
         return true;
     }, Token);
 
-    private static EditorPmmCandidate CreatePmmCameraParentCandidate()
+    [Fact]
+    public async Task DeletingLastSceneKeyframeFromMixedVmdClearsSceneMotionAndUndoRedoRestoresCharacterRecords() => await session.Dispatch(async () =>
+    {
+        using var shell = new EditorShellViewModel();
+        AddModel(shell);
+        var scene = shell.SceneInspector;
+
+        // Mixed VMD containing residual character tracks (Bone/Morph/Ik) alongside a single camera keyframe.
+        var mixedCameraVmd = new VmdMotion
+        {
+            ModelName = "mixed-scene",
+            BoneKeyframes = [new() { BoneName = "root", Frame = 4, Translation = new(1, 2, 3), Rotation = Quaternion.Identity }],
+            MorphKeyframes = [new() { MorphName = "blink", Frame = 7, Weight = 0.75f }],
+            IkKeyframes = [new() { Frame = 9, Visible = true, Switches = [new("leg_ik", false)] }],
+            CameraKeyframes = [new() { Frame = 0, Interest = new(3, 5, 1), Distance = -35, ViewAngle = 42, Perspective = true }]
+        };
+        shell.Workspace.CommitSceneMotion(mixedCameraVmd);
+        shell.SceneSelectionIndex = 1;
+        shell.CurrentFrame = 0;
+        Assert.True(scene.HasCameraKeyframeAtCurrentFrame);
+        Assert.True(scene.CanDeleteCameraKeyframe);
+
+        // Deleting the last remaining scene keyframe must not throw from PrepareSceneMotion; SceneMotion becomes null.
+        await scene.DeleteCameraKeyframeAsync();
+        Assert.Null(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion);
+        Assert.False(scene.HasCameraKeyframeAtCurrentFrame);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.SceneTrack.DeletedCamera"), scene.Status);
+
+        // Undo restores the complete original mixed asset including residual Bone/Morph/Ik records; Redo clears again.
+        Assert.True(shell.Workspace.Undo());
+        var restoredCamera = SceneMotion(shell);
+        Assert.Equal(3f, Assert.Single(restoredCamera.CameraKeyframes).Interest.X);
+        Assert.Equal("root", Assert.Single(restoredCamera.BoneKeyframes).BoneName);
+        Assert.Equal(4u, restoredCamera.BoneKeyframes[0].Frame);
+        Assert.Equal("blink", Assert.Single(restoredCamera.MorphKeyframes).MorphName);
+        Assert.Equal(0.75f, restoredCamera.MorphKeyframes[0].Weight);
+        Assert.Equal(9u, Assert.Single(restoredCamera.IkKeyframes).Frame);
+        Assert.True(shell.Workspace.Redo());
+        Assert.Null(shell.Workspace.Session.CaptureAuthoredContent().SceneMotion);
+
+        // Mixed VMD with residual Bone/Morph/Ik alongside a single light keyframe behaves identically.
+        var mixedLightVmd = new VmdMotion
+        {
+            ModelName = "mixed-light",
+            BoneKeyframes = [new() { BoneName = "root", Frame = 2, Translation = Vector3.UnitY, Rotation = Quaternion.Identity }],
+            MorphKeyframes = [new() { MorphName = "smile", Frame = 6, Weight = 0.5f }],
+            IkKeyframes = [new() { Frame = 12, Visible = false, Switches = [] }],
+            LightKeyframes = [new() { Frame = 0, Color = new(0.8f, 0.3f, 0.2f), Direction = new(0.2f, -1f, 0.4f) }]
+        };
+        shell.Workspace.CommitSceneMotion(mixedLightVmd);
+        shell.SceneSelectionIndex = 2;
+        shell.CurrentFrame = 0;
+        Assert.True(scene.HasLightKeyframeAtCurrentFrame);
+        await scene.DeleteLightKeyframeAsync();
+        Assert.Null(shell.Workspace.Session.CaptureAuthoredContent().SceneMotion);
+        Assert.False(scene.HasLightKeyframeAtCurrentFrame);
+        Assert.Equal(EditorLocalization.Text("Mda.Text.SceneTrack.DeletedLight"), scene.Status);
+
+        Assert.True(shell.Workspace.Undo());
+        var restoredLight = SceneMotion(shell);
+        Assert.Equal(new Vector3(0.8f, 0.3f, 0.2f), Assert.Single(restoredLight.LightKeyframes).Color);
+        Assert.Single(restoredLight.BoneKeyframes);
+        Assert.Single(restoredLight.MorphKeyframes);
+        Assert.Single(restoredLight.IkKeyframes);
+        Assert.True(shell.Workspace.Redo());
+        Assert.Null(shell.Workspace.Session.CaptureAuthoredContent().SceneMotion);
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task DeletingAllPmmLightKeyframesClearsPmmControlsLightForExportReopenAndAtomicUndoRedo() => await session.Dispatch(async () =>
+    {
+        var frame0Color = new Vector3(0.9f, 0.2f, 0.1f);
+        var frame0Dir = new Vector3(0.8f, -0.4f, 0.2f);
+        var frame10Color = new Vector3(0.1f, 0.8f, 0.3f);
+        var frame10Dir = new Vector3(-0.7f, -0.5f, 0.4f);
+        var neutralLight = new PmmLightPose(new(0.6f), new(-0.5f, -1f, 0.5f));
+        var animatedLight = new PmmLight
+        {
+            Color = frame0Color,
+            Direction = frame0Dir,
+            InitialKeyframe = new() { ObjectIndex = 0, RecordIndex = 0, PreviousIndex = 0, NextIndex = 1, Frame = 0, Color = frame0Color, Direction = frame0Dir },
+            Keyframes = [new() { ObjectIndex = 1, RecordIndex = 1, PreviousIndex = 0, NextIndex = 0, Frame = 10, Color = frame10Color, Direction = frame10Dir }]
+        };
+
+        using var shell = new EditorShellViewModel();
+        using var candidate = CreatePmmCameraParentCandidate(animatedLight);
+        shell.Workspace.Adopt(candidate);
+        var scene = shell.SceneInspector;
+
+        // Sanity check: imported PMM carries both frame 0 and frame 10 light keyframes plus camera parents.
+        Assert.Equal(new uint[] { 0, 10 }, SceneMotion(shell).LightKeyframes.Select(k => k.Frame));
+        Assert.Equal(0, shell.Workspace.Session!.PmmControls!.CameraParentAt(0)!.BoneIndex);
+        Assert.Equal(1, shell.Workspace.Session.PmmControls.CameraParentAt(5)!.BoneIndex);
+
+        // Step 1: delete non-zero light keyframe at frame 10 (frame 0 still remains -> normal PMM export writes frame 0).
+        shell.SceneSelectionIndex = 2;
+        shell.CurrentFrame = 10;
+        await scene.DeleteLightKeyframeAsync();
+        Assert.Equal(new uint[] { 0 }, SceneMotion(shell).LightKeyframes.Select(k => k.Frame));
+        var partialExport = shell.Workspace.Session.ExportPmm();
+        Assert.Empty(partialExport.Light.Keyframes);
+        Assert.Equal(frame0Color, partialExport.Light.InitialKeyframe.Color);
+        Assert.Equal(frame0Dir, partialExport.Light.InitialKeyframe.Direction);
+
+        // Keep an unrelated unregistered camera draft at frame 0 to verify clearing PmmControls light never discards it.
+        shell.CurrentFrame = 0;
+        shell.SceneSelectionIndex = 1;
+        scene.CameraCenterX = 77m;
+        Assert.True(scene.HasCameraDraft);
+
+        // Step 2: delete final light keyframe at frame 0 -> PmmControls light is atomically cleared in the same Edit.
+        shell.SceneSelectionIndex = 2;
+        await scene.DeleteLightKeyframeAsync();
+        Assert.Empty(SceneMotion(shell).LightKeyframes);
+        Assert.True(scene.HasCameraDraft);
+        Assert.Equal(77m, scene.CameraCenterX);
+        Assert.Equal(0, shell.Workspace.Session.PmmControls!.CameraParentAt(0)!.BoneIndex);
+        Assert.Equal(1, shell.Workspace.Session.PmmControls.CameraParentAt(5)!.BoneIndex);
+
+        // Export via PmmSessionExporter (Session.ExportPmm), round-trip through PMM binary bytes, and reopen.
+        var exportedAfterClear = shell.Workspace.Session.ExportPmm();
+        byte[] exportedBytes = PmmWriter.ToBytes(exportedAfterClear);
+        var reread = PmmReader.Read(new MemoryStream(exportedBytes), new() { AnsiCodePage = exportedAfterClear.AnsiCodePage });
+        Assert.Empty(reread.Light.Keyframes);
+        Assert.Equal(neutralLight.Color, reread.Light.InitialKeyframe.Color);
+        Assert.Equal(neutralLight.Direction, reread.Light.InitialKeyframe.Direction);
+        Assert.Equal(neutralLight.Color, reread.Light.Color);
+        Assert.Equal(neutralLight.Direction, reread.Light.Direction);
+
+        using var reopenedShell = new EditorShellViewModel();
+        using var reopenedCandidate = CreatePmmCandidateFromDocument(reread);
+        reopenedShell.Workspace.Adopt(reopenedCandidate);
+        var reopenedTracks = new PmmSceneTracks(reopenedShell.Workspace.Session!.PmmControls!.ExportDocument());
+        Assert.Equal(neutralLight, reopenedTracks.LightAt(0));
+        Assert.Equal(neutralLight, reopenedTracks.LightAt(10));
+        var reopenedLightKey = Assert.Single(SceneMotion(reopenedShell).LightKeyframes);
+        Assert.Equal(0u, reopenedLightKey.Frame);
+        Assert.Equal(neutralLight.Color, reopenedLightKey.Color);
+        Assert.Equal(neutralLight.Direction, reopenedLightKey.Direction);
+        Assert.Equal(0, reopenedShell.Workspace.Session.PmmControls.CameraParentAt(0)!.BoneIndex);
+        Assert.Equal(1, reopenedShell.Workspace.Session.PmmControls.CameraParentAt(5)!.BoneIndex);
+
+        // Step 3: single-step Undo restores frame 0 light keyframe and PMM export consistency in one step.
+        Assert.True(shell.Workspace.Undo());
+        var afterUndo1Key = Assert.Single(SceneMotion(shell).LightKeyframes);
+        Assert.Equal(0u, afterUndo1Key.Frame);
+        Assert.Equal(frame0Color, afterUndo1Key.Color);
+        var exportedAfterUndo1 = shell.Workspace.Session.ExportPmm();
+        Assert.Empty(exportedAfterUndo1.Light.Keyframes);
+        Assert.Equal(frame0Color, exportedAfterUndo1.Light.InitialKeyframe.Color);
+        Assert.Equal(frame0Dir, exportedAfterUndo1.Light.InitialKeyframe.Direction);
+
+        // Second Undo restores frame 10 light keyframe as well; PMM export again matches both frame 0 and frame 10.
+        Assert.True(shell.Workspace.Undo());
+        Assert.Equal(new uint[] { 0, 10 }, SceneMotion(shell).LightKeyframes.Select(k => k.Frame));
+        var exportedAfterUndo2 = shell.Workspace.Session.ExportPmm();
+        Assert.Equal(frame0Color, exportedAfterUndo2.Light.InitialKeyframe.Color);
+        var exportedFrame10 = Assert.Single(exportedAfterUndo2.Light.Keyframes);
+        Assert.Equal(10, exportedFrame10.Frame);
+        Assert.Equal(frame10Color, exportedFrame10.Color);
+        Assert.Equal(frame10Dir, exportedFrame10.Direction);
+
+        // Redo twice re-clears the light track and PmmControls light cleanly.
+        Assert.True(shell.Workspace.Redo());
+        Assert.True(shell.Workspace.Redo());
+        Assert.Empty(SceneMotion(shell).LightKeyframes);
+        var exportedAfterRedo = shell.Workspace.Session.ExportPmm();
+        Assert.Empty(exportedAfterRedo.Light.Keyframes);
+        Assert.Equal(neutralLight.Color, exportedAfterRedo.Light.InitialKeyframe.Color);
+
+        // Step 4: clearing all scene tracks (including multi-keyframe light track) in one atomic commit -> SceneMotion == null,
+        // PMM export still does not resurrect old light keyframes, and single-step Undo restores both frame 0 and frame 10.
+        using var batchShell = new EditorShellViewModel();
+        using var batchCandidate = CreatePmmCameraParentCandidate(animatedLight);
+        batchShell.Workspace.Adopt(batchCandidate);
+        batchShell.Workspace.CommitSceneMotion(new VmdMotion());
+        Assert.Null(batchShell.Workspace.Session!.CaptureAuthoredContent().SceneMotion);
+        var batchExport = batchShell.Workspace.Session.ExportPmm();
+        Assert.Empty(batchExport.Light.Keyframes);
+        Assert.Equal(neutralLight.Color, batchExport.Light.InitialKeyframe.Color);
+        Assert.Equal(neutralLight.Direction, batchExport.Light.InitialKeyframe.Direction);
+
+        Assert.True(batchShell.Workspace.Undo());
+        Assert.Equal(new uint[] { 0, 10 }, SceneMotion(batchShell).LightKeyframes.Select(k => k.Frame));
+        var batchUndoExport = batchShell.Workspace.Session.ExportPmm();
+        Assert.Equal(frame0Color, batchUndoExport.Light.InitialKeyframe.Color);
+        Assert.Equal(10, Assert.Single(batchUndoExport.Light.Keyframes).Frame);
+        Assert.Equal(frame10Color, batchUndoExport.Light.Keyframes[0].Color);
+        return true;
+    }, Token);
+
+    private static EditorPmmCandidate CreatePmmCameraParentCandidate(PmmLight? light = null)
     {
         byte[] boneCurve = Enumerable.Repeat(new byte[] { 20, 20, 107, 107 }, 4).SelectMany(x => x).ToArray();
         byte[] linearCamera = Enumerable.Repeat(new byte[] { 20, 20, 107, 107 }, 6).SelectMany(x => x).ToArray();
@@ -696,8 +888,8 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
         var rawDoc = new PmmDocument
         {
             AnsiCodePage = 932, PanelStates = new byte[7], Models = [source], OutputWidth = 96, OutputHeight = 72, CameraFov = 45,
-            Light = new() { Color = Vector3.One, Direction = -Vector3.UnitY, InitialKeyframe = new() { Color = Vector3.One, Direction = -Vector3.UnitY } },
-            Settings = new() { CameraLookAtModelIndex = 0, CameraLookAtBoneIndex = 0, EdgeColorRgb = new int[3], UnknownMatrix = new byte[64], PreferredFps = 30 },
+            Light = light ?? new() { Color = Vector3.One, Direction = -Vector3.UnitY, InitialKeyframe = new() { Color = Vector3.One, Direction = -Vector3.UnitY } },
+            Settings = new() { CameraLookAtModelIndex = 0, CameraLookAtBoneIndex = 0, EdgeColorRgb = new int[3], UnknownMatrix = new byte[64], PreferredFps = 30, GroundShadowShown = true },
             Camera = new()
             {
                 Position = new(0, 0, -4), LookAt = new(0, 0, -4), Perspective = true,
@@ -710,6 +902,11 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
             }
         };
         var document = PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(rawDoc)), new() { AnsiCodePage = rawDoc.AnsiCodePage });
+        return CreatePmmCandidateFromDocument(document);
+    }
+
+    private static EditorPmmCandidate CreatePmmCandidateFromDocument(PmmDocument document)
+    {
         var parsedSource = document.Models[0];
         var model = new PmxModel
         {

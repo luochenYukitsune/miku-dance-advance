@@ -220,6 +220,51 @@ public sealed partial class ScenePmmCameraParentTests : IDisposable
         Assert.Equal("renamed", second.ExportPmm().Models.Single(m => m.Index == 7).Name.Value);
     }
 
+    [Fact]
+    public void WithoutLightTrackClearsRetainedPmmLightAnimationWhilePreservingCameraParentsAndOrigin()
+    {
+        var f = Fixture();
+        var animatedLightDoc = f.Controls.ExportDocument();
+        var withAnimatedLight = new PmmDocument
+        {
+            Version = animatedLightDoc.Version, AnsiCodePage = animatedLightDoc.AnsiCodePage, HeaderBytes = animatedLightDoc.HeaderBytes,
+            OutputWidth = animatedLightDoc.OutputWidth, OutputHeight = animatedLightDoc.OutputHeight, TimelineWidth = animatedLightDoc.TimelineWidth,
+            CameraFov = animatedLightDoc.CameraFov, PanelStates = animatedLightDoc.PanelStates, SelectedModelIndex = animatedLightDoc.SelectedModelIndex,
+            Models = animatedLightDoc.Models, V1ModelNames = animatedLightDoc.V1ModelNames, Camera = animatedLightDoc.Camera,
+            Light = new PmmLight
+            {
+                Color = new(0.9f, 0.2f, 0.1f), Direction = new(0.8f, -0.4f, 0.2f),
+                InitialKeyframe = new() { ObjectIndex = 0, RecordIndex = 0, PreviousIndex = 0, NextIndex = 1, Frame = 0, Color = new(0.9f, 0.2f, 0.1f), Direction = new(0.8f, -0.4f, 0.2f) },
+                Keyframes = [new() { ObjectIndex = 1, RecordIndex = 1, PreviousIndex = 0, NextIndex = 0, Frame = 10, Color = new(0.1f, 0.8f, 0.3f), Direction = new(-0.7f, -0.5f, 0.4f) }]
+            },
+            SelectedAccessoryIndex = animatedLightDoc.SelectedAccessoryIndex, AccessoryHorizontalScroll = animatedLightDoc.AccessoryHorizontalScroll,
+            AccessoryNames = animatedLightDoc.AccessoryNames, Accessories = animatedLightDoc.Accessories, CurrentFrame = animatedLightDoc.CurrentFrame,
+            Settings = animatedLightDoc.Settings, Gravity = animatedLightDoc.Gravity, SelfShadow = animatedLightDoc.SelfShadow,
+            UnknownTail = animatedLightDoc.UnknownTail, Diagnostics = animatedLightDoc.Diagnostics
+        };
+        var controls = ScenePmmControlState.Create(withAnimatedLight, f.Sources);
+        var cleared = controls.WithoutLightTrack();
+        Assert.Equal(controls.OriginSha256, cleared.OriginSha256);
+        Assert.Same(cleared, cleared.WithoutLightTrack());
+        Assert.Equal(controls.CameraParentAt(0), cleared.CameraParentAt(0));
+        Assert.Equal(controls.CameraParentAt(5), cleared.CameraParentAt(5));
+        var clearedDoc = cleared.ExportDocument();
+        Assert.Empty(clearedDoc.Light.Keyframes);
+        Assert.Equal(new Vector3(0.6f), clearedDoc.Light.InitialKeyframe.Color);
+        Assert.Equal(new Vector3(-0.5f, -1f, 0.5f), clearedDoc.Light.InitialKeyframe.Direction);
+        Assert.Equal(new Vector3(0.6f), clearedDoc.Light.Color);
+        Assert.Equal(new Vector3(-0.5f, -1f, 0.5f), clearedDoc.Light.Direction);
+        Assert.Throws<ArgumentOutOfRangeException>(() => controls.WithoutLightTrack(new PmmLightPose(new(float.NaN, 0, 0), -Vector3.UnitY)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => controls.WithoutLightTrack(new PmmLightPose(Vector3.One, new(0, float.PositiveInfinity, 0))));
+
+        foreach (var item in f.Layout.Objects.ToArray()) f.Layout.SetTransform(item.Id, Vector3.Zero, Quaternion.Identity, 1);
+        using var session = new SceneAnimationSession(f.Layout.Objects, f.Motions, NoPhysics, pmmControls: cleared, sceneMotion: f.Scene, cancellationToken: Token);
+        var exported = PmmSessionExporter.Export(session);
+        Assert.Empty(exported.Light.Keyframes);
+        Assert.Equal(new Vector3(0.6f), exported.Light.InitialKeyframe.Color);
+        Assert.Equal(new Vector3(-0.5f, -1f, 0.5f), exported.Light.InitialKeyframe.Direction);
+    }
+
     private (SceneCompositionEditor Layout, SceneActorMotion[] Motions, ScenePmmActorSource[] Sources,
         ScenePmmControlState Controls, SceneMotionAsset Scene) Fixture(string? displayName = null, PmmString? alias = null)
     {

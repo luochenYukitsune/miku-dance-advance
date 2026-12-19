@@ -261,8 +261,26 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
             Changed(nameof(CameraParentObject)); Changed(nameof(CameraParentBone));
             return;
         }
+        var previousControls = pmmControls;
         pmmControls = controls;
+        if (committingTrack is SceneTrackKind.Light or SceneTrackKind.SelfShadow
+            || (cameraDraft && previousControls is not null && controls is not null
+                && SameCameraParentAtCurrentFrame(previousControls, controls)))
+        {
+            Changed(nameof(CameraParentObject)); Changed(nameof(CameraParentBone));
+            return;
+        }
         contextRevision++; LoadCamera(); DraftChanged();
+    }
+
+    private bool SameCameraParentAtCurrentFrame(ScenePmmControlState previous, ScenePmmControlState next)
+    {
+        var a = previous.CameraAt(CurrentFrame);
+        var b = next.CameraAt(CurrentFrame);
+        return a.ParentModelIndex == b.ParentModelIndex
+            && a.ParentBoneIndex == b.ParentBoneIndex
+            && a.IgnoreParentRotation == b.IgnoreParentRotation
+            && previous.CameraParentAt(CurrentFrame) == next.CameraParentAt(CurrentFrame);
     }
 
     /// <summary>Refresh after import, project transaction, Undo or Redo. Identical snapshots retain drafts.</summary>

@@ -4,12 +4,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Numerics;
 using Yukiori.Formats;
 
 namespace Yukiori.Application;
 
 public sealed partial class ScenePmmControlState
 {
+    private static readonly PmmLightPose DefaultLightPose = new(new(.6f), new(-.5f, -1, .5f));
     /// <summary>Registers the explicit parent-local editor camera with its original target in one immutable candidate.
     /// The project owner must publish the matching scene VMD in the same Edit transaction.</summary>
     public ScenePmmControlState WithCameraParent(uint frame, PmmCameraPose pose)
@@ -75,6 +77,43 @@ public sealed partial class ScenePmmControlState
             source.Camera.Perspective, source.CameraFov, source.CurrentFrame, source.Settings);
     }
 
+    /// <summary>Resets the retained PMM light track to a single neutral frame-0 default record so
+    /// clearing all authored light keyframes does not resurrect stale PMM light animation on export.</summary>
+    public ScenePmmControlState WithoutLightTrack(PmmLightPose? fallback = null)
+    {
+        var pose = fallback ?? DefaultLightPose;
+        if (!float.IsFinite(pose.Color.X) || !float.IsFinite(pose.Color.Y) || !float.IsFinite(pose.Color.Z)
+            || !float.IsFinite(pose.Direction.X) || !float.IsFinite(pose.Direction.Y) || !float.IsFinite(pose.Direction.Z))
+            throw new ArgumentOutOfRangeException(nameof(fallback), "A PMM light pose requires finite color and direction values.");
+        var source = ExportDocument();
+        var current = source.Light;
+        if (current.Keyframes.Count == 0
+            && current.InitialKeyframe.Frame == 0
+            && current.InitialKeyframe.ObjectIndex == 0
+            && current.InitialKeyframe.RecordIndex == 0
+            && current.InitialKeyframe.PreviousIndex == 0
+            && current.InitialKeyframe.NextIndex == 0
+            && !current.InitialKeyframe.Selected
+            && current.InitialKeyframe.Color == pose.Color
+            && current.InitialKeyframe.Direction == pose.Direction
+            && current.Color == pose.Color
+            && current.Direction == pose.Direction)
+            return this;
+        var light = new PmmLight
+        {
+            Offset = current.Offset,
+            InitialKeyframe = new PmmLightKeyframe
+            {
+                Frame = 0, ObjectIndex = 0, RecordIndex = 0, PreviousIndex = 0, NextIndex = 0,
+                Color = pose.Color, Direction = pose.Direction, Selected = false
+            },
+            Keyframes = [],
+            Color = pose.Color,
+            Direction = pose.Direction,
+        };
+        return WithSceneState(source, light: light);
+    }
+
     private static PmmCameraKeyframe CloneCameraKeyframe(PmmCameraKeyframe key, int? frame = null, int? parentModelIndex = null, int? parentBoneIndex = null) => new()
     {
         Frame = frame ?? key.Frame, Distance = key.Distance, LookAt = key.LookAt, Angle = key.Angle, Fov = key.Fov,
@@ -86,9 +125,9 @@ public sealed partial class ScenePmmControlState
     private ScenePmmControlState RebuildCameraTrack(
         PmmDocument source,
         PmmCameraKeyframe[] records,
-        System.Numerics.Vector3 lookAt,
-        System.Numerics.Vector3 angle,
-        System.Numerics.Vector3 position,
+        Vector3 lookAt,
+        Vector3 angle,
+        Vector3 position,
         bool perspective,
         float cameraFov,
         int currentFrame,
@@ -105,14 +144,25 @@ public sealed partial class ScenePmmControlState
             InitialKeyframe = records[0], Keyframes = records.Skip(1).ToArray(),
             LookAt = lookAt, Angle = angle, Position = position, Perspective = perspective
         };
+        return WithSceneState(source, camera: camera, cameraFov: cameraFov, currentFrame: currentFrame, settings: settings);
+    }
+
+    private ScenePmmControlState WithSceneState(
+        PmmDocument source,
+        PmmCamera? camera = null,
+        PmmLight? light = null,
+        float? cameraFov = null,
+        int? currentFrame = null,
+        PmmSettings? settings = null)
+    {
         var result = new PmmDocument
         {
             Version = source.Version, AnsiCodePage = source.AnsiCodePage, HeaderBytes = source.HeaderBytes,
             OutputWidth = source.OutputWidth, OutputHeight = source.OutputHeight, TimelineWidth = source.TimelineWidth,
-            CameraFov = cameraFov, PanelStates = source.PanelStates, SelectedModelIndex = source.SelectedModelIndex, Models = source.Models,
-            V1ModelNames = source.V1ModelNames, Camera = camera, Light = source.Light, SelectedAccessoryIndex = source.SelectedAccessoryIndex,
+            CameraFov = cameraFov ?? source.CameraFov, PanelStates = source.PanelStates, SelectedModelIndex = source.SelectedModelIndex, Models = source.Models,
+            V1ModelNames = source.V1ModelNames, Camera = camera ?? source.Camera, Light = light ?? source.Light, SelectedAccessoryIndex = source.SelectedAccessoryIndex,
             AccessoryHorizontalScroll = source.AccessoryHorizontalScroll, AccessoryNames = source.AccessoryNames,
-            Accessories = source.Accessories, CurrentFrame = currentFrame, Settings = settings, Gravity = source.Gravity,
+            Accessories = source.Accessories, CurrentFrame = currentFrame ?? source.CurrentFrame, Settings = settings ?? source.Settings, Gravity = source.Gravity,
             SelfShadow = source.SelfShadow, ParsedLength = source.ParsedLength, BytesConsumed = source.BytesConsumed,
             UnknownTail = source.UnknownTail, Diagnostics = source.Diagnostics,
         };
