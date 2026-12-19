@@ -5,7 +5,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Yukiori.Formats;
@@ -704,20 +703,16 @@ public static partial class PmaProjectStore
         if (string.IsNullOrWhiteSpace(name) || name.Length > 256 || !name.Contains('.') || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-')))
             throw new InvalidDataException("PMA extension names must be namespaced ASCII identifiers.");
     }
-    private static bool IsHash(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    private static bool IsHash(string? value) => AssetContentFingerprint.IsValidSha256Hex(value);
     private static string Hash(Stream input, CancellationToken token, long maximum = long.MaxValue)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = new byte[64 * 1024]; long length = 0;
-        while (true)
+        if (maximum < 0) throw new InvalidDataException("PMA entry expanded beyond its declared length.");
+        var options = new AssetHashOptions
         {
-            token.ThrowIfCancellationRequested(); int count = input.Read(buffer);
-            if (count == 0) break;
-            length = checked(length + count); if (length > maximum) throw new InvalidDataException("PMA entry expanded beyond its declared length.");
-            hash.AppendData(buffer, 0, count);
-        }
-        if (maximum != long.MaxValue && length != maximum) throw new InvalidDataException("Truncated PMA resource.");
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
+            MaxBytes = Math.Max(maximum, 1),
+            ExpectedLength = maximum == long.MaxValue ? null : maximum,
+        };
+        return AssetContentHasher.Compute(input, options, token).Digest;
     }
     private static void Copy(Stream input, Stream output, CancellationToken token, long maximum = long.MaxValue)
     {
