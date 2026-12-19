@@ -135,7 +135,7 @@ public sealed partial class PmmProjectPlayback : IDisposable
         foreach(uint frame in plan.Models.SelectMany(m=>new[]{m.Source.InitialModelKeyframe}.Concat(m.Source.ModelKeyframes)).Select(k=>(uint)k.Frame).Distinct())ValidateDependencies(frame,false);
         DurationFrames=Math.Max(physicsControls.DurationFrames,Math.Max((uint)plan.CurrentFrame,Math.Max(Tracks.DurationFrames,(uint)plan.Models.Max(m=>Math.Max(m.Source.LastFrame,m.Motion.BoneKeyframes.Select(k=>(long)k.Frame).Concat(m.Motion.MorphKeyframes.Select(k=>(long)k.Frame)).Concat(m.Motion.IkKeyframes.Select(k=>(long)k.Frame)).DefaultIfEmpty(0).Max())))));
         PhysicsEnabled=plan.EffectivePhysics.Enabled;
-        try{Evaluate(CurrentFrame,0,true,true,true,true);}catch{Dispose();throw;}
+        try{Evaluate(CurrentFrame,0,true,true,true,true);}catch(Exception error){PhysicsCleanup.DisposeAfterFailure(this,error);throw;}
     }
     public OriginalFrameScene Frame=>combined??throw new InvalidOperationException("Project has not been evaluated.");
     /// <summary>Current model-world bone transform addressed by stored PMM model ID and its original bone-name table.</summary>
@@ -185,12 +185,22 @@ public sealed partial class PmmProjectPlayback : IDisposable
         {
             bool created=EnsurePmmPhysicsWorlds(CurrentFrame,IsSavedPose);
             try{PreparePmmControllers(CurrentFrame,IsSavedPose,ik,morphs);}
-            catch{if(created)DisposePmmPhysicsWorlds();throw;}
+            catch(Exception error){if(created)DisposePmmPhysicsWorldsAfterFailure(error);throw;}
         }
         PhysicsEnabled=enabled;
-        if(!enabled){DisposePmmPhysicsWorlds();foreach(var entry in entries.Values)entry.Controller?.DetachSharedPhysics();}
-        foreach(var entry in entries.Values)if(!enabled){entry.Controller?.DisableSoftBodies();entry.Controller?.DisablePhysics();}
-        if(!enabled)legacyPhysicsBackends.Clear();
+        if(!enabled)
+        {
+            var failures=new PhysicsCleanup.Failures();
+            foreach(var entry in entries.Values)
+            {
+                try{entry.Controller?.DetachSharedPhysics();}catch(Exception error){failures.Record(error);}
+                try{entry.Controller?.DisableSoftBodies();}catch(Exception error){failures.Record(error);}
+                try{entry.Controller?.DisablePhysics();}catch(Exception error){failures.Record(error);}
+            }
+            legacyPhysicsBackends.Clear();
+            DisposePmmPhysicsWorlds(ref failures);
+            failures.ThrowIfFailed();
+        }
         Reset(ik,morphs);
     }
     private void Evaluate(double frame,double elapsed,bool reset,bool ik,bool morphs,bool saved)
@@ -302,5 +312,14 @@ public sealed partial class PmmProjectPlayback : IDisposable
         return new(new(SceneSnapshot.CreateEmpty(),[]),OriginalOutlineData.Empty,
             new(Vector4.One,Matrix4x4.Identity,new(0,0,-1),30,1,false));
     }
-    public void Dispose(){if(disposed)return;disposed=true;foreach(var e in entries.Values)e.Controller?.Dispose();legacyPhysicsBackends.Clear();DisposePmmPhysicsWorlds();}
+    public void Dispose()
+    {
+        if(disposed)return;
+        disposed=true;
+        var failures=new PhysicsCleanup.Failures();
+        foreach(var e in entries.Values)failures.Dispose(e.Controller);
+        legacyPhysicsBackends.Clear();
+        DisposePmmPhysicsWorlds(ref failures);
+        failures.ThrowIfFailed();
+    }
 }

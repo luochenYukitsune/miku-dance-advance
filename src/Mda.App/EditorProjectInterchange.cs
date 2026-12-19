@@ -317,7 +317,7 @@ public static class EditorProjectInterchange
             }
             return new(session, plan, identities, diagnostics, headerOverridesRequired) { Metadata = metadata };
         }
-        catch { session.Dispose(); throw; }
+        catch (Exception error) { EditorDisposalCleanup.DisposeAfterFailure(session, error, "EditorPmmImportCleanupError"); throw; }
     }
 
     internal static EmmImportPlan CreateClassicPmmEffectsPlan(EmmDocument document, string emmPath,

@@ -305,7 +305,7 @@ public sealed partial class SceneProjectSession : IDisposable
         var provider = new ProjectPhysicsProvider(physics);
         var prepared = SceneAnimationProjectStore.Load(path, loadModel, provider, cancellationToken);
         try { return new(prepared, provider, cancellationToken); }
-        catch { prepared.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(prepared, error); throw; }
     }
     private SceneAnimationSession Prepare(Content next, double frame, CancellationToken token, SceneSnapshot? initialTextureSource = null)
     {
@@ -392,11 +392,12 @@ public sealed partial class SceneProjectSession : IDisposable
     { RequireAlive(); if (editing) throw new InvalidOperationException("A project transaction cannot be nested or evaluated while preparing."); }
     internal void RequireDisposalAllowed()
     { if (editing) throw new InvalidOperationException("Cannot dispose the owner inside its edit transaction."); }
+    public bool IsEditing => editing;
     public bool IsDisposed => disposed;
     public void Dispose()
     {
         if (disposed) return;
         RequireDisposalAllowed();
-        disposed = true; stateEpoch++; animation.Dispose(); undo.Clear(); redo.Clear();
+        disposed = true; stateEpoch++; undo.Clear(); redo.Clear(); animation.Dispose();
     }
 }

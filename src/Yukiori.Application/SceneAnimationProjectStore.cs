@@ -370,7 +370,7 @@ public static class SceneAnimationProjectStore
             cancellationToken.ThrowIfCancellationRequested();
             return new(prepared, candidate, settings, media, accessories);
         }
-        catch { candidate?.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(candidate, error); throw; }
     }
 
     internal static int ValidatePackageDocument(JsonElement project, string path, PortableModelAssets.Limits? verifyPortableAssets = null,

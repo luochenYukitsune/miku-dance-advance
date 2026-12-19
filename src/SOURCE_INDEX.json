@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-19T09:03:51.2280010Z",
+    "generatedAtUtc":  "2026-12-19T09:19:51.9106171Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  1852,
-                     "indexedCsharpAndProjectFiles":  1852,
+                     "expectedCsharpAndProjectFiles":  1855,
+                     "indexedCsharpAndProjectFiles":  1855,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  877,
-                     "testCsharpAndProjectFiles":  956,
+                     "srcCsharpAndProjectFiles":  878,
+                     "testCsharpAndProjectFiles":  958,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -222,7 +222,7 @@
                                                    ],
                          "purpose":  "Avalonia/MVVM、视口/导入/播放/镜头/截图和当前光源/Demo编排",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  265,
+                         "sourceAndProjectFileCount":  266,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -252,7 +252,7 @@
                                                    ],
                          "purpose":  "跨模块核心、物理、效果、D3D12 GPU、App和集成测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  590,
+                         "sourceAndProjectFileCount":  591,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Animation/Yukiori.Animation.csproj",
@@ -305,7 +305,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  186,
+                         "sourceAndProjectFileCount":  187,
                          "projectReferences":  [
                                                    "src/Yukiori.Application/Yukiori.Application.csproj",
                                                    "src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj"
@@ -1433,8 +1433,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  15862,
-                      "sha256":  "1ef78b31bc8e2be3db6809c13daf7beb3ed16b1a7d308cfad45090d10c31283d",
+                      "bytes":  15903,
+                      "sha256":  "3ee12cf12da600795f22269136f9a7169431be5e7a8ef14ebfe673d83e5fb0fd",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -1838,6 +1838,19 @@
                       "kind":  "csharp",
                       "bytes":  4307,
                       "sha256":  "b547e2bf437844c14b9421d5c4f6a9a59a5364a7ae3f0dfdbad069218cda9e76",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Mda.App/EditorDisposalCleanup.cs",
+                      "project":  "Mda.App",
+                      "role":  "product",
+                      "productModule":  "GUI",
+                      "relatedProductModules":  [
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  2320,
+                      "sha256":  "4af58f84a5737a9f867cbe59b2634c0e7c81eb91ee3bf9ffb6ec1398268b5f2a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -2863,8 +2876,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  36337,
-                      "sha256":  "8c12ca2da4c59d408e611df09faf9927dfc3ecc82c9b98f0e487beadedc7c867",
+                      "bytes":  36426,
+                      "sha256":  "0d31d850fd2d5a902bfd9185c135152ee05b337a13bb81de63a80b3fa1a09fb8",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -2928,8 +2941,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  64429,
-                      "sha256":  "754068c6866eada67557f9861b513e0d26f0f3db54718d55f531fe48f93255e0",
+                      "bytes":  65731,
+                      "sha256":  "b2de7b10cfdbe67211baf58aef2e38f9eaf2634fac72968a56715ed63489649c",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3097,8 +3110,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  41653,
-                      "sha256":  "65368862b940fdad490275504e299164180de741272c73765a986a9e9230f190",
+                      "bytes":  41702,
+                      "sha256":  "e0b2e92000e4ad6ff37ac6a26ea8ab04fe768e388ee7f8f9ba90d3c3ca3ef8c3",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -3344,8 +3357,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  26181,
-                      "sha256":  "84657b4100bf500587ca4fd694436dfb1d09453b9997d3b3a1959cea5f03f618",
+                      "bytes":  26406,
+                      "sha256":  "e62b67a38c868b2e2708928c79c9db35890b5a99f92cd1facb7983e1959ce4b2",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -5928,8 +5941,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  15304,
-                      "sha256":  "ffd0bed7dc61f49bf5c05df72308f2197fcd8a431e412d4e6d1dc75d45bd03cf",
+                      "bytes":  15487,
+                      "sha256":  "309518fff64daf336104d386e5a68ff56489dfc817c2e94dfe8c1b546aedae93",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6071,8 +6084,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  6247,
-                      "sha256":  "708707ac3d02648786f5cdd9a20105c9e33892e002bd286a8c75657cafffe07c",
+                      "bytes":  6321,
+                      "sha256":  "f7c5e140282f3cc775e8671865a1b2de061039802569959c9b35688bb48c56c5",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6539,8 +6552,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  22356,
-                      "sha256":  "b4b3aa6a606a9ba87be1d29773e3d29f95fa8cddf3b55431cc88a9b51c1f6424",
+                      "bytes":  22922,
+                      "sha256":  "ebff28d03f81e38e55fe8b8fb93924efe326f920d7fd59bfbf91f560aa3846d0",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -6565,8 +6578,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  22001,
-                      "sha256":  "9c3b657527eac5e6144225d9846593322f44b8aed678d2c58c21239c4354d384",
+                      "bytes":  22725,
+                      "sha256":  "e76f7e46643abe3d33638dbab477f3a36012c2272d6be34876a25e65417aec3e",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -6916,8 +6929,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  47690,
-                      "sha256":  "d31d97a76b32c1804405625d06832005d07eae441bc46dfac1037c32d5394ff9",
+                      "bytes":  47740,
+                      "sha256":  "6f4c8eb91ce9f6f633c698e9560252df2f4b46f9e3ab6de4e21505bb8fefc3db",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -7111,8 +7124,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  27457,
-                      "sha256":  "4fa30ece3d0964de013b8d6933fd383e6fb75c5bd82433aea3d78e9d8f29637e",
+                      "bytes":  27569,
+                      "sha256":  "e6e359bbe7ac645830e0d0aa836b2b4201f35e67e6b99362c0093754872dfe1f",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -7124,8 +7137,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  71871,
-                      "sha256":  "3c4cafee0c71dac10932e6680b837ee2c11d5a9bc50d3b247caa2a3ecde6fe8a",
+                      "bytes":  72694,
+                      "sha256":  "364d882f2196ba79ea60952ab21dbb0bd113278af5a90983edca65b74da3b8ff",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -7280,8 +7293,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  14625,
-                      "sha256":  "12ce2b24550ce9ea619d050240976d6de6bda207d743820b0ee4b60872f90e8a",
+                      "bytes":  14687,
+                      "sha256":  "5ce4ce268011621acf0e3df997feba330019729c63509efab671bc32d4ef3f8a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -7410,8 +7423,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  23910,
-                      "sha256":  "402b109b4f9730052fb741339cf9523cf0c009cf70b4a0eb5445cbd461564b06",
+                      "bytes":  23999,
+                      "sha256":  "7333a162b6e2175debdf32a2ae3e168b95c65467d547aa4db8db1877ce2559e3",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -9451,8 +9464,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  25598,
-                      "sha256":  "08e6f0e66c32ece8d871ccd2939083fc2ba168f019b0f42ca44d60c84c691eb1",
+                      "bytes":  25992,
+                      "sha256":  "f1712cf22aec13150b56265d2b10c29907527ba8bc2cfcc32020e48c89937ef3",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -9516,8 +9529,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  35025,
-                      "sha256":  "65e2180ce5570afb7bc2df40e5bdc5a618a422082aebb345435afab577ce8f23",
+                      "bytes":  35269,
+                      "sha256":  "3b3110d4ffd80578190d896b820b60389b51bc5e290b104f682a6180fe93a61f",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -14859,6 +14872,22 @@
                       "kind":  "csharp",
                       "bytes":  32698,
                       "sha256":  "cb3083c1590b5413ed58d08f5a45451d66850e6155275b2392682ca68fb8c5ea",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Mda.Integration.Tests/Editor/EditorWorkspaceDisposalAggregationTests.cs",
+                      "project":  "Mda.Integration.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心",
+                                                    "现代渲染引擎",
+                                                    "传统渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  12778,
+                      "sha256":  "891fd79c7cd1ef885a158cedd7c3fe2d9fb6c3c15aeb86e8b36a70feab0f6e48",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -24011,6 +24040,19 @@
                       "kind":  "csharp",
                       "bytes":  6596,
                       "sha256":  "9a80f148261435b48b1427140509c4ec24050fcd58f440e9dba0696cedf9418f",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Application.Tests/MultiResourceDisposalAggregationTests.cs",
+                      "project":  "Yukiori.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  35296,
+                      "sha256":  "20099b4a1fc6315bf634befcdf59bbb7c8ed88b34060361cdfc4b6afc86ea195",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {

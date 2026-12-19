@@ -376,7 +376,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
                 candidate.DeferVertexSkinningToRenderer = true;
             IEditorProjectMetadata? metadata;
             try { metadata = PrepareInitialModelMetadata(candidate); }
-            catch { candidate.Dispose(); throw; }
+            catch (Exception error) { EditorDisposalCleanup.DisposeAfterFailure(candidate, error, "EditorAddModelCleanupError"); throw; }
             var beforeMetadata = ProjectMetadata;
             Session = candidate; ProjectMetadata = metadata;
             standaloneSessions.Add(Session);
@@ -1137,8 +1137,18 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         cts?.Dispose();
     }
 
+    private void RequireCloseAllowed()
+    {
+        foreach (var retained in standaloneSessions)
+            if (retained.IsEditing)
+                throw new InvalidOperationException("Cannot dispose the owner inside its edit transaction.");
+        if (package?.Session.IsEditing == true || Session?.IsEditing == true)
+            throw new InvalidOperationException("Cannot dispose the owner inside its edit transaction.");
+    }
+
     private void CloseContent()
     {
+        RequireCloseAllowed();
         Guid closingDocId;
         bool hadOpenDocument;
         lock (dirtySync)
@@ -1149,12 +1159,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             hadOpenDocument = Session is not null || package is not null;
         }
         CancelShaderPrewarm(wait: false);
+        var toDispose = new List<IDisposable>();
         foreach (var retained in standaloneSessions)
-            if (!ReferenceEquals(retained, package?.Session)) retained.Dispose();
-        if (package is not null) package.Dispose();
-        else if (Session is { } current && !standaloneSessions.Contains(current)) current.Dispose();
-        // Keep the ownership set until the current-session check, so the active standalone owner
-        // (also retained by workspace Undo) is disposed exactly once.
+            if (!ReferenceEquals(retained, package?.Session)) toDispose.Add(retained);
+        if (package is not null) toDispose.Add(package);
+        else if (Session is { } current && !standaloneSessions.Contains(current)) toDispose.Add(current);
+        // Clear all workspace ownership and state before releasing sessions so a throwing Dispose
+        // can neither leave dangling references nor skip remaining session disposals.
         standaloneSessions.Clear();
         history.Clear();
         OpenedPoseDrafts = EditorPoseDraftPackage.Empty;
@@ -1169,20 +1180,40 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         GuessMaterialRoles = true;
         lock (dirtySync) documentId = Guid.NewGuid();
         InvalidateWorkspaceSnapshot();
-        if (hadOpenDocument)
-            PluginService?.EventBus.Publish(new ProjectClosedEvent(DateTimeOffset.UtcNow, closingDocId));
+        EditorDisposalCleanup.RunAll(
+            [
+                () => EditorDisposalCleanup.DisposeAll(toDispose, "One or more workspace sessions failed to close."),
+                () =>
+                {
+                    if (hadOpenDocument)
+                        PluginService?.EventBus.Publish(new ProjectClosedEvent(DateTimeOffset.UtcNow, closingDocId));
+                },
+            ],
+            "One or more workspace sessions failed to close.");
     }
     public static string CacheDirectory => EditorUserDataPaths.Current.ProjectCacheDirectory;
     public void Dispose()
     {
         if (disposed) return;
+        RequireCloseAllowed();
         // A failed native cleanup remains owned here. Keep the workspace retryable and its
         // content alive until no detached renderer still depends on the export lifetime.
         RenderCleanup.DrainAsync().AsTask().ConfigureAwait(false).GetAwaiter().GetResult();
-        CancelShaderPrewarm(wait: true);
-        CloseContent(); CancelShaderPrewarm(wait: true);
-        PluginService?.DetachWorkspace(this);
-        pluginCoordinator.Dispose();
-        disposed = true;
+        try
+        {
+            EditorDisposalCleanup.RunAll(
+                [
+                    () => CancelShaderPrewarm(wait: true),
+                    CloseContent,
+                    () => CancelShaderPrewarm(wait: true),
+                    () => PluginService?.DetachWorkspace(this),
+                    pluginCoordinator.Dispose,
+                ],
+                "One or more workspace resources failed to dispose.");
+        }
+        finally
+        {
+            disposed = true;
+        }
     }
 }
