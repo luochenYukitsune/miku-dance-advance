@@ -40,7 +40,7 @@ public sealed class PmmAssetPathResolver
     }
 
     internal static bool IsNetworkOrDevicePath(string path)
-        => path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
+        => path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/';
 
     public PmmAssetResolution Resolve(PmmString reference, string? overridePath = null)
         => Resolve(DecodeCandidates(reference), overridePath);

@@ -72,6 +72,8 @@ public sealed class PmmAssetPathResolverTests : IDisposable
     [Theory]
     [InlineData(@"\\attacker\share\model.pmx")]
     [InlineData("//attacker/share/model.pmx")]
+    [InlineData(@"\/attacker\share\model.pmx")]
+    [InlineData(@"/\attacker/share/model.pmx")]
     [InlineData(@"\\?\C:\Windows\win.ini")]
     [InlineData(@"\\.\pipe\mda-probe")]
     public void NetworkAndDevicePathsAreSkippedWithoutProbing(string unsafePath)

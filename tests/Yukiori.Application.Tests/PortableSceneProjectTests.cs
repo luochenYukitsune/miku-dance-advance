@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Numerics;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Yukiori.Core;
@@ -343,6 +344,152 @@ public sealed class PortableSceneProjectTests : IDisposable
         var saved = PmxReader.Read(Path.Combine(bundle, "model.pmx"));
         Assert.EndsWith(".bin", saved.Textures[0]);
         Assert.Equal(new byte[] { 4, 5, 6 }, File.ReadAllBytes(Path.Combine(bundle, saved.Textures[0])));
+    }
+
+    [Fact]
+    public void UnreferencedNonBuiltinPmdToonIsBlankedAndNotCopiedOrBlockingSave()
+    {
+        string unusedExisting = Path.Combine(Source, "private.png");
+        File.WriteAllBytes(unusedExisting, [9, 8, 7, 6]);
+        var model = Pmd() with
+        {
+            HasAnimationTail = true, HasToonExtension = true, BoneDisplayFrames = [new("センター", [])],
+            Materials = [Pmd().Materials[0] with { ToonIndex = 0 }],
+            ToonTextures = ["toon01.bmp", "toon02.bmp", "private.png", "missing_unused.bmp",
+                .. Enumerable.Range(5, 6).Select(i => $"toon{i:00}.bmp")]
+        };
+        string path = Path.Combine(Source, "model.pmd");
+        File.WriteAllBytes(path, PmdWriter.ToBytes(model));
+
+        SceneProjectStore.Save(Project, Composition(path), new(), Portable, Token);
+        string bundle = Bundle();
+        using var stream = File.OpenRead(Path.Combine(bundle, "model.pmd"));
+        var saved = PmdReader.Read(stream);
+        Assert.Equal("toon01.bmp", saved.ToonTextures[0]);
+        Assert.Equal("toon02.bmp", saved.ToonTextures[1]);
+        Assert.Equal("", saved.ToonTextures[2]);
+        Assert.Equal("", saved.ToonTextures[3]);
+        Assert.Equal("toon05.bmp", saved.ToonTextures[4]);
+        foreach (string file in Directory.EnumerateFiles(bundle))
+            Assert.NotEqual(new byte[] { 9, 8, 7, 6 }, File.ReadAllBytes(file));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RedirectCheckAttributeAccessFailureFollowsMissingDependencyHandling(bool pmdCommonToon, bool ioError)
+    {
+        string targetName;
+        string modelPath;
+        if (pmdCommonToon)
+        {
+            targetName = "toon01.bmp";
+            File.WriteAllBytes(Path.Combine(Source, targetName), [1, 2, 3]);
+            var pmd = Pmd() with
+            {
+                HasAnimationTail = true, HasToonExtension = true, BoneDisplayFrames = [new("センター", [])],
+                Materials = [Pmd().Materials[0] with { ToonIndex = 0 }],
+                ToonTextures = [targetName, .. Enumerable.Range(2, 9).Select(i => $"toon{i:00}.bmp")]
+            };
+            modelPath = Path.Combine(Source, "model.pmd");
+            File.WriteAllBytes(modelPath, PmdWriter.ToBytes(pmd));
+        }
+        else
+        {
+            targetName = "paint.png";
+            modelPath = WritePmx();
+        }
+        string targetFullPath = Path.GetFullPath(Path.Combine(Source, targetName));
+        var composition = Composition(modelPath);
+        SceneProjectStore.Save(Project, composition, new(), ExternalAssets, Token);
+        byte[] previous = File.ReadAllBytes(Project);
+
+        FileAttributes FailOnTarget(string candidate)
+        {
+            if (string.Equals(Path.GetFullPath(candidate), targetFullPath, StringComparison.OrdinalIgnoreCase))
+                throw ioError ? new IOException("Simulated unreadable file attributes.") : new UnauthorizedAccessException("Simulated denied attribute read.");
+            return File.GetAttributes(candidate);
+        }
+
+        var strictOptions = SaveOptionsWithAttributes(FailOnTarget, leaveMissingEmpty: false);
+        var error = Assert.Throws<IOException>(() => SceneProjectStore.Save(Project, composition, new(), strictOptions, Token));
+        var missing = MissingModelDependencyException.Find(error);
+        Assert.NotNull(missing);
+        Assert.Equal(Path.GetFullPath(modelPath), missing.ModelPath);
+        Assert.Equal(targetName, missing.TextureReference);
+        Assert.IsType(ioError ? typeof(IOException) : typeof(UnauthorizedAccessException), missing.InnerException);
+        Assert.Equal(previous, File.ReadAllBytes(Project));
+
+        var optInOptions = SaveOptionsWithAttributes(FailOnTarget, leaveMissingEmpty: true);
+        SceneProjectStore.Save(Project, composition, new(), optInOptions, Token);
+        string bundle = Bundle();
+        if (pmdCommonToon)
+        {
+            using var stream = File.OpenRead(Path.Combine(bundle, "model.pmd"));
+            Assert.Equal("", PmdReader.Read(stream).ToonTextures[0]);
+        }
+        else
+        {
+            Assert.Equal("", PmxReader.Read(Path.Combine(bundle, "model.pmx")).Textures[0]);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ConfirmedReparsePointIsStillRejectedEvenWhenLeavingMissingDependenciesEmpty(bool pmdCommonToon)
+    {
+        string targetName;
+        string modelPath;
+        if (pmdCommonToon)
+        {
+            targetName = "toon01.bmp";
+            File.WriteAllBytes(Path.Combine(Source, targetName), [1, 2, 3]);
+            var pmd = Pmd() with
+            {
+                HasAnimationTail = true, HasToonExtension = true, BoneDisplayFrames = [new("センター", [])],
+                Materials = [Pmd().Materials[0] with { ToonIndex = 0 }],
+                ToonTextures = [targetName, .. Enumerable.Range(2, 9).Select(i => $"toon{i:00}.bmp")]
+            };
+            modelPath = Path.Combine(Source, "model.pmd");
+            File.WriteAllBytes(modelPath, PmdWriter.ToBytes(pmd));
+        }
+        else
+        {
+            targetName = "paint.png";
+            modelPath = WritePmx();
+        }
+        string targetFullPath = Path.GetFullPath(Path.Combine(Source, targetName));
+        var composition = Composition(modelPath);
+
+        FileAttributes ReportReparsePoint(string candidate)
+        {
+            if (string.Equals(Path.GetFullPath(candidate), targetFullPath, StringComparison.OrdinalIgnoreCase))
+                return FileAttributes.ReparsePoint;
+            return File.GetAttributes(candidate);
+        }
+
+        foreach (bool optIn in new[] { false, true })
+        {
+            var options = SaveOptionsWithAttributes(ReportReparsePoint, leaveMissingEmpty: optIn);
+            var error = Assert.Throws<IOException>(() => SceneProjectStore.Save(Project, composition, new(), options, Token));
+            Assert.Contains("reparse points", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Null(MissingModelDependencyException.Find(error));
+        }
+    }
+
+    private static SceneProjectSaveOptions SaveOptionsWithAttributes(Func<string, FileAttributes> getAttributes, bool leaveMissingEmpty)
+    {
+        var assembly = typeof(SceneProjectSaveOptions).Assembly;
+        var limitsType = assembly.GetType("Yukiori.Application.PortableModelAssets+Limits", throwOnError: true)!;
+        object limits = Activator.CreateInstance(limitsType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null, [256L * 1024 * 1024, 512L * 1024 * 1024, null, getAttributes], null)!;
+        var options = new SceneProjectSaveOptions { CopyModelAssets = true };
+        typeof(SceneProjectSaveOptions).GetProperty("PortableLimits", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(options, limits);
+        typeof(SceneProjectSaveOptions).GetProperty("LeaveMissingModelDependenciesEmpty", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(options, leaveMissingEmpty);
+        return options;
     }
 
     private string Bundle()

@@ -20,7 +20,7 @@ public static class PmxOriginalStyleAdapter
     {
         ArgumentNullException.ThrowIfNull(model);
         var result=new List<string>();var seen=new HashSet<int>();
-        void Add(int index) {if(index>=0&&index<model.Textures.Count&&seen.Add(index))result.Add(model.Textures[index]);}
+        void Add(int index) {if(index>=0&&index<model.Textures.Count&&seen.Add(index)&&!string.IsNullOrWhiteSpace(model.Textures[index]))result.Add(model.Textures[index]);}
         foreach(var m in model.Materials) {
             Add(m.TextureIndex);
             if(m.SphereMode!=PmxSphereMode.None)Add(m.SphereTextureIndex);
@@ -76,8 +76,9 @@ public static class PmxOriginalStyleAdapter
             if(index==-1) return null;
             if(index<0||index>=model.Textures.Count) throw new ArgumentException($"Invalid PMX {role} texture identity {index}.");
             if(loaded.TryGetValue(index,out var cached)) return cached;
-            var image=loadTexture?.Invoke(model.Textures[index]); loaded[index]=image;
-            if(image is null) diagnostics.Add($"PMX {role} '{model.Textures[index]}' not loaded; missing-image fallback.");
+            string token=model.Textures[index];
+            var image=string.IsNullOrWhiteSpace(token)?null:loadTexture?.Invoke(token); loaded[index]=image;
+            if(image is null) diagnostics.Add($"PMX {role} '{token}' not loaded; missing-image fallback.");
             return image;
         }
         int Bind(int index,string role) {

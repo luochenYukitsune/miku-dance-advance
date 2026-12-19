@@ -158,29 +158,226 @@ public sealed partial class EditorProjectPersistenceRoutingTests : IAsyncDisposa
             workspace.MaterialBindings.Add(id, profile);
             string path = files.Path("mapping.pma");
             workspace.Save(path, Token);
+            Assert.Contains(ReadPackageFiles(path), p => p.StartsWith(D3D12MaterialBindingPma.ResourcePrefix, StringComparison.OrdinalIgnoreCase));
             await Task.Run(() => workspace.Open(path, Token), Token);
             Assert.Single(workspace.MaterialBindings);
 
-            // Clearing the last mapping must omit the retained mapping index from the saved package.
+            // Clearing the last mapping must omit the retained mapping index and its orphaned resources from the saved package.
             workspace.MaterialBindings.Clear();
             string cleared = files.Path("cleared.pma");
             workspace.Save(cleared, Token);
+            Assert.DoesNotContain(ReadPackageFiles(cleared), p => p.StartsWith(D3D12MaterialBindingPma.ResourcePrefix, StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(D3D12MaterialBindingPma.ExtensionName, ReadPackageExtensions(cleared));
             await Task.Run(() => workspace.Open(cleared, Token), Token);
             Assert.Empty(workspace.MaterialBindings);
 
-            // Removing the mapped model while keeping another model must also reopen without InvalidDataException.
+            // Removing the mapped model while keeping another model must reopen without InvalidDataException and drop its resources.
             await Task.Run(() => workspace.Open(path, Token), Token);
             Guid mappedId = Assert.Single(workspace.MaterialBindings).Key;
-            files.AddModel(workspace);
+            Guid keptId = files.AddModel(workspace);
             workspace.RemoveModel(mappedId);
             Assert.Empty(workspace.MaterialBindings);
             string removed = files.Path("removed-mapped.pma");
             workspace.Save(removed, Token);
+            Assert.DoesNotContain(ReadPackageFiles(removed), p => p.StartsWith(D3D12MaterialBindingPma.ResourcePrefix, StringComparison.OrdinalIgnoreCase));
             await Task.Run(() => workspace.Open(removed, Token), Token);
             Assert.Empty(workspace.MaterialBindings);
             Assert.Single(workspace.Session!.Objects);
+
+            // Removing one of two mapped models must retain only the remaining mapping's resources.
+            await Task.Run(() => workspace.Open(path, Token), Token);
+            Guid firstId = Assert.Single(workspace.MaterialBindings).Key;
+            Guid secondId = files.AddModel(workspace);
+            var secondProfile = new D3D12MaterialBindingProfile("route.mapping.2", "Second mapping",
+                D3D12MaterialBindingLayout.Capture(workspace.Session!.Objects.Single(o => o.Id == secondId).Source).Fingerprint, []);
+            workspace.MaterialBindings.Add(secondId, secondProfile);
+            string both = files.Path("both-mapped.pma");
+            workspace.Save(both, Token);
+            await Task.Run(() => workspace.Open(both, Token), Token);
+            workspace.MaterialBindings.Remove(firstId);
+            string oneLeft = files.Path("one-mapped.pma");
+            workspace.Save(oneLeft, Token);
+            string[] remainingFiles = ReadPackageFiles(oneLeft);
+            Assert.DoesNotContain(remainingFiles, p => p.StartsWith(D3D12MaterialBindingPma.ResourcePrefix + firstId.ToString("N") + "/", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(remainingFiles, p => p.StartsWith(D3D12MaterialBindingPma.ResourcePrefix + secondId.ToString("N") + "/", StringComparison.OrdinalIgnoreCase));
+            await Task.Run(() => workspace.Open(oneLeft, Token), Token);
+            Assert.Equal(secondId, Assert.Single(workspace.MaterialBindings).Key);
             return true;
         }, Token);
+
+    [Fact]
+    public async Task SavingWithMissingTextureEmptyReopensInWorkspaceWithMissingImageFallback()
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            string modelDir = files.Path("missing-tex-model");
+            Directory.CreateDirectory(modelDir);
+            byte[] bmpA = EditorClassicToonPackageTests.Bitmap();
+            byte[] bmpB = EditorClassicToonPackageTests.Bitmap();
+            bmpB[54] = 99;
+            string missingTex = System.IO.Path.Combine(modelDir, "missing.bmp");
+            string keepTex = System.IO.Path.Combine(modelDir, "keep.bmp");
+            File.WriteAllBytes(missingTex, bmpA);
+            File.WriteAllBytes(keepTex, bmpB);
+
+            var basis = EditorRecoveryPmaIntegrationTests.Model();
+            var m0 = basis.Materials[0];
+            var twoMaterialModel = new PmxModel
+            {
+                Header = basis.Header, Name = "two-mat", EnglishName = "", Comment = "", EnglishComment = "",
+                Vertices = basis.Vertices, Faces = [basis.Faces[0], basis.Faces[0]],
+                Textures = ["missing.bmp", "keep.bmp"],
+                Materials =
+                [
+                    new() { Name = "mat-missing", EnglishName = "", Diffuse = m0.Diffuse, Specular = m0.Specular,
+                        SpecularPower = m0.SpecularPower, Ambient = m0.Ambient, DrawMode = m0.DrawMode,
+                        EdgeColor = m0.EdgeColor, EdgeSize = m0.EdgeSize, TextureIndex = 0, SphereTextureIndex = -1,
+                        SphereMode = PmxSphereMode.None, ToonMode = PmxToonMode.Common, ToonTextureIndex = 0, Memo = "", FaceVertexCount = 3 },
+                    new() { Name = "mat-keep", EnglishName = "", Diffuse = m0.Diffuse, Specular = m0.Specular,
+                        SpecularPower = m0.SpecularPower, Ambient = m0.Ambient, DrawMode = m0.DrawMode,
+                        EdgeColor = m0.EdgeColor, EdgeSize = m0.EdgeSize, TextureIndex = 1, SphereTextureIndex = -1,
+                        SphereMode = PmxSphereMode.None, ToonMode = PmxToonMode.Common, ToonTextureIndex = 0, Memo = "", FaceVertexCount = 3 }
+                ],
+                Bones = basis.Bones, Morphs = basis.Morphs, DisplayFrames = basis.DisplayFrames,
+                RigidBodies = basis.RigidBodies, Joints = basis.Joints, SoftBodies = basis.SoftBodies
+            };
+            string modelPath = System.IO.Path.Combine(modelDir, "model.pmx");
+            File.WriteAllBytes(modelPath, PmxWriter.ToBytes(twoMaterialModel));
+
+            using var modern = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("missing-modern-cache") };
+            var asset = EditorProjectWorkspace.LoadModelAssetWithLimits(modelPath, modern.Preferences.PmxMaxBytes, Token);
+            modern.AddModel(modelPath, asset, ModelRole.Character);
+            Assert.True(modern.Session!.Objects.Single().Source.Surface.Snapshot.Materials[0].DiffuseTexture >= 0);
+            Assert.True(modern.Session.Objects.Single().Source.Surface.Snapshot.Materials[1].DiffuseTexture >= 0);
+
+            string pmaPath = files.Path("missing-empty.pma");
+            modern.Save(pmaPath, Token);
+            byte[] originalBytes = File.ReadAllBytes(pmaPath);
+
+            File.Delete(missingTex);
+            var strictError = Assert.ThrowsAny<IOException>(() => modern.Save(pmaPath, Token));
+            var missing = MissingModelDependencyException.Find(strictError);
+            Assert.NotNull(missing);
+            Assert.Equal("missing.bmp", missing.TextureReference);
+            Assert.Equal(originalBytes, File.ReadAllBytes(pmaPath));
+
+            modern.Save(pmaPath, leaveMissingModelDependenciesEmpty: true, Token);
+            await Task.Run(() => modern.Open(pmaPath, Token), Token);
+            var reopenedModel = Assert.Single(modern.Motions).Model;
+            Assert.Equal("", reopenedModel.Textures[0]);
+            Assert.NotEqual("", reopenedModel.Textures[1]);
+            Assert.Equal(0, reopenedModel.Materials[0].TextureIndex);
+            var reopenedSurface = Assert.Single(modern.Session!.Objects).Source.Surface.Snapshot;
+            Assert.Equal(-1, reopenedSurface.Materials[0].DiffuseTexture);
+            Assert.True(reopenedSurface.Materials[1].DiffuseTexture >= 0);
+            Assert.Equal(EditorTextureLoader.Decode(bmpB, "keep.bmp", Token).Rgba.ToArray(),
+                reopenedSurface.Textures[reopenedSurface.Materials[1].DiffuseTexture].Rgba.ToArray());
+
+            // Also verify Classic .pmc save/reopen when an empty diffuse slot is present.
+            File.WriteAllBytes(missingTex, bmpA);
+            using var classic = files.Workspace();
+            classic.AddModel(modelPath, EditorProjectWorkspace.LoadModelAssetWithLimits(modelPath, classic.Preferences.PmxMaxBytes, Token), ModelRole.Character);
+            File.Delete(missingTex);
+            string pmcPath = files.Path("missing-empty.pmc");
+            classic.Save(pmcPath, leaveMissingModelDependenciesEmpty: true, Token);
+            await Task.Run(() => classic.Open(pmcPath, Token), Token);
+            var classicSurface = Assert.Single(classic.Session!.Objects).Source.Surface.Snapshot;
+            Assert.Equal(-1, classicSurface.Materials[0].DiffuseTexture);
+            Assert.True(classicSurface.Materials[1].DiffuseTexture >= 0);
+            return true;
+        }, Token);
+
+    [Theory]
+    [InlineData(SceneMediaKind.Audio, "secret.txt")]
+    [InlineData(SceneMediaKind.Video, "secrets.json")]
+    [InlineData(SceneMediaKind.BackgroundImage, "private.key")]
+    public async Task CreatePmmCandidateRejectsDisallowedMediaFilesEndToEnd(SceneMediaKind kind, string fileName)
+        => await dispatcher.Dispatch(() =>
+        {
+            using var files = new Fixture();
+            using var workspace = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("pmm-media-cache") };
+            files.AddModel(workspace);
+            workspace.Session!.Edit(edit =>
+            {
+                edit.Settings = edit.Settings with { Physics = edit.Settings.Physics with { Backend = ProjectPhysicsBackend.Bullet } };
+            }, Token);
+            string pmmPath = files.Path("media.pmm");
+            EditorProjectInterchange.ExportPmm(pmmPath, workspace.Session, token: Token);
+            File.WriteAllText(files.Path(fileName), "not a media file");
+
+            PmmDocument original;
+            using (var input = File.OpenRead(pmmPath))
+                original = PmmReader.Read(input);
+            var s = original.Settings;
+            var updatedSettings = new PmmSettings
+            {
+                Offset = s.Offset, HorizontalScroll = s.HorizontalScroll, HorizontalScrollThumb = s.HorizontalScrollThumb,
+                EditingMode = s.EditingMode, CameraLookMode = s.CameraLookMode, LoopEnabled = s.LoopEnabled,
+                BeginFrameEnabled = s.BeginFrameEnabled, EndFrameEnabled = s.EndFrameEnabled,
+                BeginFrame = s.BeginFrame, EndFrame = s.EndFrame,
+                AudioEnabled = kind == SceneMediaKind.Audio || s.AudioEnabled,
+                AudioPath = kind == SceneMediaKind.Audio ? new PmmString(0, fileName, []) : s.AudioPath,
+                VideoOffsetX = s.VideoOffsetX, VideoOffsetY = s.VideoOffsetY, VideoScale = s.VideoScale,
+                VideoPath = kind == SceneMediaKind.Video ? new PmmString(0, fileName, []) : s.VideoPath,
+                VideoEnabledRaw = kind == SceneMediaKind.Video ? 1 : s.VideoEnabledRaw,
+                ImageOffsetX = s.ImageOffsetX, ImageOffsetY = s.ImageOffsetY, ImageScale = s.ImageScale,
+                ImagePath = kind == SceneMediaKind.BackgroundImage ? new PmmString(0, fileName, []) : s.ImagePath,
+                ImageEnabled = kind == SceneMediaKind.BackgroundImage || s.ImageEnabled,
+                InformationShown = s.InformationShown, GridAndAxisShown = s.GridAndAxisShown,
+                GroundShadowShown = s.GroundShadowShown, PreferredFps = s.PreferredFps,
+                ScreenCaptureMode = s.ScreenCaptureMode, AccessoryIndexAfterModels = s.AccessoryIndexAfterModels,
+                GroundShadowBrightness = s.GroundShadowBrightness,
+                TranslucentGroundShadowEnabled = s.TranslucentGroundShadowEnabled,
+                PhysicsSimulationMode = s.PhysicsSimulationMode,
+                EdgeColorRgb = s.EdgeColorRgb, BlackBackgroundEnabled = s.BlackBackgroundEnabled,
+                CameraLookAtModelIndex = s.CameraLookAtModelIndex, CameraLookAtBoneIndex = s.CameraLookAtBoneIndex,
+                UnknownMatrix = s.UnknownMatrix, FollowingLookAtRaw = s.FollowingLookAtRaw,
+                UnknownBooleanRaw = s.UnknownBooleanRaw, PhysicsGroundEnabled = s.PhysicsGroundEnabled,
+                CurrentFrameText = s.CurrentFrameText, SelectionTrailerFlag = s.SelectionTrailerFlag,
+                ModelSelections = s.ModelSelections
+            };
+            var modified = new PmmDocument
+            {
+                Version = original.Version, AnsiCodePage = original.AnsiCodePage, HeaderBytes = original.HeaderBytes,
+                OutputWidth = original.OutputWidth, OutputHeight = original.OutputHeight, TimelineWidth = original.TimelineWidth,
+                CameraFov = original.CameraFov, PanelStates = original.PanelStates, SelectedModelIndex = original.SelectedModelIndex,
+                Models = original.Models, Camera = original.Camera, Light = original.Light,
+                SelectedAccessoryIndex = original.SelectedAccessoryIndex, AccessoryHorizontalScroll = original.AccessoryHorizontalScroll,
+                AccessoryNames = original.AccessoryNames, Accessories = original.Accessories, CurrentFrame = original.CurrentFrame,
+                Settings = updatedSettings, Gravity = original.Gravity, SelfShadow = original.SelfShadow, UnknownTail = original.UnknownTail
+            };
+            File.WriteAllBytes(pmmPath, PmmWriter.ToBytes(modified));
+
+            var plan = EditorProjectInterchange.PreparePmm(pmmPath, token: Token)
+                .ConfirmRoles(new Dictionary<int, ModelPurpose> { [0] = new(ModelRole.Prop) });
+            var error = Assert.Throws<InvalidDataException>(() => EditorProjectInterchange.CreatePmmCandidate(
+                plan,
+                (prepared, token) => EditorProjectWorkspace.CreateModelAsset(prepared.Model, prepared.Path, token),
+                workspace.PhysicsProviderFactory(),
+                token: Token));
+            Assert.Equal(EditorLocalization.Format("Mda.Text.Pmm.UnsupportedMediaType", fileName), error.Message);
+            return true;
+        }, Token);
+
+    private static string[] ReadPackageFiles(string packagePath)
+    {
+        using var zip = ZipFile.OpenRead(packagePath);
+        using var stream = zip.GetEntry("manifest.json")!.Open();
+        using var doc = JsonDocument.Parse(stream);
+        return doc.RootElement.GetProperty("files").EnumerateArray()
+            .Select(entry => entry.GetProperty("path").GetString()!)
+            .ToArray();
+    }
+
+    private static string[] ReadPackageExtensions(string packagePath)
+    {
+        using var zip = ZipFile.OpenRead(packagePath);
+        using var stream = zip.GetEntry("manifest.json")!.Open();
+        using var doc = JsonDocument.Parse(stream);
+        return doc.RootElement.GetProperty("optionalExtensions").EnumerateObject()
+            .Select(prop => prop.Name)
+            .ToArray();
+    }
 
     [Theory]
     [InlineData(SceneMediaKind.Audio, "bgm.wav", true)]

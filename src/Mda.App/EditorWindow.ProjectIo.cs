@@ -282,7 +282,7 @@ public partial class EditorWindow
         string message = EditorLocalization.Format("Mda.Text.Project.MissingTextureMessage",
             Path.GetFileName(missing.ModelPath), missing.TextureReference, Path.GetDirectoryName(missing.ModelPath));
         int answer = await EditorDialogs.ChooseAsync(this, EditorLocalization.Text("Mda.Text.Project.MissingTextureTitle"), message,
-            [EditorLocalization.Text("取消"), EditorLocalization.Text("Mda.Text.Project.MissingTextureSaveAnyway")]);
+            [EditorLocalization.Text("取消"), EditorLocalization.Text("Mda.Text.Project.MissingTextureSaveAnyway")], danger: 1);
         if (answer != 1 || shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade) return;
         await SaveProjectToAsync(shell, path, document, upgrade, leaveMissingModelDependenciesEmpty: true);
     }

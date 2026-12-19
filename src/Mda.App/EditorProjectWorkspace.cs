@@ -76,6 +76,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         && UpgradeSourcePath is null
         && (package is null || (package.OptionalExtensions.TryGetValue(PmaProjectStore.AutomaticExportAaExtensionName, out var value)
             && value.ValueKind == System.Text.Json.JsonValueKind.True));
+    internal IReadOnlyList<string> RetainedResourcePaths => package?.ResourcePaths ?? [];
     private readonly HashSet<Guid> portableUnbackedAccessories = [];
     private readonly object dirtySync = new();
     private long editVersion;
