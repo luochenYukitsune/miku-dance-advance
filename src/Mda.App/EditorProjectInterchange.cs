@@ -459,7 +459,7 @@ public static class EditorProjectInterchange
             // Media bytes are embedded in the project and its recovery copies. Only accept files of the
             // media type the PMM slot is for, so a crafted PMM cannot pull an arbitrary local file into a package.
             if (!IsAllowedMedia(kind, path.Path!))
-                throw new InvalidDataException(EditorLocalization.Format("Mda.Text.Pmm.UnsupportedMediaType", reference.Value));
+                throw EditorLocalization.InvalidData("Mda.Text.Pmm.UnsupportedMediaType", reference.Value);
             result.Add(new(Guid.NewGuid(), kind, SceneMediaAsset.Load(path.Path!, token), 0, enabled));
         }
         Add(source.AudioPath, SceneMediaKind.Audio, source.AudioEnabled);
