@@ -87,7 +87,8 @@ internal sealed class HistoryManifestAndIndexCodec
         if (File.Exists(manifestPath))
         {
             // Retrying the exact same checkpoint (including sequence and clock) after an index failure.
-            if (File.Exists(pending) && fs.ReadBoundedBytes(manifestPath, options.MaxManifestBytes).AsSpan().SequenceEqual(manifestBytes))
+            if (File.Exists(pending) && fs.ReadBoundedBytesIfPresent(manifestPath, options.MaxManifestBytes) is { } existing
+                && existing.AsSpan().SequenceEqual(manifestBytes))
                 return pending;
             throw new IOException("Checkpoint manifest already exists.");
         }
@@ -102,6 +103,22 @@ internal sealed class HistoryManifestAndIndexCodec
         HashSet<string>? verifiedBlobs,
         out CheckpointManifest? manifest)
     {
+        try
+        {
+            return TryLoadForRecovery(id, verifiedBlobs, out manifest);
+        }
+        catch (Exception ex) when (HistoryStoreFileSystem.IsVerificationFailure(ex))
+        {
+            manifest = null;
+            return false;
+        }
+    }
+
+    public bool TryLoadForRecovery(
+        CheckpointId id,
+        HashSet<string>? verifiedBlobs,
+        out CheckpointManifest? manifest)
+    {
         if (!TryReadManifestWithoutBlobCheck(id, out manifest) || manifest is null)
         {
             manifest = null;
@@ -110,7 +127,7 @@ internal sealed class HistoryManifestAndIndexCodec
 
         foreach (var entry in manifest.Entries)
         {
-            if (!cas.VerifyBlobIntegrity(entry.BlobSha256, entry.ByteLength, verifiedBlobs, CancellationToken.None))
+            if (!cas.VerifyStoredBlob(entry.BlobSha256, entry.ByteLength, verifiedBlobs, CancellationToken.None))
             {
                 manifest = null;
                 return false;
@@ -128,16 +145,12 @@ internal sealed class HistoryManifestAndIndexCodec
             return false;
         }
 
-        string path = fs.GetCheckpointPath(id);
+        byte[]? bytes = fs.ReadBoundedBytesIfPresent(fs.GetCheckpointPath(id), options.MaxManifestBytes);
+        if (bytes is null)
+            return false;
+
         try
         {
-            fs.EnsureSafeStorePath(path);
-            if (!File.Exists(path))
-            {
-                return false;
-            }
-
-            byte[] bytes = fs.ReadBoundedBytes(path, options.MaxManifestBytes);
             var doc = JsonSerializer.Deserialize<CheckpointDocument>(bytes, JsonOptions);
             if (doc is null
                 || doc.SchemaVersion != CheckpointManifest.CurrentSchemaVersion
@@ -222,7 +235,7 @@ internal sealed class HistoryManifestAndIndexCodec
             manifest = candidate;
             return true;
         }
-        catch (Exception ex) when (HistoryStoreFileSystem.IsRecoverableCorruptionException(ex))
+        catch (Exception ex) when (IsInvalidDocument(ex))
         {
             manifest = null;
             return false;
@@ -236,10 +249,6 @@ internal sealed class HistoryManifestAndIndexCodec
         var found = new Dictionary<CheckpointId, CheckpointManifest>();
         string checkpointsDir = fs.CheckpointsDirectory;
         fs.EnsureSafeStorePath(checkpointsDir);
-        if (!Directory.Exists(checkpointsDir))
-        {
-            return found;
-        }
 
         foreach (string filePath in Directory.EnumerateFiles(checkpointsDir, "*.json"))
         {
@@ -259,7 +268,7 @@ internal sealed class HistoryManifestAndIndexCodec
                 continue;
             }
 
-            if (TryLoadAndVerifyCheckpoint(id, verifiedBlobs, out var manifest))
+            if (TryLoadForRecovery(id, verifiedBlobs, out var manifest))
             {
                 found[id] = manifest!;
             }
@@ -274,41 +283,18 @@ internal sealed class HistoryManifestAndIndexCodec
 
     public IndexFileStamp ReadPrimaryIndexStamp(out byte[]? primaryBytes)
     {
-        primaryBytes = null;
-        string primaryIndexPath = fs.PrimaryIndexPath;
-        fs.EnsureSafeStorePath(primaryIndexPath);
-        if (!File.Exists(primaryIndexPath))
-        {
-            return IndexFileStamp.Missing;
-        }
-
-        try
-        {
-            primaryBytes = fs.ReadBoundedBytes(primaryIndexPath, options.MaxIndexBytes);
-            return ComputeIndexStamp(primaryBytes);
-        }
-        catch (Exception ex) when (HistoryStoreFileSystem.IsRecoverableCorruptionException(ex))
-        {
-            primaryBytes = null;
-            return IndexFileStamp.Unreadable;
-        }
+        primaryBytes = fs.ReadBoundedBytesIfPresent(fs.PrimaryIndexPath, options.MaxIndexBytes);
+        return primaryBytes is null ? IndexFileStamp.Missing : ComputeIndexStamp(primaryBytes);
     }
 
-    public bool TryLoadIndexDocument(string path, out StoreIndexDocument? document, out string? error)
+    public (bool Exists, StoreIndexDocument? Index) LoadBackupIfPresent(List<string> warnings)
     {
-        document = null;
-        error = null;
-        try
-        {
-            fs.EnsureSafeStorePath(path);
-            byte[] bytes = fs.ReadBoundedBytes(path, options.MaxIndexBytes);
-            return TryParseIndexDocument(bytes, out document, out error);
-        }
-        catch (Exception ex) when (HistoryStoreFileSystem.IsRecoverableCorruptionException(ex))
-        {
-            error = ex.Message;
-            return false;
-        }
+        byte[]? bytes = fs.ReadBoundedBytesIfPresent(fs.BackupIndexPath, options.MaxIndexBytes);
+        if (bytes is null)
+            return (false, null);
+        if (!TryParseIndexDocument(bytes, out var document, out string? error))
+            warnings.Add($"Backup index '{HistoryStoreFileSystem.BackupIndexFileName}' is corrupted: {error}");
+        return (true, document);
     }
 
     public static bool TryParseIndexDocument(byte[] bytes, out StoreIndexDocument? document, out string? error)
@@ -399,7 +385,7 @@ internal sealed class HistoryManifestAndIndexCodec
             document = parsed;
             return true;
         }
-        catch (Exception ex) when (HistoryStoreFileSystem.IsRecoverableCorruptionException(ex))
+        catch (Exception ex) when (IsInvalidDocument(ex))
         {
             error = ex.Message;
             return false;
@@ -411,7 +397,7 @@ internal sealed class HistoryManifestAndIndexCodec
         long newNextSequence,
         IReadOnlyDictionary<string, HistoryBranch> newBranches,
         IReadOnlyDictionary<CheckpointId, CheckpointId[]> newParents,
-        ref IndexFileStamp lastSyncedIndexStamp,
+        ref IndexFileStamp? lastSyncedIndexStamp,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -466,7 +452,10 @@ internal sealed class HistoryManifestAndIndexCodec
     }
 
     private static IndexFileStamp ComputeIndexStamp(byte[] bytes)
-        => new(true, true, bytes.Length, HistoryCasObjectStore.ComputeCanonicalBytesSha256(bytes));
+        => new(bytes.Length, HistoryCasObjectStore.ComputeCanonicalBytesSha256(bytes));
+
+    private static bool IsInvalidDocument(Exception ex)
+        => ex is InvalidDataException or JsonException or FormatException or ArgumentException or OverflowException;
 
     private static bool IsValidUtcTicks(long ticks)
         => ticks >= DateTimeOffset.MinValue.Ticks && ticks <= DateTimeOffset.MaxValue.Ticks;
@@ -531,14 +520,9 @@ internal sealed class HistoryManifestAndIndexCodec
         long UpdatedUtcTicks,
         string? Description);
 
-    internal readonly record struct IndexFileStamp(
-        bool Exists,
-        bool IsReadable,
-        long ByteLength,
-        string? ContentSha256)
+    internal readonly record struct IndexFileStamp(long ByteLength, string? ContentSha256)
     {
-        public static readonly IndexFileStamp Missing = new(false, true, 0, null);
-        public static readonly IndexFileStamp Unreadable = new(true, false, -1, null);
+        public static readonly IndexFileStamp Missing = new(0, null);
     }
 
     private sealed record CheckpointDocument(

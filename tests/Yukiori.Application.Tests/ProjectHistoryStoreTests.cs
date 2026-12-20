@@ -410,6 +410,41 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         Assert.Equal(content, reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token));
     }
 
+    [Theory]
+    [InlineData("blob-limit")]
+    [InlineData("blob-locked")]
+    [InlineData("index-locked")]
+    public void UnreadableHistoryCannotReplaceNewerHead(string fault)
+    {
+        string dir = Path.Combine(workRoot, fault);
+        var a = ProjectHistoryStore.Open(dir, new ProjectHistoryStoreOptions
+        {
+            MaxBlobBytes = fault == "blob-limit" ? 1 : 16
+        });
+        static HistoryEntryInput Entry(byte[] bytes) =>
+            HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "light/main", bytes);
+        var c1 = a.CreateCheckpoint("one", [Entry([1])], cancellationToken: Token);
+        var b = ProjectHistoryStore.Open(dir);
+        var c2 = b.CreateCheckpoint("two", [Entry([2, 3])], cancellationToken: Token);
+        string index = Path.Combine(dir, "index.json");
+        byte[] before = File.ReadAllBytes(index);
+        string? locked = fault switch
+        {
+            "blob-locked" => Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+                .Single(path => File.ReadAllBytes(path).AsSpan().SequenceEqual(new byte[] { 2, 3 })),
+            "index-locked" => index,
+            _ => null
+        };
+        using (locked is null ? null : File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.ThrowsAny<IOException>(() => a.CreateCheckpoint("three", [Entry([4])], cancellationToken: Token));
+        Assert.Equal(before, File.ReadAllBytes(index));
+        Assert.Equal(c1.Id, a.GetBranch("main").Head);
+        Assert.Equal(c2.Id, ProjectHistoryStore.Open(dir).GetBranch("main").Head);
+        var retry = locked is null ? ProjectHistoryStore.Open(dir) : a;
+        var c3 = retry.CreateCheckpoint("three", [Entry([4])], cancellationToken: Token);
+        Assert.Equal(c2.Id, Assert.Single(c3.ParentIds));
+    }
+
     [Fact]
     public void TruncatedPrimaryIndex_FallsBackToBackupIndexAndPreservesPriorCheckpoint()
     {
