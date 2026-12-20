@@ -204,6 +204,7 @@ public sealed record NeutralMeshMorph(
 }
 
 /// <summary>Declares an upstream feature that has no direct PMX equivalent so pre-write diagnostics stay complete.</summary>
+/// <remarks>When RetainedInExtensions is true, FeatureId must identify the retained, nonempty extension payload.</remarks>
 public sealed record UnmappedFeatureDescriptor(
     ConversionDiagnosticCategory Category,
     string FeatureId,
@@ -1375,11 +1376,11 @@ public static class NeutralMeshConversionCore
                 EnglishName = m.EnglishName,
                 Diffuse = m.Diffuse,
                 Specular = m.Specular,
-                SpecularPower = float.IsFinite(m.SpecularPower) ? Math.Max(0f, m.SpecularPower) : 5f,
+                SpecularPower = MaterialScalar(m.SpecularPower, 5f, nameof(m.SpecularPower), i, collector),
                 Ambient = m.Ambient,
                 DrawMode = drawMode,
                 EdgeColor = m.EdgeColor ?? new Vector4(0f, 0f, 0f, 1f),
-                EdgeSize = float.IsFinite(m.EdgeSize) ? Math.Max(0f, m.EdgeSize) : 1f,
+                EdgeSize = MaterialScalar(m.EdgeSize, 1f, nameof(m.EdgeSize), i, collector),
                 TextureIndex = m.DiffuseTextureIndex,
                 SphereTextureIndex = m.SphereTextureIndex,
                 SphereMode = m.SphereMode,
@@ -1413,6 +1414,22 @@ public static class NeutralMeshConversionCore
         }
 
         return (pmxFaces, pmxMaterials);
+    }
+
+    private static float MaterialScalar(
+        float value, float fallback, string field, int index, ConversionDiagnosticCollector collector)
+    {
+        if (float.IsFinite(value) && value >= 0f)
+            return value;
+
+        float adjusted = float.IsFinite(value) ? 0f : fallback;
+        collector.Add(
+            ConversionFidelity.Approximated,
+            ConversionDiagnosticCategory.TextureAndMaterial,
+            ConversionDiagnosticCodes.MaterialScalarAdjusted,
+            $"Materials[{index}].{field}",
+            FormattableString.Invariant($"Adjusted {field} from {value:R} to {adjusted:R} for PMX."));
+        return adjusted;
     }
 
     private static SubmeshMaterialRange[] ValidateAndOrderSubmeshes(
@@ -2195,10 +2212,11 @@ public static class NeutralMeshConversionCore
                 throw new ArgumentOutOfRangeException(nameof(unmappedFeatures), $"UnmappedFeature[{i}] has unknown category {feature.Category}.");
             if (feature.Fidelity is < ConversionFidelity.Preserved or > ConversionFidelity.Lost)
                 throw new ArgumentOutOfRangeException(nameof(unmappedFeatures), $"UnmappedFeature[{i}] has unknown fidelity {feature.Fidelity}.");
-            if (feature.RetainedInExtensions && (sourceMetadata is null || sourceMetadata.ProprietaryExtensions.Count == 0))
+            if (feature.RetainedInExtensions &&
+                (sourceMetadata is null || !sourceMetadata.TryGetExtension(feature.FeatureId, out var payload) || payload is not { ByteLength: > 0 }))
             {
                 throw new ArgumentException(
-                    $"UnmappedFeature '{feature.FeatureId}' marks RetainedInExtensions=true, but SourceMetadata has no retained proprietary extensions.",
+                    $"UnmappedFeature '{feature.FeatureId}' marks RetainedInExtensions=true, but SourceMetadata has no nonempty extension with that ID.",
                     nameof(unmappedFeatures));
             }
 
