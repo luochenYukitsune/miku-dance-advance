@@ -78,7 +78,13 @@ public sealed partial class EditorShellViewModel
     {
         mode = EditorWorkspacePresets.NormalizeMode(mode);
         if (_activeWorkspaceMode == mode) return;
+        bool restoreLighting = IsModelEditingWorkspace && IsLightInspector && IsStylePage;
         _activeWorkspaceMode = mode;
+        // The model dock replaces the inspector. Keep the light context until selection actually changes.
+        if (IsModelEditingWorkspace && IsLightingPage)
+            ShowInspectorPage(EditorInspectorPage.Style);
+        else if (restoreLighting)
+            ShowInspectorPage(EditorInspectorPage.Lighting);
         NotifyWorkspaceModeChanged(refreshMaterialSummary);
     }
 

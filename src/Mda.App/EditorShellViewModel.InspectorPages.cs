@@ -53,6 +53,8 @@ public sealed partial class EditorShellViewModel
         get => (int)inspectorPage;
         set
         {
+            if (value == (int)EditorInspectorPage.Lighting && IsModelEditingWorkspace
+                && !RequestWorkspaceMode(EditorWorkspaceMode.SceneAndRendering)) return;
             // Older recovery files and shortcuts use index zero for the former animation page.
             if (value == (int)EditorInspectorPage.Animation ||
                 (value == (int)EditorInspectorPage.Material && !SupportsModernLightingWorkspace) ||

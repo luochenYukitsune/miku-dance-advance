@@ -22,6 +22,10 @@ public partial class EditorWindow
 
     private void InitializeWorkspaces(string? workspaceLayoutPath)
     {
+        // Focus leaves the input as soon as the View menu opens, before its workspace command runs.
+        NativeLightInspector.KeepDraftOnFocusLoss = () => _shell?.IsModelEditingWorkspace == true
+            || WorkspaceModeSwitcher.IsKeyboardFocusWithin || ViewMenuItem.IsKeyboardFocusWithin
+            || WorkspaceMenuItem.IsKeyboardFocusWithin;
         bool shouldPersist = _persistPreferences || workspaceLayoutPath is not null;
         _workspaceCoordinator = new EditorWorkspaceLayoutCoordinator(
             new WorkspaceLayoutHostAdapter(this),
@@ -193,7 +197,7 @@ public partial class EditorWindow
                 window.OutlineFilter.SelectedIndex = isLightingPage ? 2 : 0;
         }
 
-        public bool TryCommitInlineLighting() => window.TryCommitInlineLighting();
+        public bool TryValidateInlineLighting() => window.NativeLightInspector.TryPrepareWorkspaceSwitch();
 
         public bool CanRefreshMaterialSummary() => Avalonia.Application.Current is not null;
 

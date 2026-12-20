@@ -18,7 +18,7 @@ internal interface IEditorWorkspaceLayoutHost
     void ApplyProgressiveDisclosure(EditorWorkspaceMode mode);
     void SyncModeControls(EditorWorkspaceMode mode);
     void ResetOutlineFilter(bool isLightingPage);
-    bool TryCommitInlineLighting();
+    bool TryValidateInlineLighting();
     bool CanRefreshMaterialSummary();
     void RefreshPostSwitchPresentation(EditorShellViewModel shell);
     void ScheduleDebouncedSave(TimeSpan delay, Action onElapsed);
@@ -129,18 +129,13 @@ internal sealed class EditorWorkspaceLayoutCoordinator
         }
 
         // Guard inline lighting edits before leaving any mode where lighting input may be invalid.
-        if (shell.InspectorPage == EditorInspectorPage.Lighting && !_host.TryCommitInlineLighting())
+        if (shell.InspectorPage == EditorInspectorPage.Lighting && !_host.TryValidateInlineLighting())
         {
             _host.SyncModeControls(shell.ActiveWorkspaceMode);
             return false;
         }
 
         CaptureLayoutIntoState(shell.ActiveWorkspaceMode);
-
-        // Entering ModelEditing replaces the right inspector tabs with the model-editing dock host;
-        // exit the lighting page cleanly after its inline input has already validated.
-        if (targetMode == EditorWorkspaceMode.ModelEditing && shell.InspectorPage == EditorInspectorPage.Lighting)
-            shell.ShowInspectorPage(EditorInspectorPage.Style);
 
         // Classic engines never expose Modern-only Material pages when switching to SceneAndRendering.
         if (targetMode == EditorWorkspaceMode.SceneAndRendering

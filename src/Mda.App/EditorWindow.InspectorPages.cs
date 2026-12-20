@@ -39,7 +39,7 @@ public partial class EditorWindow
         if (shell.InspectorPage == page) return true;
         if (shell.InspectorPage == EditorInspectorPage.Lighting && !TryCommitInlineLighting()) return false;
         shell.ShowInspectorPage(page);
-        return true;
+        return page != EditorInspectorPage.Lighting || shell.IsLightingPage;
     }
 
     /// <summary>Tab entry. The control is bound one-way: validation runs while the current page is still
@@ -126,10 +126,13 @@ public partial class EditorWindow
             }
             else if (leavingLighting)
             {
-                shell.ViewportPickedLightId = null;
                 lightController?.CancelDrag();
                 lightController?.SetParameterPreview(null);
-                if (shell.SceneSelectionIndex == 2) shell.SceneSelectionIndex = -1;
+                if (!shell.IsModelEditingWorkspace)
+                {
+                    shell.ViewportPickedLightId = null;
+                    if (shell.IsLightInspector) shell.SceneSelectionIndex = -1;
+                }
             }
             shell.RefreshInspectorPages();
             ApplyInspectorPagePresentation(shell);

@@ -153,6 +153,134 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
     }, Token);
 
     [Fact]
+    public async Task ModelWorkspaceLightingButtonOpensVisibleInspectorBeforeActivatingLightTools() => await session.Dispatch(() =>
+    {
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        var (window, shell, _) = CreateEditor();
+        try
+        {
+            Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+            Flush(window);
+            SetShellBusy(shell, true);
+            try
+            {
+                shell.ShowInspectorPage(EditorInspectorPage.Lighting);
+                Assert.Equal(EditorWorkspaceMode.ModelEditing, shell.ActiveWorkspaceMode);
+                Assert.False(shell.IsLightingPage);
+            }
+            finally { SetShellBusy(shell, false); }
+            var entry = window.FindControl<Button>("ViewportLightingButton")!;
+            Assert.True(entry.IsEffectivelyVisible);
+            Click(window, entry);
+            Assert.Equal(EditorWorkspaceMode.SceneAndRendering, shell.ActiveWorkspaceMode);
+            Assert.Equal(EditorInspectorPage.Lighting, shell.InspectorPage);
+            Assert.Equal(2, shell.SceneSelectionIndex);
+            Assert.True(window.FindControl<EditorLightInspector>("NativeLightInspector")!.IsEffectivelyVisible);
+            Assert.True(window.FindControl<Control>("LightToolsBar")!.IsEffectivelyVisible);
+            Assert.False(window.FindControl<Control>("BoneToolsContainer")!.IsEffectivelyVisible);
+        }
+        finally
+        {
+            Close(window, shell);
+            EditorLocalization.SetLanguage(previousLanguage);
+        }
+        return true;
+    }, Token);
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(true, "WorkspaceModelEditingButton")]
+    [InlineData(true, "WorkspaceModelEditingMenuItem")]
+    public async Task ModelWorkspaceLightingSwitchRetainsSelectionDraftAndUndo(bool edit, string? entry) => await session.Dispatch(() =>
+    {
+        string previousLanguage = EditorLocalization.CurrentLanguage;
+        var folder = Directory.CreateTempSubdirectory();
+        EditorWindow? window = null;
+        EditorShellViewModel? shell = null;
+        try
+        {
+            (window, shell, _) = CreateEditor(modelDirectory: folder.FullName);
+            var first = new NativeSceneLight(Guid.NewGuid(), "Key", SceneLightKind.Point, Vector3.One, Quaternion.Identity, Vector3.One);
+            var second = first with { Id = Guid.NewGuid(), Name = "Fill" };
+            var workspace = shell.Workspace;
+            workspace.EditLighting(new(new SceneLightingSnapshot([first, second])));
+            workspace.Save(Path.Combine(folder.FullName, "lights.pma"), Token);
+            Assert.False(workspace.IsDirty);
+            Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.SceneAndRendering));
+            shell.ShowInspectorPage(EditorInspectorPage.Lighting);
+            var controller = window.FindControl<EditorViewportHost>("SceneViewport")!.LightController!;
+            controller.Select(second.Id);
+            Flush(window);
+            var inspector = window.FindControl<EditorLightInspector>("NativeLightInspector")!;
+            AssertLightSelection();
+            if (edit)
+            {
+                var input = inspector.GetVisualDescendants().OfType<EditorNumericUpDown>().Single(c => c.Name == "InlineLightIntensity");
+                Assert.True(input.Focus());
+                input.Text = "3";
+                Flush(window);
+                Assert.Equal(3m, inspector.ViewModel!.SelectedLight!.Intensity);
+                Assert.Equal(3f, controller.PreviewLighting.Lights[1].Intensity);
+                Assert.False(workspace.IsDirty);
+            }
+
+            if (entry is null)
+                Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
+            else if (window.FindControl<Control>(entry) is MenuItem menu)
+            {
+                Click(window, window.FindControl<MenuItem>("ViewMenuItem")!);
+                menu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            }
+            else Click(window, window.FindControl<ToggleButton>(entry)!);
+            Flush(window);
+            Assert.Equal(EditorWorkspaceMode.ModelEditing, shell.ActiveWorkspaceMode);
+            Assert.False(inspector.IsEffectivelyVisible);
+            Assert.False(window.FindControl<Control>("LightToolsBar")!.IsEffectivelyVisible);
+            Assert.False(workspace.IsDirty);
+            AssertLightSelection();
+            Assert.Equal(second, controller.PreviewLighting.Lights[1]);
+            var recovery = inspector.CaptureRecoveryState(workspace.Session!.Lighting, shell.InspectorPage, workspace.DocumentId);
+            Assert.Equal(edit ? 3m : 1m, recovery.Lights.Single(light => light.Original.Id == second.Id).Intensity);
+
+            Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.SceneAndRendering));
+            Flush(window);
+            Assert.True(inspector.IsEffectivelyVisible);
+            AssertLightSelection();
+            Assert.Equal(edit ? 3m : 1m, inspector.ViewModel!.SelectedLight!.Intensity);
+            Assert.Equal(second, workspace.Session!.Lighting.Lights[1]);
+            Assert.False(workspace.IsDirty);
+
+            if (edit)
+            {
+                Assert.True(inspector.TryCommit());
+                Assert.Equal(second with { Intensity = 3 }, workspace.Session.Lighting.Lights[1]);
+                Assert.True(workspace.Undo());
+                Assert.Equal(second, workspace.Session.Lighting.Lights[1]);
+            }
+            Assert.True(workspace.Undo());
+            Assert.Empty(workspace.Session.Lighting.Lights);
+            Assert.True(workspace.Redo());
+            Assert.Equal(new[] { first, second }, workspace.Session.Lighting.Lights);
+
+            void AssertLightSelection()
+            {
+                Assert.Equal(2, shell.SceneSelectionIndex);
+                Assert.Equal(second.Id, shell.ViewportPickedLightId);
+                Assert.Equal(second.Id, controller.SelectedLightId);
+                Assert.Equal(second.Id, inspector.ViewModel!.SelectedLight!.Id);
+            }
+        }
+        finally
+        {
+            CloseIfCreated(window, shell);
+            EditorLocalization.SetLanguage(previousLanguage);
+            folder.Delete(recursive: true);
+        }
+        return true;
+    }, Token);
+
+    [Fact]
     public async Task LeavingSceneAndRenderingRejectsSwitchWhenInlineLightingInputIsInvalid() => await session.Dispatch(() =>
     {
         string previousLanguage = EditorLocalization.CurrentLanguage;
@@ -840,7 +968,7 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
 
             // Inline lighting rejection blocks leaving Lighting page and re-syncs controls.
             shell.ShowInspectorPage(EditorInspectorPage.Lighting);
-            host.AllowInlineLightingCommit = false;
+            host.InlineLightingIsValid = false;
             Assert.False(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
             Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
             Assert.Equal(EditorInspectorPage.Lighting, shell.InspectorPage);
@@ -848,7 +976,7 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
             Assert.Equal(0, host.ScheduledDebounceCount);
 
             // Once inline lighting validates, switching to ModelEditing exits Lighting to Style and schedules debounce.
-            host.AllowInlineLightingCommit = true;
+            host.InlineLightingIsValid = true;
             host.CurrentLayout = EditorWorkspacePresets.Animation with { LeftRailWidth = 388 };
             Assert.True(shell.RequestWorkspaceMode(EditorWorkspaceMode.ModelEditing));
             Assert.Equal(EditorWorkspaceMode.ModelEditing, shell.ActiveWorkspaceMode);
@@ -1149,7 +1277,8 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
         double width = 1480,
         double height = 940,
         string language = "zh-CN",
-        string? workspaceLayoutPath = null)
+        string? workspaceLayoutPath = null,
+        string? modelDirectory = null)
     {
         var model = MorphApplicationTests.Model(new[] { "brow", "eyes", "mouth", "other" }.Select((name, index) =>
             new PmxMorph
@@ -1164,7 +1293,8 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
         EditorWindow? window = null;
         try
         {
-            string path = Path.Combine(Path.GetTempPath(), "workspace-layout-fixture.pmx");
+            string path = Path.Combine(modelDirectory ?? Path.GetTempPath(), "workspace-layout-fixture.pmx");
+            if (modelDirectory is not null) File.WriteAllBytes(path, PmxWriter.ToBytes(model));
             Guid id = shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path, Token), ModelRole.Character);
             shell.Workspace.CommitMotion(id, new VmdMotion
             {
@@ -1280,7 +1410,7 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
 
         public double AvailableWidth { get; set; } = 1480;
         public EditorWorkspacePanelLayout CurrentLayout { get; set; } = EditorWorkspacePresets.Animation;
-        public bool AllowInlineLightingCommit { get; set; } = true;
+        public bool InlineLightingIsValid { get; set; } = true;
         public bool AllowMaterialSummaryRefresh { get; set; }
         public EditorWorkspaceMode LastSyncedMode { get; private set; }
         public int SyncModeControlsCount { get; private set; }
@@ -1300,7 +1430,7 @@ public sealed class EditorWorkspaceLayoutTests : IAsyncDisposable
             SyncModeControlsCount++;
         }
         public void ResetOutlineFilter(bool isLightingPage) => ResetOutlineFilterCount++;
-        public bool TryCommitInlineLighting() => AllowInlineLightingCommit;
+        public bool TryValidateInlineLighting() => InlineLightingIsValid;
         public bool CanRefreshMaterialSummary() => AllowMaterialSummaryRefresh;
         public void RefreshPostSwitchPresentation(EditorShellViewModel shell) { }
 
