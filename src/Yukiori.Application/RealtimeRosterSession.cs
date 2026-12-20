@@ -107,13 +107,13 @@ public sealed partial class RealtimeRosterSession : IDisposable
     }
 
     /// <summary>Remove a live non-resident member immediately, without advancing or resetting the world.</summary>
-    public void Leave(Revision source, Member member, CancellationToken cancellationToken = default) =>
+    public void Leave(Revision source, Member guest, CancellationToken cancellationToken = default) =>
         Execute(source, cancellationToken, () =>
         {
-            int index = FindMemberIndex(member);
+            int index = FindMemberIndex(guest);
             if (index <= 0)
                 throw new InvalidOperationException("Expected an active non-resident member.");
-            scene.LeaveRosterActor(member.ObjectId, cancellationToken);
+            scene.LeaveRosterActor(guest.ObjectId, cancellationToken);
             members.RemoveAt(index);
             membersSnapshot = Array.AsReadOnly(members.ToArray());
         });

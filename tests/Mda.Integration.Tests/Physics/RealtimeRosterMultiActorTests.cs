@@ -147,7 +147,7 @@ public sealed class RealtimeRosterMultiActorTests
         var bGen1 = host.Join(host.Current, b, Token);
         var memberC = host.Join(host.Current, c, Token);
         var beforeLeaveRev = host.Current;
-        host.Leave(beforeLeaveRev, bGen1, Token);
+        host.Leave(beforeLeaveRev, guest: bGen1, cancellationToken: Token);
 
         // Rejoin same ObjectId B at a new position: appends after C, creating a distinct Member generation.
         float b2Start = 300f * (float)H;
