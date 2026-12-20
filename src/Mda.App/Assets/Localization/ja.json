@@ -1280,6 +1280,7 @@
   "Mda.Text.Rights.Share": "共有パッケージを作成",
   "Mda.Text.Rights.Scope": "新しいローカル PMA にのみ保存します。非公開用は全素材を含み、共有用は残したシーンのみで、個人メモや追加拡張は含みません。",
   "Mda.Text.Rights.Saved": "コピーを保存しました。現在のプロジェクトは変更されていません。",
+  "Mda.Text.Rights.UpgradeFirst": "残したい修正を適用し、「名前を付けて保存」で新しいファイルに更新してください。その後、この画面を開き直してコピーを作成できます。",
   "Mda.Text.Rights.Stale": "プロジェクトが変更されました。素材を再確認してください。",
   "Mda.Text.Rights.Modern": "Modern の PMA プロジェクトで使用してください。",
   "Mda.Text.Rights.Failed": "操作が完了しませんでした。素材と保存先を確認してください。",

@@ -1076,6 +1076,7 @@
     "Mda.Text.Rights.Share": "Asset credit and sharing dialog - Share.",
     "Mda.Text.Rights.Scope": "Asset credit and sharing dialog - Scope.",
     "Mda.Text.Rights.Saved": "Asset credit and sharing dialog - Saved.",
+    "Mda.Text.Rights.UpgradeFirst": "Require protected Save As before exporting either kind of rights copy.",
     "Mda.Text.Rights.Stale": "Asset credit and sharing dialog - Stale.",
     "Mda.Text.Rights.Modern": "Asset credit and sharing dialog - Modern.",
     "Mda.Text.Rights.Failed": "Asset credit and sharing dialog - Failed.",

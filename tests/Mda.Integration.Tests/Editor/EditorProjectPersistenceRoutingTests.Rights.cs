@@ -226,6 +226,208 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             }
         }, Token);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RightsRequireProtectedUpgradeBeforeBothExports(bool replaced)
+        => await dispatcher.Dispatch(async () =>
+        {
+            using var files = new Fixture();
+            using var other = new Fixture();
+            using var shell = new EditorShellViewModel();
+            var workspace = shell.Workspace;
+            workspace.PackageCacheDirectory = files.Path("cache");
+            string source = Legacy(files, classic: false);
+            byte[] original = File.ReadAllBytes(source);
+            workspace.Open(source, Token);
+            var doc = workspace.DocumentId;
+            var window = new EditorWindow(false) { DataContext = shell };
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            viewport.IsSuspended = true;
+            viewport.IsVisible = false;
+            string output = Directory.CreateDirectory(files.Path("exports")).FullName;
+            string active = Path.Combine(output, "active.pma");
+            string? target = active;
+            int picks = 0;
+            string claimed = Path.Combine(output, "claimed.pma");
+            window.SaveFilePickerOverride = _ =>
+            {
+                picks++;
+                if (target == claimed && !File.Exists(claimed)) File.WriteAllBytes(claimed, original);
+                return Task.FromResult<string?>(target);
+            };
+            try
+            {
+                window.Show();
+                var dialog = OpenRights(window);
+                Field<TextBox>(dialog, "Authors").Text = "Revision";
+                if (replaced) File.Copy(Legacy(other, classic: false), source, overwrite: true);
+                byte[] current = File.ReadAllBytes(source);
+                Assert.Equal(replaced, !original.SequenceEqual(current));
+                string message = EditorLocalization.Text("Mda.Text.Rights.UpgradeFirst");
+                foreach (string operation in new[] { "Private", "Share" })
+                {
+                    Click(dialog, operation);
+                    Assert.Equal(message, Field<TextBlock>(dialog, "Status").Text);
+                    Assert.Equal("Revision", Field<TextBox>(dialog, "Authors").Text);
+                }
+                Assert.Equal(0, picks);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(output));
+                Assert.Equal(current, File.ReadAllBytes(source));
+                Assert.Equal(doc, workspace.DocumentId);
+                Assert.True(workspace.NeedsUpgradeCopy);
+                Assert.True(workspace.IsDirty);
+                Assert.Null(workspace.ProjectPath);
+                Click(dialog, "Apply");
+                Assert.Empty(window.OwnedWindows);
+                var review = workspace.InspectRights(token: Token);
+                Assert.Contains(review.Records, item => item.Authors.Contains("Revision"));
+                foreach (var mode in new[] { SaveAudienceMode.PrivateComplete, SaveAudienceMode.PublicSharePackage })
+                {
+                    var error = Assert.Throws<InvalidOperationException>(() =>
+                        workspace.SaveRightsCopy(active, review, mode, new HashSet<string>()));
+                    Assert.Equal(message, error.Message);
+                }
+                Assert.Empty(Directory.EnumerateFileSystemEntries(output));
+                if (replaced)
+                {
+                    var error = Assert.Throws<IOException>(() => workspace.Save(active, Token));
+                    Assert.Equal(EditorLocalization.Text("Mda.Text.Project.UpgradeSourceChanged"), error.Message);
+                    Assert.Empty(Directory.EnumerateFileSystemEntries(output));
+                    Assert.Null(workspace.ProjectPath);
+                    Assert.True(workspace.NeedsUpgradeCopy);
+                    Assert.True(workspace.IsDirty);
+                    Assert.Equal(current, File.ReadAllBytes(source));
+                    Assert.Equal(doc, workspace.DocumentId);
+                    Assert.Contains(workspace.InspectRights(token: Token).Records, item => item.Authors.Contains("Revision"));
+                    return true;
+                }
+
+                await window.SaveProjectAsync(false);
+                Assert.Equal(1, picks);
+                Assert.False(workspace.NeedsUpgradeCopy);
+                Assert.Equal(active, workspace.ProjectPath);
+                Assert.False(workspace.IsDirty);
+                CheckUpgrade(active);
+                byte[] baseline = File.ReadAllBytes(active);
+                dialog = OpenRights(window);
+                Assert.Equal("Revision", Field<TextBox>(dialog, "Authors").Text);
+                foreach (string operation in new[] { "Private", "Share" })
+                {
+                    target = null;
+                    Click(dialog, operation);
+                    Assert.Empty(Field<TextBlock>(dialog, "Status").Text!);
+                    foreach (var occupied in new[] { source, active, claimed })
+                    {
+                        target = occupied;
+                        Click(dialog, operation);
+                        Assert.Contains(EditorLocalization.Text("Mda.Text.Rights.Failed"), Field<TextBlock>(dialog, "Status").Text);
+                    }
+                    Assert.Equal(original, File.ReadAllBytes(claimed));
+                    target = Path.Combine(output, operation + ".pma");
+                    Click(dialog, operation);
+                    Assert.Equal(EditorLocalization.Text("Mda.Text.Rights.Saved"), Field<TextBlock>(dialog, "Status").Text);
+                    if (operation == "Private") CheckUpgrade(target);
+                    using var opened = new EditorProjectWorkspace { PackageCacheDirectory = files.Path(operation) };
+                    opened.Open(target, Token);
+                    Assert.False(opened.NeedsUpgradeCopy);
+                    Assert.Contains(opened.InspectRights(token: Token).Records, item => item.Authors.Contains("Revision"));
+                    Assert.Single(opened.Session!.Media);
+                    Assert.Equal(original, File.ReadAllBytes(source));
+                    Assert.Equal(baseline, File.ReadAllBytes(active));
+                    Assert.Equal(doc, workspace.DocumentId);
+                    Assert.Equal(active, workspace.ProjectPath);
+                    Assert.False(workspace.IsDirty);
+                }
+                Assert.Equal(11, picks);
+                Assert.Equal(new[] { "active.pma", "claimed.pma", "Private.pma", "Share.pma" },
+                    Directory.EnumerateFileSystemEntries(output).Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase));
+                Click(dialog, "Cancel");
+                workspace.New();
+                workspace.Open(active, Token);
+                Assert.Contains(workspace.InspectRights(token: Token).Records, item => item.Authors.Contains("Revision"));
+                return true;
+            }
+            finally
+            {
+                foreach (var child in window.OwnedWindows.ToArray()) child.Close();
+                window.DataContext = null;
+                viewport.Dispose();
+                window.Close();
+            }
+        }, Token);
+
+    [Theory]
+    [InlineData("Private", "save")]
+    [InlineData("Share", "save")]
+    [InlineData("Private", "edit")]
+    [InlineData("Share", "edit")]
+    [InlineData("Private", "open")]
+    [InlineData("Share", "open")]
+    [InlineData("Private", "close")]
+    [InlineData("Share", "close")]
+    public async Task RightsRecheckDocumentWhenPickerReturns(string operation, string change)
+        => await dispatcher.Dispatch(() =>
+        {
+            using var files = new Fixture();
+            using var shell = new EditorShellViewModel();
+            var workspace = shell.Workspace;
+            workspace.PackageCacheDirectory = files.Path("cache");
+            files.AddModel(workspace);
+            string active = files.Path("active.pma");
+            workspace.Save(active, Token);
+            var before = File.ReadAllBytes(active);
+            string moved = files.Path("other.pma");
+            string source = Legacy(files, classic: false);
+            var original = File.ReadAllBytes(source);
+            var doc = workspace.DocumentId;
+            string output = Directory.CreateDirectory(files.Path("exports")).FullName;
+            var window = new EditorWindow(false) { DataContext = shell };
+            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+            viewport.IsSuspended = true;
+            viewport.IsVisible = false;
+            try
+            {
+                window.Show();
+                Window? dialog = null;
+                int picks = 0;
+                window.SaveFilePickerOverride = _ =>
+                {
+                    picks++;
+                    switch (change)
+                    {
+                        case "save": workspace.Save(moved, Token); break;
+                        case "edit": workspace.Edit(e => e.Settings = e.Settings with { Height = 900 }); break;
+                        case "open": workspace.Open(source, Token); break;
+                        case "close": dialog!.Close(); break;
+                    }
+                    return Task.FromResult<string?>(Path.Combine(output, "late.pma"));
+                };
+                dialog = OpenRights(window);
+                Field<TextBox>(dialog, "Authors").Text = "Stale";
+                Click(dialog, operation);
+                Assert.Equal(1, picks);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(output));
+                Assert.Equal(before, File.ReadAllBytes(active));
+                Assert.Equal(original, File.ReadAllBytes(source));
+                Assert.Equal(change != "open", doc == workspace.DocumentId);
+                Assert.Equal(change == "open", workspace.NeedsUpgradeCopy);
+                Assert.Equal(change switch { "open" => null, "save" => moved, _ => active }, workspace.ProjectPath);
+                Assert.Equal(change is "open" or "edit", workspace.IsDirty);
+                if (change == "edit") Assert.Equal(900, workspace.Session!.Settings.Height);
+                if (change == "close") Assert.Empty(window.OwnedWindows);
+                else Assert.Contains(EditorLocalization.Text("Mda.Text.Rights.Stale"), Field<TextBlock>(dialog, "Status").Text);
+                Assert.DoesNotContain(workspace.InspectRights(token: Token).Records, item => item.Authors.Contains("Stale"));
+            }
+            finally
+            {
+                foreach (var child in window.OwnedWindows.ToArray()) child.Close();
+                window.DataContext = null;
+                viewport.Dispose();
+                window.Close();
+            }
+        }, Token);
+
     private static Window OpenRights(EditorWindow window)
     {
         var menu = window.FindControl<MenuItem>("FileMenuItem")!;

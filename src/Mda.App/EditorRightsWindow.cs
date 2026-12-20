@@ -19,7 +19,7 @@ namespace Mda.App;
 internal sealed class EditorRightsWindow : Window
 {
     private readonly EditorProjectWorkspace workspace;
-    private readonly Guid documentId;
+    private readonly EditorProjectWorkspace.RightsRevision revision;
     private ProjectRightsInspection review;
     private readonly HashSet<string> excluded = new(StringComparer.Ordinal);
     private readonly ListBox assets = new() { Name = "Assets" };
@@ -42,7 +42,7 @@ internal sealed class EditorRightsWindow : Window
     internal EditorRightsWindow(EditorProjectWorkspace workspace)
     {
         this.workspace = workspace;
-        documentId = workspace.DocumentId;
+        revision = workspace.CaptureRightsRevision();
         review = workspace.InspectRights();
         Title = Text("Title");
         Width = 980;
@@ -144,6 +144,7 @@ internal sealed class EditorRightsWindow : Window
         actions.Children.Add(apply);
         actions.Children.Add(ActionButton("Cancel", Close));
         status.Name = "Status";
+        status.Text = workspace.RightsCopyRestriction;
         return new StackPanel { Spacing = 5, Children = { status, actions } };
     }
 
@@ -246,7 +247,7 @@ internal sealed class EditorRightsWindow : Window
 
     private void EnsureCurrent()
     {
-        if (workspace.DocumentId != documentId || !IsVisible)
+        if (!IsVisible || workspace.CaptureRightsRevision() != revision)
             throw new InvalidOperationException(Text("Stale"));
     }
 
@@ -271,6 +272,12 @@ internal sealed class EditorRightsWindow : Window
         {
             try
             {
+                EnsureCurrent();
+                if (workspace.RightsCopyRestriction is { } reason)
+                {
+                    status.Text = reason;
+                    return;
+                }
                 IsEnabled = false;
                 status.Text = "";
                 var options = new FilePickerSaveOptions

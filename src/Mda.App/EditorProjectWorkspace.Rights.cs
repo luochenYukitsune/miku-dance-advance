@@ -15,6 +15,17 @@ public sealed partial class EditorProjectWorkspace
 {
     private ProjectRightsInspection? appliedRights;
 
+    internal readonly record struct RightsRevision(Guid DocumentId, long EditVersion, string? Path, bool PendingUpgrade);
+
+    internal RightsRevision CaptureRightsRevision()
+    {
+        lock (dirtySync) return new(documentId, editVersion, ProjectPath, pendingUpgrade);
+    }
+
+    // The regular Save As path owns source validation and adoption of an upgraded project.
+    internal string? RightsCopyRestriction => NeedsUpgradeCopy
+        ? EditorLocalization.Text("Mda.Text.Rights.UpgradeFirst") : null;
+
     internal bool CanScanReadmes => package is null && appliedRights is null;
 
     internal RightsArchiveDocument? ReadRightsArchive()
@@ -61,6 +72,12 @@ public sealed partial class EditorProjectWorkspace
         IReadOnlySet<string> excluded)
     {
         var session = RequireRightsSession();
+        if (RightsCopyRestriction is { } reason)
+            throw new InvalidOperationException(reason);
+        path = ProjectFormat.RequirePath(path);
+        if (StringComparer.OrdinalIgnoreCase.Equals(path, UpgradeSourcePath)
+            || StringComparer.OrdinalIgnoreCase.Equals(path, ProjectPath))
+            throw new IOException(EditorLocalization.Text("Mda.Text.Project.ChooseAnotherName"));
         if (mode == SaveAudienceMode.PublicSharePackage)
         {
             PmaSharePackageExporter.SaveSharePackage(path, session, review, excluded, new(Language: RightsLanguage));

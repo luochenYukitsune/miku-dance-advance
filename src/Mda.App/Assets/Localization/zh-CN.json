@@ -1280,6 +1280,7 @@
   "Mda.Text.Rights.Share": "新建对外分享包",
   "Mda.Text.Rights.Scope": "仅写入新的本地 PMA。私人包包含全部素材。分享包仅含选中保留的场景内容，移除私人备注和扩展数据。",
   "Mda.Text.Rights.Saved": "副本已保存，当前工程未更改。",
+  "Mda.Text.Rights.UpgradeFirst": "请先应用要保留的修订，再用“另存为”将旧工程升级到新文件，然后重新打开此窗口创建副本。",
   "Mda.Text.Rights.Stale": "工程已变更，请重新核对素材。",
   "Mda.Text.Rights.Modern": "请在现代 PMA 工程中使用此功能。",
   "Mda.Text.Rights.Failed": "操作未完成。请检查素材与目标路径。",

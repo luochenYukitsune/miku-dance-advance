@@ -1280,6 +1280,7 @@
   "Mda.Text.Rights.Share": "New share package",
   "Mda.Text.Rights.Scope": "New local PMA only. Private copies include all assets. Shares contain the retained scene without private notes or extra extensions.",
   "Mda.Text.Rights.Saved": "Copy saved. The current project is unchanged.",
+  "Mda.Text.Rights.UpgradeFirst": "Apply any edits you want to keep, then use Save As to upgrade the project to a new file. Reopen this window to create copies.",
   "Mda.Text.Rights.Stale": "The project changed. Review the assets again.",
   "Mda.Text.Rights.Modern": "Open a Modern PMA project to use this feature.",
   "Mda.Text.Rights.Failed": "Operation incomplete. Check assets and destination.",
