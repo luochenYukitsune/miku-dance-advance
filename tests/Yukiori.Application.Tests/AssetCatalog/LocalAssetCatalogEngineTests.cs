@@ -13,6 +13,65 @@ namespace Yukiori.Application.Tests.AssetCatalog;
 public sealed class LocalAssetCatalogEngineTests
 {
     [Fact]
+    public void CatalogGuardRollbackCannotDeleteAnotherImport()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TempCatalogWorkspace("rollback");
+        string catalog = ws.CreateSubDirectory("catalog");
+        string a = ws.CreateSubDirectory("a");
+        string b = ws.CreateSubDirectory("b");
+        byte[] pmx = AssetCatalogTestFixtures.CreateMinimalPmxBytes(textures: ["tex.png"]);
+        string source = Path.Combine(a, "a.pmx");
+        string other = Path.Combine(b, "a.pmx");
+        string oversized = Path.Combine(a, "tex.png");
+        File.WriteAllBytes(source, pmx);
+        File.WriteAllBytes(other, pmx);
+        File.WriteAllBytes(oversized, new byte[pmx.Length + 1]);
+        File.WriteAllBytes(Path.Combine(b, "tex.png"), [1]);
+        var writer = new LocalAssetCatalogEngine(catalog, new AssetCatalogLimits { LockTimeout = TimeSpan.Zero });
+        ManagedVaultImportResult? imported = null;
+        bool entered = false;
+        var failing = new LocalAssetCatalogEngine(catalog, new AssetCatalogLimits
+        {
+            MaxAssetFileBytes = pmx.Length,
+            FileAttributeReader = path =>
+            {
+                if (!entered && path == oversized && Directory.Exists(writer.Vault.BlobsDirectory) &&
+                    Directory.EnumerateFiles(writer.Vault.BlobsDirectory, "*.pmx", SearchOption.AllDirectories).Any())
+                {
+                    entered = true;
+                    try { imported = writer.ImportToManagedVault(other, cancellationToken: ct); }
+                    catch (AssetCatalogLockException) { /* Retry after rollback. */ }
+                }
+                return File.GetAttributes(path);
+            }
+        });
+        Assert.Throws<InvalidDataException>(() => failing.ImportToManagedVault(source, cancellationToken: ct));
+        Assert.True(entered);
+        imported ??= writer.ImportToManagedVault(other, cancellationToken: ct);
+        Assert.True(File.Exists(imported.StoredBlobPath));
+        Assert.True(new LocalAssetCatalogEngine(catalog).VerifyAsset(imported.Asset.AssetId, ct).IsHealthy);
+    }
+
+    [Fact]
+    public void CatalogGuardRecoveryRejectsStaleContentAtSameRevision()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TempCatalogWorkspace("revision");
+        string catalog = ws.CreateSubDirectory("catalog");
+        var a = new LocalAssetCatalogEngine(catalog);
+        a.AddLocalRoot(ws.CreateSubDirectory("one"), cancellationToken: ct);
+        a.AddLocalRoot(ws.CreateSubDirectory("two"), cancellationToken: ct);
+        var stale = a.LoadSnapshot();
+        var b = new LocalAssetCatalogEngine(catalog);
+        Assert.Equal(1, b.RecoverPreviousSnapshot(ct).RecoveredHead.Revision);
+        var root = b.AddLocalRoot(ws.CreateSubDirectory("other"), cancellationToken: ct);
+        Assert.Equal(stale.Revision, b.LoadSnapshot().Revision);
+        Assert.Throws<AssetCatalogIntegrityException>(() => a.SnapshotStore.Commit(stale with { Roots = [] }, stale.Revision, ct));
+        Assert.Contains(a.LoadSnapshot().Roots, item => item.RootId == root.RootId);
+    }
+
+    [Fact]
     public void RelocationRejectsConfirmedPlanAfterSameIdRescan()
     {
         var ct = TestContext.Current.CancellationToken;

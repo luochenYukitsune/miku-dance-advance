@@ -321,7 +321,8 @@ public sealed class LocalAssetCatalogEngine
 
         return new CatalogRelocationPlanResult(plan, assetIdsByStable, stableIdsByAsset, normalizedRoots)
         {
-            CatalogRevision = snapshot.Revision
+            CatalogRevision = snapshot.Revision,
+            CatalogSnapshotSha256 = snapshot.BaseSnapshotSha256
         };
     }
 
@@ -342,7 +343,8 @@ public sealed class LocalAssetCatalogEngine
         AssetCatalogSnapshot current = LoadSnapshot();
         ExternalAssetManifest original = planResult.Plan.OriginalManifest;
         var byId = current.Assets.ToDictionary(asset => asset.AssetId, StringComparer.Ordinal);
-        if (current.Revision != planResult.CatalogRevision || original.Bindings.Any(binding =>
+        if (current.Revision != planResult.CatalogRevision || current.BaseSnapshotSha256 != planResult.CatalogSnapshotSha256 ||
+            original.Bindings.Any(binding =>
             !planResult.AssetIdsByStableId.TryGetValue(binding.AssetId, out string? id) ||
             !byId.TryGetValue(id, out AssetRecord? asset) ||
             ToStableAssetId(id) != binding.AssetId ||

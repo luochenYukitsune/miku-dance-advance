@@ -150,6 +150,11 @@ public sealed class ManagedAssetVault
             AssetCatalogFileSystem.EnsureNoReparsePoints(BlobsDirectory, VaultDirectory, Limits.FileAttributeReader);
 
         // 4 & 5. Store primary blob and all resolved dependencies atomically; roll back any newly created blobs on failure.
+        // A failed import may delete blobs it just published. Keep other importers from
+        // adopting them until rollback is no longer possible, including across processes.
+        using var vaultLock = AssetCatalogFileSystem.AcquireCatalogWriteLock(
+            VaultDirectory, Limits.LockTimeout, Limits.RejectReparsePoints, cancellationToken,
+            stopAtRoot: VaultDirectory, fileAttributeReader: Limits.FileAttributeReader);
         var newlyCreatedBlobs = new List<string>();
         var finalDependencies = new List<AssetDependencyRecord>(metadata.Dependencies.Count);
         var importedDeps = new List<AssetDependencyRecord>();

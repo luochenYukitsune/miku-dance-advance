@@ -111,6 +111,12 @@ public sealed class AssetCatalogSnapshotStore
                 $"Optimistic concurrency conflict: expected catalog revision {expectedRevision.Value}, but disk head is at revision {actualRevision}.");
         }
 
+        // Explicit recovery restores historical revision numbers. A later, different head
+        // can therefore have the same revision as the snapshot that the caller edited.
+        if (expectedRevision.HasValue && snapshot.BaseSnapshotSha256 is { } expectedHash &&
+            !string.Equals(expectedHash, currentHead?.SnapshotSha256, StringComparison.Ordinal))
+            throw new AssetCatalogIntegrityException("Catalog content changed since the snapshot was loaded.");
+
         long nextRevision = checked(actualRevision + 1);
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
 
@@ -161,7 +167,7 @@ public sealed class AssetCatalogSnapshotStore
         AssetCatalogFileSystem.WriteBytesAtomically(HeadFilePath, headBytes, Limits.RejectReparsePoints, stopAtRoot: CatalogDirectory, fileAttributeReader: Limits.FileAttributeReader);
 
         PruneOldSnapshotsUnlocked(nextHead);
-        return new AssetCatalogCommitResult(nextHead, normalizedSnapshot, snapshotFilePath);
+        return new AssetCatalogCommitResult(nextHead, normalizedSnapshot with { BaseSnapshotSha256 = snapshotSha256 }, snapshotFilePath);
     }
 
     /// <summary>
@@ -250,7 +256,7 @@ public sealed class AssetCatalogSnapshotStore
         if (!string.Equals(actualSha, targetSha256, StringComparison.Ordinal))
             throw new AssetCatalogIntegrityException($"Recovery target snapshot '{targetPath}' failed SHA-256 verification (expected {targetSha256}, observed {actualSha}).");
 
-        AssetCatalogSnapshot recoveredSnapshot = DeserializeAndValidateSnapshot(rawBytes);
+        AssetCatalogSnapshot recoveredSnapshot = DeserializeAndValidateSnapshot(rawBytes) with { BaseSnapshotSha256 = actualSha };
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
 
         var recoveredHead = new AssetCatalogHeadPointer
@@ -308,7 +314,7 @@ public sealed class AssetCatalogSnapshotStore
                 $"Snapshot revision mismatch: head declares revision {head.Revision}, snapshot contains revision {snapshot.Revision}.");
         }
 
-        return (head, snapshot);
+        return (head, snapshot with { BaseSnapshotSha256 = computedSha });
     }
 
     private AssetCatalogHeadPointer ReadAndValidateHeadPointer()

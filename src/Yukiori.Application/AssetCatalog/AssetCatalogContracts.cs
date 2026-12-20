@@ -258,6 +258,9 @@ public sealed record ProjectAssetReferenceRecord
 
 public sealed record AssetCatalogSnapshot
 {
+    // Preserved by record copies, never written into the content-addressed payload.
+    internal string? BaseSnapshotSha256 { get; init; }
+
     public string Format { get; init; } = AssetCatalogSchema.Format;
     public int SchemaVersion { get; init; } = AssetCatalogSchema.CurrentSchemaVersion;
     public int MinimumReaderVersion { get; init; } = AssetCatalogSchema.CurrentSchemaVersion;
@@ -428,6 +431,7 @@ public sealed record CatalogRelocationPlanResult(
     IReadOnlyList<string> SearchRoots)
 {
     internal long CatalogRevision { get; init; } = -1;
+    internal string? CatalogSnapshotSha256 { get; init; }
 }
 
 /// <summary>Result of committing an explicitly confirmed 4D+4E relocation plan into the local asset catalog snapshot.</summary>
