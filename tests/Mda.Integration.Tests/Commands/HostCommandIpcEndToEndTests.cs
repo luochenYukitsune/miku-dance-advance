@@ -24,7 +24,7 @@ namespace Mda.Integration.Tests.Commands;
 /// <see cref="UnifiedCommandCoordinator"/> -> <see cref="HostCommandDispatcher"/> ->
 /// <see cref="EditorWorkspaceCommandHostAdapter"/> -> live <see cref="EditorProjectWorkspace"/>.
 /// </summary>
-public sealed class HostCommandIpcEndToEndTests : IDisposable
+public sealed partial class HostCommandIpcEndToEndTests : IDisposable
 {
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "mda-p5c-ipc-e2e-" + Guid.NewGuid().ToString("N"));
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

@@ -26,8 +26,8 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
 
     public IReadOnlyList<HostCommandRegistration> GetRegistrations() =>
     [
-        new(ValidateCommand, CommandDomainScopes.ExportRun, HandleValidateAsync),
-        new(RunCommand, CommandDomainScopes.ExportRun, HandleRunAsync)
+        new(ValidateCommand, CommandDomainScopes.ExportRun, HandleValidateAsync) { PayloadType = typeof(ExportPayload) },
+        new(RunCommand, CommandDomainScopes.ExportRun, HandleRunAsync) { PayloadType = typeof(ExportPayload) }
     ];
 
     private static async ValueTask<CommandTargetOutcome> HandleValidateAsync(

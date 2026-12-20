@@ -28,12 +28,12 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
     public IReadOnlyList<HostCommandRegistration> GetRegistrations() =>
     [
         new(ListCommand, CommandDomainScopes.CharacterRead, HandleListAsync),
-        new(AddCommand, CommandDomainScopes.CharacterWrite, HandleAddAsync),
-        new(RemoveCommand, CommandDomainScopes.CharacterWrite, HandleRemoveAsync),
-        new(TransformCommand, CommandDomainScopes.CharacterWrite, HandleTransformAsync),
-        new(RenameCommand, CommandDomainScopes.CharacterWrite, HandleRenameAsync),
-        new(VisibilityCommand, CommandDomainScopes.CharacterWrite, HandleVisibilityAsync),
-        new(PurposeCommand, CommandDomainScopes.CharacterWrite, HandlePurposeAsync)
+        new(AddCommand, CommandDomainScopes.CharacterWrite, HandleAddAsync) { PayloadType = typeof(AddCharacterPayload) },
+        new(RemoveCommand, CommandDomainScopes.CharacterWrite, HandleRemoveAsync) { PayloadType = typeof(RemoveCharacterPayload) },
+        new(TransformCommand, CommandDomainScopes.CharacterWrite, HandleTransformAsync) { PayloadType = typeof(TransformCharacterPayload) },
+        new(RenameCommand, CommandDomainScopes.CharacterWrite, HandleRenameAsync) { PayloadType = typeof(RenameCharacterPayload) },
+        new(VisibilityCommand, CommandDomainScopes.CharacterWrite, HandleVisibilityAsync) { PayloadType = typeof(VisibilityCharacterPayload) },
+        new(PurposeCommand, CommandDomainScopes.CharacterWrite, HandlePurposeAsync) { PayloadType = typeof(PurposeCharacterPayload) }
     ];
 
     private static async ValueTask<CommandTargetOutcome> HandleListAsync(
