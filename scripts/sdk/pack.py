@@ -18,14 +18,13 @@ import subprocess
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from assets import linked_notices, notice_target, package_notices
+from assets import SHA40_RE, linked_notices, notice_target, package_notices, read_nuspec_metadata
 from offline import Dotnet, digest, read, require, save
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CPU = ["Core", "Animation", "Formats", "Physics", "Application"]
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?\Z")
-SHA40_RE = re.compile(r"^[0-9a-f]{40}\Z")
 WINDOWS_DRIVE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])[A-Za-z]:[\\/]")
 UNIX_HOST_ROOT_RE = re.compile(r'(?:^|["\s=])/(?:home|Users|tmp|var|opt|root|mnt|private)/')
 LOCAL_ONLY_DESCRIPTION = "Local-verification-only"
@@ -122,30 +121,6 @@ def resolve_git_commit(repo_root):
     commit = result.stdout.strip().lower()
     require(bool(SHA40_RE.match(commit)), "unexpected git HEAD commit format")
     return commit
-
-
-def read_nuspec_metadata(archive):
-    nuspecs = [name for name in archive.namelist() if name.endswith(".nuspec") and "/" not in name]
-    require(len(nuspecs) == 1, f"expected 1 root .nuspec in package, found {len(nuspecs)}")
-    root = ET.fromstring(archive.read(nuspecs[0]))
-    ns = ""
-    if root.tag.startswith("{") and "}" in root.tag:
-        ns = root.tag[:root.tag.index("}") + 1]
-    metadata = root.find(ns + "metadata")
-    require(metadata is not None, "missing <metadata> in .nuspec")
-
-    def field(tag):
-        node = metadata.find(ns + tag)
-        return node.text.strip() if node is not None and node.text else ""
-
-    repo_node = metadata.find(ns + "repository")
-    repo_commit = (repo_node.attrib.get("commit") or "").strip().lower() if repo_node is not None else ""
-    return dict(
-        id=field("id"),
-        version=field("version"),
-        description=field("description"),
-        repositoryCommit=repo_commit,
-    )
 
 
 def assert_no_host_paths(text, forbidden_roots=()):

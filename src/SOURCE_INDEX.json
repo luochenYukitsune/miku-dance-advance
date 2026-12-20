@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-20T09:21:00.6199700Z",
+    "generatedAtUtc":  "2026-12-20T10:15:53.8290444Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -29970,8 +29970,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  29653,
-                                "sha256":  "48e6fb517e419bec17ac65f70208fba0735f418a266f66ba08309c3ae51568e2"
+                                "bytes":  31287,
+                                "sha256":  "4e34ac30325f038cdd9b8320b4a10fbeb368d492e9f1bb014e6e1226dadcdc06"
                             },
                             {
                                 "path":  "scripts/stage-editor-crt.ps1",
