@@ -2258,11 +2258,13 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         Assert.Equal(committed.Revision, replay.Revision);
     }
 
-    [Fact]
-    public async Task ExportRun_PostPublicationCleanupFailure_ReportsOutputPublishedWithCleanupDiagnosticsAndPreventsDuplicateRetry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExportRun_PostPublicationCleanupFailure_ReportsOutputPublishedWithCleanupDiagnosticsAndPreventsDuplicateRetry(bool wrapped)
     {
         byte[] expectedPngBytes = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D];
-        var runner = new CleanupFailureExportRunner(expectedPngBytes);
+        var runner = new CleanupFailureExportRunner(expectedPngBytes, wrapped);
         using var workspace = CreateWorkspace();
         var host = new EditorWorkspaceCommandHostAdapter(workspace, exportRunner: runner);
         using UnifiedCommandCoordinator coordinator = HostCommandDispatcher.CreateCoordinator(host);
@@ -2311,6 +2313,7 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
             string[] diags = doc.RootElement.GetProperty("cleanupDiagnostics").EnumerateArray().Select(static e => e.GetString() ?? string.Empty).ToArray();
             Assert.NotEmpty(diags);
             Assert.Contains(diags, d => d.Contains("sink.dispose", StringComparison.Ordinal));
+            Assert.Contains("sink close failed", diags);
         }
 
         CommandEvent evt = Assert.Single(observedEvents);
@@ -2839,7 +2842,7 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
         ThrowAfterPublish
     }
 
-    private sealed class CleanupFailureExportRunner(byte[] pngBytes) : IExportCommandRunner
+    private sealed class CleanupFailureExportRunner(byte[] pngBytes, bool wrapped) : IExportCommandRunner
     {
         public CleanupFailureMode Mode { get; set; } = CleanupFailureMode.Succeed;
         public int InvocationCount { get; private set; }
@@ -2871,7 +2874,8 @@ public sealed class HostCommandProtocolGuaranteesTests : IDisposable
                 var cleanupErr = new IOException("temporary staging directory locked");
                 cleanupErr.Data[ExportCoordinator.OutputPublishedDataKey] = true;
                 cleanupErr.Data["MDA.ViewOutput.Phase"] = "sink.dispose";
-                cleanupErr.Data["ViewOutputCleanupErrors"] = Array.AsReadOnly<Exception>([cleanupErr]);
+                cleanupErr.Data["ViewOutputCleanupErrors"] = Array.AsReadOnly<Exception>([cleanupErr, new IOException("sink close failed")]);
+                if (wrapped) throw new InvalidOperationException("export wrapper", cleanupErr);
                 throw cleanupErr;
             }
 

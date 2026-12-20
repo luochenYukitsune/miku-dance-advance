@@ -107,7 +107,7 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
                 EmitEvent: true,
                 IrreversibleCommit: true);
         }
-        catch (Exception ex) when (IsOutputPublished(ex))
+        catch (Exception ex) when (FindPublishedFailure(ex) is { } published)
         {
             // Output files have already been published on disk by the frame sink; a subsequent cleanup
             // exception must NOT be misreported as a rolled-back export failure that invites duplicate retries.
@@ -120,7 +120,7 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
                 frameCount = draft.Request.Plan.FrameCount,
                 outputPublished = true,
                 cleanupFailed = true,
-                cleanupError = ex.Message,
+                cleanupError = published.Message,
                 cleanupDiagnostics
             });
 
@@ -133,87 +133,65 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
         }
     }
 
-    private static bool IsOutputPublished(Exception exception)
+    private static IEnumerable<Exception> FailureChain(Exception exception)
     {
         var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
         var pending = new Stack<Exception>();
         pending.Push(exception);
-
-        while (pending.Count > 0)
+        while (pending.TryPop(out var current))
         {
-            Exception current = pending.Pop();
-            if (!visited.Add(current))
-                continue;
-
-            try
-            {
-                if (current.Data.Contains(ExportCoordinator.OutputPublishedDataKey)
-                    && current.Data[ExportCoordinator.OutputPublishedDataKey] is true)
-                {
-                    return true;
-                }
-            }
-            catch
-            {
-            }
-
+            if (!visited.Add(current)) continue;
+            yield return current;
             if (current is AggregateException aggregate)
             {
-                foreach (Exception inner in aggregate.InnerExceptions)
-                    pending.Push(inner);
+                for (int i = aggregate.InnerExceptions.Count - 1; i >= 0; i--)
+                    pending.Push(aggregate.InnerExceptions[i]);
             }
-            else if (current.InnerException is not null)
-            {
-                pending.Push(current.InnerException);
-            }
+            else if (current.InnerException is { } inner)
+                pending.Push(inner);
         }
-
-        return false;
     }
+
+    private static object? Diagnostic(Exception error, string key)
+    {
+        try { return error.Data[key]; }
+        catch (Exception) { return null; } // Custom exception data can be unavailable.
+    }
+
+    private static Exception? FindPublishedFailure(Exception exception) =>
+        FailureChain(exception).FirstOrDefault(error => Diagnostic(error, ExportCoordinator.OutputPublishedDataKey) is true);
 
     private static string[] CollectCleanupDiagnostics(Exception exception)
     {
         var diagnostics = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
 
         void AddEntry(Exception error)
         {
-            string? phase = null;
-            try
-            {
-                phase = error.Data["MDA.ViewOutput.Phase"] as string;
-            }
-            catch
-            {
-            }
-
-            string text = string.IsNullOrWhiteSpace(phase)
-                ? error.Message
-                : $"{phase}: {error.Message}";
-            if (!string.IsNullOrWhiteSpace(text) && seen.Add(text))
-                diagnostics.Add(text);
+            if (!seen.Add(error)) return;
+            string? phase = Diagnostic(error, "MDA.ViewOutput.Phase") as string;
+            string text = string.IsNullOrWhiteSpace(phase) ? error.Message : $"{phase}: {error.Message}";
+            if (!string.IsNullOrWhiteSpace(text)) diagnostics.Add(text);
         }
 
-        AddEntry(exception);
-
-        try
+        foreach (var error in FailureChain(exception))
         {
-            if (exception.Data["ViewOutputCleanupErrors"] is IEnumerable<Exception> cleanupErrors)
+            AddEntry(error);
+            if (Diagnostic(error, "ViewOutputCleanupErrors") is IEnumerable<Exception> cleanupErrors)
             {
-                foreach (Exception cleanupError in cleanupErrors)
+                try
                 {
-                    if (cleanupError is not null)
-                        AddEntry(cleanupError);
+                    foreach (var cleanup in cleanupErrors)
+                        if (cleanup is not null) AddEntry(cleanup);
+                }
+                catch (Exception readError)
+                {
+                    diagnostics.Add($"Cannot enumerate export cleanup errors: {readError.GetType().Name}");
                 }
             }
-
-            if (exception.Data["EditorRenderCleanupRetryError"] is Exception retryError)
-                AddEntry(retryError);
+            if (Diagnostic(error, "EditorRenderCleanupRetryError") is Exception retry)
+                AddEntry(retry);
         }
-        catch
-        {
-        }
-
         return diagnostics.ToArray();
     }
 

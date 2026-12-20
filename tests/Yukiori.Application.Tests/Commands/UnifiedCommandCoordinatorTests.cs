@@ -804,9 +804,14 @@ public sealed class UnifiedCommandCoordinatorTests
     public async Task TargetCommandRejectedException_WhenRollbackThrows_AppendsRollbackErrorToDetails(string? initialDetails)
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
+        int effects = 0;
         var target = new DelegateTarget(
-            executeAsync: (_, _) => throw new CommandRejectedException(
-                new CommandError(CommandErrorCode.InvalidPayload, "Rejected payload.", initialDetails)),
+            executeAsync: (_, _) =>
+            {
+                effects++;
+                throw new CommandRejectedException(
+                    new CommandError(CommandErrorCode.InvalidPayload, "Rejected payload.", initialDetails));
+            },
             rollbackAsync: (_, _, _) => throw new InvalidOperationException("undo stack broken"));
 
         var revisions = new ProjectRevisionState("doc-rb-err", 4);
@@ -814,7 +819,7 @@ public sealed class UnifiedCommandCoordinatorTests
         var stream = new CommandEventStream();
         using var coordinator = new UnifiedCommandCoordinator(target, revisions, ledger, stream);
 
-        CommandResultEnvelope result = await coordinator.SubmitAsync(new CommandEnvelope(
+        var command = new CommandEnvelope(
             CommandProtocolVersion.V1,
             $"cmd-reject-rb-{(initialDetails is null ? "null" : "nonnull")}",
             "host.reject",
@@ -822,7 +827,8 @@ public sealed class UnifiedCommandCoordinatorTests
             CommandScopeSet.Of("scene.write"),
             documentId: "doc-rb-err",
             expectedRevision: 4,
-            payloadJson: "{}"), ct);
+            payloadJson: "{}");
+        var result = await coordinator.SubmitAsync(command, ct);
 
         Assert.False(result.Succeeded);
         Assert.NotNull(result.Error);
@@ -836,7 +842,11 @@ public sealed class UnifiedCommandCoordinatorTests
         Assert.Equal(new ProjectRevision("doc-rb-err", 4), revisions.Current);
         Assert.Equal(0, stream.LatestSequence);
         Assert.Equal(0, ledger.InFlightCount);
-        Assert.Equal(0, ledger.CompletedCount);
+        var retry = await coordinator.SubmitAsync(command, ct);
+        Assert.True(retry.ReplayedFromLedger);
+        Assert.True(result.HasSameReceiptPayload(retry));
+        Assert.Equal(1, effects);
+        Assert.Equal(1, ledger.CompletedCount);
     }
 
     [Fact]
@@ -1071,6 +1081,65 @@ public sealed class UnifiedCommandCoordinatorTests
         Assert.True(retry.ReplayedFromLedger);
         Assert.True(first.HasSameReceiptPayload(retry));
         Assert.Equal(1, sideEffects);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReceiptClockFailureDoesNotStrandOrReplayAnAppliedMutation(bool targetThrows)
+    {
+        int writes = 0, rollbacks = 0;
+        var target = new DelegateTarget((_, _) =>
+        {
+            writes++;
+            if (targetThrows) throw new IOException("failed after write");
+            return ValueTask.FromResult(new CommandTargetOutcome("{}", AdvancesRevision: false, IrreversibleCommit: true));
+        }, (_, _, _) =>
+        {
+            rollbacks++;
+            if (targetThrows) throw new IOException("undo failed");
+            return ValueTask.CompletedTask;
+        });
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc", 0),
+            timeProvider: new BrokenClock());
+        var command = new CommandEnvelope(CommandProtocolVersion.V1, "clock", "export.run", "caller",
+            CommandScopeSet.Of("export.run"), "doc", 0);
+        var first = await coordinator.SubmitAsync(command, TestContext.Current.CancellationToken);
+        Assert.Equal(!targetThrows, first.Succeeded);
+        Assert.Equal(0, coordinator.Ledger.InFlightCount);
+        var next = await coordinator.SubmitAsync(command, TestContext.Current.CancellationToken);
+        Assert.True(next.ReplayedFromLedger);
+        Assert.True(first.HasSameReceiptPayload(next));
+        Assert.Equal(1, writes);
+        Assert.Equal(targetThrows ? 1 : 0, rollbacks);
+        Assert.Equal(targetThrows ? 0 : 1, coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task IrreversibleTargetAtRevisionLimitDoesNotRollBackOrRepeat()
+    {
+        int writes = 0, rollbacks = 0;
+        var target = new DelegateTarget((_, _) =>
+        {
+            writes++;
+            return ValueTask.FromResult(new CommandTargetOutcome("{}", IrreversibleCommit: true));
+        }, (_, _, _) => { rollbacks++; return ValueTask.CompletedTask; });
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("doc", long.MaxValue));
+        var command = new CommandEnvelope(CommandProtocolVersion.V1, "limit", "scene.edit", "caller",
+            CommandScopeSet.Of("scene.write"), "doc", long.MaxValue);
+        var first = await coordinator.SubmitAsync(command, TestContext.Current.CancellationToken);
+        Assert.False(first.Succeeded);
+        Assert.DoesNotContain("rolled back", first.Error!.Message, StringComparison.Ordinal);
+        var next = await coordinator.SubmitAsync(command, TestContext.Current.CancellationToken);
+        Assert.True(next.ReplayedFromLedger);
+        Assert.True(first.HasSameReceiptPayload(next));
+        Assert.Equal(0, rollbacks);
+        Assert.Equal(1, writes);
+    }
+
+    private sealed class BrokenClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => throw new IOException("clock unavailable");
     }
 
     private static string BuildNestedArray(int depth)
