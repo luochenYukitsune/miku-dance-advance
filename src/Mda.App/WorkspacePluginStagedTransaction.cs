@@ -438,11 +438,12 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
     public void RenameModel(Guid objectId, string name)
     {
         RequireCapability(PluginCapabilities.WorkspaceScene);
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var edit = RequireExistingEdit();
         var obj = edit.Composition.Objects.FirstOrDefault(o => o.Id == objectId)
             ?? throw new ArgumentException($"Model '{objectId:D}' was not found.", nameof(objectId));
-        edit.Composition.SetObjectMetadata(objectId, name, obj.Role);
+        if (!EditorModelName.TryNormalize(name, obj.Name, out string normalized))
+            throw new ArgumentException("Model name must be nonblank and contain no control characters.", nameof(name));
+        edit.Composition.SetObjectMetadata(objectId, normalized, obj.Role);
         sceneProjectEdited = true;
         nonLightingSessionMutated = true;
         SceneMutated = true;
