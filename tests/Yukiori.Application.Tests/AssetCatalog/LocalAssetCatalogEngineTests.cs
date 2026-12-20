@@ -13,6 +13,41 @@ namespace Yukiori.Application.Tests.AssetCatalog;
 public sealed class LocalAssetCatalogEngineTests
 {
     [Fact]
+    public void CatalogGuardRejectsOccupiedUnselectedPath()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TempCatalogWorkspace("occupied");
+        var engine = new LocalAssetCatalogEngine(ws.CreateSubDirectory("catalog"));
+        string root = ws.CreateSubDirectory("lib");
+        string a = Path.Combine(root, "a.pmx");
+        File.WriteAllBytes(a, AssetCatalogTestFixtures.CreateMinimalPmxBytes());
+        File.Copy(a, Path.Combine(root, "b.pmx"));
+        var id = engine.AddLocalRoot(root, cancellationToken: ct).RootId;
+        engine.ScanLocalRoot(id, cancellationToken: ct);
+        var assets = engine.LoadSnapshot().Assets;
+        string first = assets.Single(asset => asset.FileName == "a.pmx").AssetId;
+        string second = assets.Single(asset => asset.FileName == "b.pmx").AssetId;
+        engine.UpdateAssetTags(second, ["keep"], ct);
+        File.Delete(a);
+        var before = engine.LoadSnapshot();
+        var plan = engine.PlanAssetRelocation([first], new AssetRelocationScanOptions { SearchRoots = [root] }, ct);
+        var stable = plan.StableIdsByAssetId[first];
+        var entry = Assert.Single(plan.Plan.Entries);
+        Assert.Equal(AssetRelocationEntryStatus.Contested, entry.Status);
+        Assert.Null(entry.ProposedPath);
+        Assert.Throws<InvalidOperationException>(() => AssetRelocationConfirmation.ConfirmProposed(plan.Plan, [stable]));
+        var confirm = new AssetRelocationConfirmation(plan.Plan.PlanId, [new(stable, Path.Combine(root, "b.pmx"), true)], true);
+        var result = engine.CommitAssetRelocation(plan, confirm, cancellationToken: ct);
+        Assert.False(result.CommitResult.Committed);
+        Assert.Equal(AssetRelocationCommitFailureReason.TargetContested, result.CommitResult.FailureReason);
+        Assert.Equal(before.Revision, engine.LoadSnapshot().Revision);
+        engine.ScanLocalRoot(id, cancellationToken: ct);
+        var rescanned = engine.LoadSnapshot().Assets;
+        Assert.Equal("keep", Assert.Single(rescanned.Single(asset => asset.AssetId == second).Tags));
+        Assert.Equal("a.pmx", rescanned.Single(asset => asset.AssetId == first).FileName);
+    }
+
+    [Fact]
     public void CatalogGuardRollbackCannotDeleteAnotherImport()
     {
         var ct = TestContext.Current.CancellationToken;

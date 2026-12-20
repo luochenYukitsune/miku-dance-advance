@@ -305,6 +305,24 @@ public sealed class LocalAssetCatalogEngine
         AssetRelocationPlanner planner = CreateRelocationPlanner();
         AssetRelocationPlan plan = planner.CreatePlan(manifest, scanOptions, baseDirectory: null, cancellationToken);
 
+        // The planner sees only selected bindings. Other catalog IDs still own their paths.
+        var owners = snapshot.Assets.Where(a => !stableIdsByAsset.ContainsKey(a.AssetId))
+            .ToLookup(a => a.FullPath, AssetCatalogFileSystem.PathComparer);
+        plan = plan with
+        {
+            Entries = plan.Entries.Select(entry =>
+                entry.ProposedPath is { } path && owners.Contains(path)
+                    ? entry with
+                    {
+                        Status = AssetRelocationEntryStatus.Contested,
+                        ProposedPath = null,
+                        ProposedFingerprint = null,
+                        ContendingAssetIds = owners[path].Select(a => ToStableAssetId(a.AssetId)).ToArray(),
+                        DiagnosticMessage = "Target path belongs to an unselected catalog asset."
+                    }
+                    : entry).ToArray()
+        };
+
         var normalizedRoots = new List<string>(scanOptions.SearchRoots.Count);
         foreach (string rawRoot in scanOptions.SearchRoots)
         {
@@ -426,6 +444,17 @@ public sealed class LocalAssetCatalogEngine
 
             updatedByAssetId[catalogAssetId] = (targetRoot, newRelPath, resolvedFullPath, writeUtc);
             relocatedAssetIds.Add(catalogAssetId);
+        }
+
+        // Check final ownership, including manual decisions. A batch may swap paths, but
+        // even a shared-target manifest cannot give two catalog records the same scan key.
+        var retainedPaths = current.Assets.Where(a => !updatedByAssetId.ContainsKey(a.AssetId))
+            .Select(a => a.FullPath).ToHashSet(AssetCatalogFileSystem.PathComparer);
+        if (updatedByAssetId.Values.Any(target => !retainedPaths.Add(target.FullPath)))
+        {
+            var rejected = new AssetRelocationCommitResult(false, AssetRelocationCommitFailureReason.TargetContested,
+                original, [], [], "A relocation target already belongs to another catalog asset.");
+            return new CatalogRelocationCommitResult(rejected, current, []);
         }
 
         updatedRootsList.Sort((a, b) => StringComparer.Ordinal.Compare(a.RootId, b.RootId));

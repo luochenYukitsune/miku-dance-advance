@@ -357,7 +357,10 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
         foreach (AssetRecord asset in snapshot.Assets)
         {
             if (string.Equals(asset.RootId, root.RootId, StringComparison.Ordinal))
-                existingForRoot[asset.RelativePath] = asset;
+            {
+                if (!existingForRoot.TryAdd(asset.RelativePath, asset))
+                    throw new AssetCatalogIntegrityException($"Multiple catalog assets occupy '{asset.RelativePath}' in root '{root.RootId}'.");
+            }
             else
                 otherRootAssets.Add(asset);
         }
