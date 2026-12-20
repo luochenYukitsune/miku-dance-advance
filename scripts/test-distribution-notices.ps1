@@ -171,8 +171,41 @@ Remove-Item -LiteralPath $strayFile
 Assert-DistributionNotices $payload
 Write-Output 'NuGet upstream notices and Avalonia NOTICE.md checks passed.'
 
-# Offline dual-anchor check: tools/upscaling/manifest.json license pins <-> third_party/ <-> AppDirectory.
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+# Resolve inline links from each shipped document, independently of the staging lists.
+$noticePayload = Join-Path $work 'editor-notices'
+Copy-EditorNoticeDocuments $repoRoot $noticePayload
+foreach ($base in $noticePayload, (Join-Path $noticePayload 'licenses/MDA')) {
+    foreach ($relative in 'THIRD_PARTY_NOTICES.md', 'LICENSING.md', 'third_party/nanoem-pmm/LICENSE.md') {
+        $original = Join-Path $repoRoot $relative
+        $document = Join-Path $base $relative
+        Assert-DistributionFile $document (Get-PackagingSha256 $original)
+        $text = Get-Content -LiteralPath $document -Raw -Encoding UTF8
+        $localLinks = @([regex]::Matches($text, '\]\(([^)]+)\)') | ForEach-Object {
+            $_.Groups[1].Value
+        } | Where-Object { $_ -notmatch '^(https?://|#)' })
+        if (!$localLinks.Count) { throw "No local notice links in $relative" }
+        foreach ($link in $localLinks) {
+            if ($link -notmatch '^[a-z0-9_./-]+$' -or $link.StartsWith('/') -or $link.Contains('..')) {
+                throw "Expected a repository-relative notice link: $link"
+            }
+            $source = Join-Path (Split-Path $original) $link
+            $destination = Join-Path (Split-Path $document) $link
+            Assert-DistributionFile $destination (Get-PackagingSha256 $source)
+        }
+    }
+    $upstream = Join-Path $base 'third_party/nuget-notices'
+    $linkedManifest = Get-Content -LiteralPath (Join-Path $upstream 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($file in $linkedManifest.entries.files) {
+        Assert-DistributionFile (Join-Path $upstream $file.path) $file.sha256
+    }
+}
+$collision = Join-Path $noticePayload 'licenses/MDA/third_party/smaa/LICENSE.txt'
+[IO.File]::WriteAllText($collision, 'conflicting text')
+Assert-Rejected { Copy-EditorNoticeDocuments $repoRoot $noticePayload } 'conflicting destination file: .*smaa'
+if ([IO.File]::ReadAllText($collision) -cne 'conflicting text') { throw 'Replaced conflicting notice' }
+
+# Offline dual-anchor check: tools/upscaling/manifest.json license pins <-> third_party/ <-> AppDirectory.
 $upscalingManifest = Get-Content -LiteralPath (Join-Path $repoRoot 'tools/upscaling/manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $providerSourceDirs = @{
     fsr = 'third_party/fsr-api'

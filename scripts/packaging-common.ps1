@@ -237,7 +237,7 @@ function Assert-NativeBuildProvenance([string]$RootDir) {
     }
 }
 
-function Get-SharedSourceNoticeList([string]$MikuDanceStudioNotice) {
+function Get-LinkedSourceNoticeList {
     return @(
         'third_party/smaa/LICENSE.txt',
         'third_party/fsr1/LICENSE.txt',
@@ -249,10 +249,15 @@ function Get-SharedSourceNoticeList([string]$MikuDanceStudioNotice) {
         'third_party/nanoem-pmm/LICENSE.MIT',
         'third_party/nanoem-pmm/LICENSE.md',
         'third_party/nanoem-pmm/LICENSE.MPL',
-        'third_party/bullet-2.75/BulletLicense.txt',
         'native/Mmd.Modern.Mikktspace/LICENSE.MikkTSpace.txt',
+        'src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT'
+    )
+}
+
+function Get-SharedSourceNoticeList([string]$MikuDanceStudioNotice) {
+    return (Get-LinkedSourceNoticeList) + @(
+        'third_party/bullet-2.75/BulletLicense.txt',
         'native/Mmd.Modern.Mikktspace/UPSTREAM.json',
-        'src/Yukiori.Physics.Bullet/GIMPACT-LICENSE-ZLIB.TXT',
         'src/Yukiori.Formats/LICENSE.unicode.txt',
         $MikuDanceStudioNotice,
         'src/Yukiori.Formats/Resources/README.md',
@@ -280,6 +285,29 @@ function Copy-IdempotentLegalFile([string]$Source, [string]$Destination) {
     }
 }
 
+function Copy-EditorNoticeDocuments([string]$RepoRoot, [string]$PayloadDir) {
+    # Keep both copies of the repository documents byte-identical. Only stage
+    # approved notice files, never arbitrary paths read from Markdown.
+    $relativePaths = @(
+        'LICENSE'
+        'LICENSING.md'
+        'THIRD_PARTY_NOTICES.md'
+        Get-LinkedSourceNoticeList
+        'src/Yukiori.Physics.Bullet/LICENSE.BulletCredits.txt'
+        'src/Yukiori.Animation/LICENSE.BabylonMmd.txt'
+        # The linked manifest needs its complete set of pinned companions.
+        'third_party/nuget-notices/manifest.json'
+        foreach ($file in Get-NuGetUpstreamNoticeFiles $RepoRoot) {
+            'third_party/nuget-notices/' + $file.RelativePath
+        }
+    )
+    foreach ($root in $PayloadDir, (Join-Path $PayloadDir 'licenses/MDA')) {
+        foreach ($relative in $relativePaths) {
+            Copy-IdempotentLegalFile (Join-Path $RepoRoot $relative) (Join-Path $root $relative)
+        }
+    }
+}
+
 function Copy-CoreLegalAndFfmpegNotices {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
@@ -292,9 +320,8 @@ function Copy-CoreLegalAndFfmpegNotices {
     $published = [IO.Path]::GetFullPath($PublishedDir).TrimEnd('\', '/')
     $payload = [IO.Path]::GetFullPath($PayloadDir).TrimEnd('\', '/')
 
-    foreach ($rootDoc in @('LICENSE', 'LICENSING.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md')) {
-        Copy-IdempotentLegalFile (Join-Path $repo $rootDoc) (Join-Path $payload $rootDoc)
-    }
+    Copy-EditorNoticeDocuments $repo $payload
+    Copy-IdempotentLegalFile (Join-Path $repo 'CHANGELOG.md') (Join-Path $payload 'CHANGELOG.md')
 
     $releaseNotesSource = Join-Path $repo 'docs/RELEASE_NOTES_V1.md'
     if (-not (Test-Path -LiteralPath $releaseNotesSource -PathType Leaf)) {
