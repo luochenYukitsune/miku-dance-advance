@@ -18,6 +18,7 @@ BULLET = "Yukiori.Physics.Bullet"
 BEPU = "Yukiori.Physics.Bepu"
 PLUGINS = "Yukiori.Plugins"
 CPU = {APP, "Yukiori.Core", "Yukiori.Animation", "Yukiori.Formats", "Yukiori.Physics", "SharpZipLib"}
+PLUGIN_LIBRARIES = {"Mda.HelloPlugin": "mda.hello", "Sample.Notes": "sample.notes"}
 ALLOWED = {
     "Cpu": CPU,
     "Bepu": CPU | {BEPU, "BepuPhysics", "BepuUtilities"},
@@ -25,7 +26,7 @@ ALLOWED = {
     "Modern": CPU | {RENDER, "Vortice.Direct3D12", "Vortice.D3DCompiler", "Vortice.DirectX", "Vortice.DXGI",
                      "Vortice.Mathematics", "SharpGen.Runtime", "SharpGen.Runtime.COM", "PolySharp"},
     "Plugin": {PLUGINS, CONTRACT},
-    "Mda.HelloPlugin": {CONTRACT},
+    **{name: {CONTRACT} for name in PLUGIN_LIBRARIES},
 }
 NATIVE = {
     BULLET: {"mmd_bullet.dll"},
@@ -128,7 +129,7 @@ def audit(tool, project, name, direct, output):
         files.update(package)
     check_notices(tool.feed, selected, output)
     expected = {name + ".dll", name + ".deps.json", "Licenses", *files}
-    if name != "Mda.HelloPlugin":
+    if name not in PLUGIN_LIBRARIES:
         expected.add(name + ".runtimeconfig.json")
     require({p.name for p in output.iterdir()} == expected, f"{name} unexpected output {list(output.iterdir())}")
     return dict(packages=sorted(selected), files=files)

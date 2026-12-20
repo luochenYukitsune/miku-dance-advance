@@ -247,20 +247,24 @@ public sealed partial class PmmProjectPlayback : IDisposable
             }
             controller.SetOutsideParentTrackWindows(TrackWindowsAt(id,entry.Source,saved?0:frame,saved));
             controller.SetOutsideParents(outside);
-            uint sampleFrame=saved?0:integer;
+            uint physicsFrame=saved?0:integer;
             if(PhysicsEnabled&&controller.SupportsPhysics&&!controller.PhysicsEnabled)
             {
                 var backend=physicsFactory(Plan.EffectivePhysics.Gravity,Plan.EffectivePhysics.GroundEnabled?0:null)
                     ??throw new InvalidOperationException("PMM physics factory returned no backend.");
                 if(legacyPhysicsBackends.Values.Any(active=>ReferenceEquals(active,backend)))
                     throw new InvalidOperationException("Independent PMM physics requires a distinct backend instance for each model.");
-                controller.EnablePhysics(backend,sampleFrame,ik,morphs);
+                controller.EnablePhysics(backend,physicsFrame,ik,morphs);
                 legacyPhysicsBackends.Add(id,backend);
             }
             // Freeze the local clock and solver at the tail, while still refreshing outside parents
             // and evaluation options. A zero-time Advance preserves physics history; Sample resets it.
             double actorElapsed=saved?elapsed:Math.Min(elapsed,Math.Max(0,(local-prior)/SceneAnimationSession.FramesPerSecond));
-            var pose=reset?controller.ResetPhysics(sampleFrame,ik,morphs):controller.Advance(local,actorElapsed,ik,morphs);
+            // Only the legacy rigid solver resets on an integer frame. Stateless actors
+            // sample the same local time as continuous playback, even in a physics-enabled project.
+            var pose = !reset ? controller.Advance(local, actorElapsed, ik, morphs)
+                : controller.PhysicsEnabled ? controller.ResetPhysics(physicsFrame, ik, morphs)
+                : controller.SampleAt(local, ik, morphs);
             var frameFlags=PmxOriginalFrameAdapter.FromEvaluatedMaterials(entry.Source.Model,pose.Surface,pose.Outline)
                 .Select(f=>f with{CastSelfShadow=f.CastSelfShadow&&(Plan.Document.Version==1||entry.Source.Source.SelfShadowEnabled),ReceiveSelfShadow=f.ReceiveSelfShadow&&(Plan.Document.Version==1||entry.Source.Source.SelfShadowEnabled)});
             entry.Frame=new(pose.Surface,pose.Outline,entry.Rest.OutlineOptions,materials:frameFlags);

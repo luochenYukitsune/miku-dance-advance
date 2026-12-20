@@ -35,6 +35,7 @@ public sealed class SharedReplayNeutralInputTests
 
         AssertSameTrajectory(editableCompat, neutralPairAuto);
         AssertSameTrajectory(editableCompat, neutralSeqExplicit);
+        AssertSameTrajectory(editableCompat, RunParitySequence(collide, InputMode.NeutralGroup));
 
         // Collision switch must produce an observable divergence on the post-contact trajectory.
         if (collide)
@@ -239,8 +240,157 @@ public sealed class SharedReplayNeutralInputTests
         Assert.Empty(host.CleanupDiagnostics);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FixedGroupReplayRestoresHalfTickBeforeSecondContact(bool collide)
+    {
+        // Three unit masses, radius 8/32. A closes the first 3/32 gap in three ticks.
+        // With contact enabled B travels another 3/32 before passing the impulse to C.
+        var a = CreateNeutralActor(Guid.NewGuid(), "a", 0, 2, collide ? (ushort)(1 << 5) : (ushort)0, 1, 0, 7, false);
+        var b = CreateNeutralActor(Guid.NewGuid(), "b", 19f / 32, 5, (1 << 2) | (1 << 6), 1, 0, 7, false);
+        var c = CreateNeutralActor(Guid.NewGuid(), "c", 38f / 32, 6, 1 << 5, 1, 0, 7, false);
+        var input = new[] { b, c, a };
+        var worlds = new List<ReplayTraceWorld>();
+        ReplayTraceWorld CreateWorld()
+        {
+            var world = new ReplayTraceWorld(ProjectPhysicsBackend.BepuMmd);
+            worlds.Add(world);
+            return world;
+        }
+
+        using var host = SharedReplaySession.CreateGroup(input, CreateWorld, Vector3.Zero, cancellationToken: Token);
+        Array.Reverse(input); // The host must retain the original order through reconstruction.
+        host.StabilizePhysicsAtCurrentFrame(1, Token);
+        host.SetActorClock(a.Id, 0, 4, Token);
+        host.ApplyImpulse(a.Id, 0, new(3.75f, 0, 0), default, Token);
+        host.Advance(6.5 * H, Token);
+        int cut = host.CommandCount;
+        Assert.Equal(4, cut);
+        Check(6, 1.625);
+        var held = host.Frame;
+        var heldC = held.Surface.Snapshot.GetVertex(b.Model.Vertices.Count).Position;
+        Continue();
+
+        using var ready = host.PrepareReplay(cut, Token);
+        var live = host.Frame;
+        Assert.Throws<InvalidOperationException>(() => host.SetPairedActorClock(b.Id, 1, cancellationToken: Token));
+        Assert.Throws<InvalidOperationException>(() => host.SetActorLoop(c.Id, 0, 2, 1, cancellationToken: Token));
+        Assert.Throws<OperationCanceledException>(() => host.Advance(H, new(true)));
+        Assert.Same(live, host.Frame);
+        Assert.Equal(cut + 2, host.CommandCount);
+        Assert.True(ready.TryPublish(Token));
+        Assert.False(ready.TryPublish(Token));
+        Assert.Equal(cut, host.CommandCount);
+        Check(6, 1.625);
+        Continue();
+
+        host.Dispose();
+        Assert.Equal(2, worlds.Count);
+        Assert.All(worlds, world =>
+        {
+            Assert.Equal(9, world.Ticks.Count);
+            Assert.Equal([(2, world.Ticks[0][2], 3.75f)], world.Kicks);
+            Assert.Equal(1, world.Disposals);
+        });
+        Assert.Equal(heldC, held.Surface.Snapshot.GetVertex(b.Model.Vertices.Count).Position);
+
+        void Continue()
+        {
+            host.Advance(H / 2, Token);
+            Check(7, 1.75);
+            host.Advance(H, Token);
+            Check(8, 2);
+        }
+
+        void Check(int ticks, double frame)
+        {
+            Assert.Equal(ticks + 1, host.SharedPhysicsStepCount);
+            Assert.Equal(frame, host.CurrentFrame);
+            Assert.Equal([b.Id, c.Id, a.Id], host.Actors.Select(actor => actor.ObjectId));
+            Assert.Equal(4, host.Actors.Single(actor => actor.ObjectId == a.Id).LocalFrame);
+            RealtimeRosterTests.Near((collide ? 3 : ticks) / 32d, host.GetBoneWorldMatrices(a.Id)[0].M41);
+            RealtimeRosterTests.Near((collide ? 22 : 19) / 32d, host.GetBoneWorldMatrices(b.Id)[0].M41);
+            double expectedC = (38 + (collide ? ticks - 6 : 0)) / 32d;
+            RealtimeRosterTests.Near(expectedC, host.GetBoneWorldMatrices(c.Id)[0].M41);
+            RealtimeRosterTests.Near(expectedC, host.Frame.Surface.Snapshot.GetVertex(b.Model.Vertices.Count).Position.X);
+        }
+    }
+
+    [Theory]
+    [InlineData(ProjectPhysicsBackend.BepuMmd)]
+    [InlineData(ProjectPhysicsBackend.Bullet)]
+    public void FixedGroupReplayRetriesFourthActorsLoopImpulseOnlyInFreshWorld(ProjectPhysicsBackend backend)
+    {
+        var (a, b) = NeutralPair(false, Guid.NewGuid(), Guid.NewGuid(), false);
+        var c = CreateNeutralActor(Guid.NewGuid(), "c", 2, 6, 0, 1, 0, 7, false);
+        var d = CreateNeutralActor(Guid.NewGuid(), "d", 4, 7, 0, 1, 3, 7, false);
+        var failed = new ReplayTraceWorld(backend);
+        var fresh = new ReplayTraceWorld(backend);
+        var worlds = new Queue<ReplayTraceWorld>([failed, fresh]);
+        using var host = SharedReplaySession.CreateGroup([a, b, c, d], worlds.Dequeue, Vector3.Zero, cancellationToken: Token);
+        host.SetActorLoop(d.Id, 6, 8, 4, cancellationToken: Token);
+        host.Advance(H / 2, Token);
+        var frame = host.Frame;
+        var actors = host.Actors;
+        var error = new InvalidOperationException("after impulse");
+        failed.StepFailure = error;
+        Assert.Same(error, Assert.Throws<InvalidOperationException>(() => host.Advance(H / 2, Token)));
+        Assert.True(host.IsFaulted);
+        Assert.Same(frame, host.Frame);
+        Assert.Same(actors, host.Actors);
+        Assert.Empty(failed.Ticks);
+        Assert.Equal(2, host.CommandCount);
+        Assert.Throws<InvalidOperationException>(() => host.Advance(H, Token));
+
+        using var recovery = host.PrepareReplay(2, Token);
+        Assert.True(recovery.TryPublish(Token));
+        Assert.False(host.IsFaulted);
+        Assert.Equal(1, failed.Disposals);
+        Assert.Empty(fresh.Kicks);
+        Assert.Equal(6.5, host.Actors.Single(actor => actor.ObjectId == d.Id).LocalFrame);
+        host.Advance(H / 2, Token);
+        Assert.Equal(1, host.SharedPhysicsStepCount);
+        RealtimeRosterTests.Near(4 + 3 * H, host.GetBoneWorldMatrices(d.Id)[0].M41);
+        host.Advance(H, Token);
+        Assert.Equal(6, host.Actors.Single(actor => actor.ObjectId == d.Id).LocalFrame);
+        RealtimeRosterTests.Near(4 + 6 * H, host.GetBoneWorldMatrices(d.Id)[0].M41);
+        Assert.Equal(2, host.GetBoneWorldMatrices(c.Id)[0].M41);
+        Assert.Equal([(1, fresh.Ticks[0][3], 3f)], fresh.Kicks);
+        Assert.Equal([(1, failed.SlotsAtFailure[3], 3f)], failed.Kicks);
+        host.Dispose();
+        Assert.Equal(1, fresh.Disposals);
+        Assert.Equal(6.5, actors.Single(actor => actor.ObjectId == d.Id).LocalFrame);
+    }
+
+    [Fact]
+    public void FixedGroupRejectsInvalidMembersBeforeAllocatingWorld()
+    {
+        var (a, b) = NeutralPair(false, Guid.NewGuid(), Guid.NewGuid(), false);
+        var cloth = a with { Id = Guid.NewGuid(), Model = BepuWorkflowFixture.Model(cloth: true) };
+        ICharacterPhysicsMutableBackend Unexpected() => throw new InvalidOperationException("Allocated backend");
+        Assert.Throws<ArgumentException>(() => SharedReplaySession.CreateGroup([a], Unexpected, Vector3.Zero, cancellationToken: Token));
+        Assert.Throws<ArgumentException>(() => SharedReplaySession.CreateGroup([a, b, a], Unexpected, Vector3.Zero, cancellationToken: Token));
+        Assert.Throws<ArgumentException>(() => SharedReplaySession.CreateGroup([a, b, cloth], Unexpected, Vector3.Zero, cancellationToken: Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            SharedReplaySession.CreateGroup([a, b, cloth], Unexpected, Vector3.Zero, cancellationToken: new(true)));
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        IEnumerable<RealtimeRosterActor> CancelDuringEnumeration()
+        {
+            yield return a;
+            stop.Cancel();
+            yield return b;
+            throw new InvalidOperationException("Read past cancellation");
+        }
+        var error = Assert.Throws<OperationCanceledException>(() =>
+            SharedReplaySession.CreateGroup(CancelDuringEnumeration(), Unexpected, Vector3.Zero, cancellationToken: stop.Token));
+        Assert.Equal(stop.Token, error.CancellationToken);
+    }
+
     private enum InputMode
     {
+        NeutralGroup,
         NeutralPairAutoSource,
         NeutralEnumerableExplicitSource,
         EditableCompat
@@ -282,6 +432,7 @@ public sealed class SharedReplayNeutralInputTests
 
         using var host = mode switch
         {
+            InputMode.NeutralGroup => SharedReplaySession.CreateGroup([aNeutral, bNeutral], CreateWorld, Vector3.Zero, 0, Token),
             InputMode.NeutralPairAutoSource => new SharedReplaySession(aNeutral, bNeutral, CreateWorld, Vector3.Zero, 0, Token),
             InputMode.NeutralEnumerableExplicitSource => new SharedReplaySession([aNeutral, bNeutral], CreateWorld, Vector3.Zero, 0, Token),
             _ => new SharedReplaySession([aEditable.Item, bEditable.Item], [aEditable.Motion, bEditable.Motion], CreateWorld, Vector3.Zero, 0, Token)
@@ -480,6 +631,7 @@ public sealed class SharedReplayNeutralInputTests
         public List<(int Step, int Slot, float X)> Kicks { get; } = [];
         public int Disposals { get; private set; }
         public Exception? StepFailure { get; set; }
+        public int[] SlotsAtFailure { get; private set; } = [];
         public string Name => inner.Name;
         public IReadOnlyList<string> Diagnostics => inner.Diagnostics;
 
@@ -513,6 +665,7 @@ public sealed class SharedReplayNeutralInputTests
         {
             if (StepFailure is { } error)
             {
+                SlotsAtFailure = active.ToArray();
                 StepFailure = null;
                 throw error;
             }

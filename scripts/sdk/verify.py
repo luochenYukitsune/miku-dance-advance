@@ -12,13 +12,15 @@ from pathlib import Path
 import re
 import shutil
 
-from assets import ALLOWED, APP, BEPU, BULLET, CONTRACT, PLUGINS, RENDER, audit, check_notices
+from assets import ALLOWED, APP, BEPU, BULLET, CONTRACT, PLUGINS, PLUGIN_LIBRARIES, RENDER, audit, check_notices
 from offline import Dotnet, digest, read, require, save
 
 KIT = Path(__file__).resolve().parent
 FEED = KIT / "feed"
 SAMPLE = KIT / "sample"
 HELLO = "Mda.HelloPlugin"
+NOTES = "Sample.Notes"
+PLUGIN_IMAGES = {f"plugins/{folder}/{name}.dll" for name, folder in PLUGIN_LIBRARIES.items()}
 PROVENANCE = "sdk-provenance.json"
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?\Z")
 DEPENDENCY_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.-]*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\Z")
@@ -31,13 +33,14 @@ SELECTION_PROFILES = (
 )
 ENTRIES = {
     "Cpu": [APP], "Bepu": [APP, BEPU], "Bullet": [APP, BULLET],
-    "Modern": [APP, RENDER], "Plugin": [PLUGINS], HELLO: [CONTRACT],
+    "Modern": [APP, RENDER], "Plugin": [PLUGINS],
+    **{name: [CONTRACT] for name in PLUGIN_LIBRARIES},
 }
 SOURCE = {
     "Cpu": ["CharacterHost", "Fixtures", "Cpu", "ContractV1", "Quickstart"],
     "Bepu": ["Ball", "Physics"], "Bullet": ["Ball", "Physics"],
     "Modern": ["CharacterHost", "Fixtures", "Modern"],
-    "Plugin": ["Plugin"], HELLO: ["HelloPlugin"],
+    "Plugin": ["Plugin"], HELLO: ["HelloPlugin"], NOTES: ["NotesPlugin"],
 }
 MISSING = {
     "Cpu": [APP + ".dll", "Yukiori.Physics.dll", "Yukiori.Core.dll", "Yukiori.Animation.dll",
@@ -140,7 +143,7 @@ def project(root, name, versions=None):
     root.mkdir(parents=True)
     for source in SOURCE[name]:
         shutil.copyfile(SAMPLE / (source + ".cs"), root / (source + ".cs"))
-    if name != HELLO:
+    if name not in PLUGIN_LIBRARIES:
         shutil.copyfile(KIT / "Host.cs", root / "Host.cs")
     direct = resolve_direct_references(name, versions)
     references = "".join(f'<PackageReference Include="{key}" Version="[{version}]" />'
@@ -152,7 +155,7 @@ def project(root, name, versions=None):
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <UseAppHost>false</UseAppHost>
-    <OutputType>{"Library" if name == HELLO else "Exe"}</OutputType>
+    <OutputType>{"Library" if name in PLUGIN_LIBRARIES else "Exe"}</OutputType>
     <DefineConstants>{name.upper() if name in ("Bepu", "Bullet") else ""}</DefineConstants>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -178,7 +181,7 @@ def build(work, cache, name, versions=None):
             pkg_id, pkg_ver = identity.split("/", 1)
             require(versions.get(pkg_id) == pkg_ver,
                     f"resolved package version mismatch for {pkg_id}: got {pkg_ver}, expected {versions.get(pkg_id)}")
-    if name != HELLO:
+    if name not in PLUGIN_LIBRARIES:
         publish = work / "publish" / name
         tool.run(root, "publish", file, "-c", "Release", "--no-build", "--no-restore",
                  "--disable-build-servers", "-p:DebugType=none", "-o", publish)
@@ -186,14 +189,24 @@ def build(work, cache, name, versions=None):
     return output, checked
 
 
-def install_plugin(work, cache, target, versions=None):
-    output, checked = build(work, cache, HELLO, versions=versions)
-    plugin = target / "plugins/mda.hello"
+def install_plugin(work, cache, target, name, manifest, versions):
+    output, checked = build(work, cache, name, versions=versions)
+    plugin = target / "plugins" / PLUGIN_LIBRARIES[name]
     plugin.mkdir(parents=True)
     for suffix in (".dll", ".deps.json"):
-        shutil.copyfile(output / (HELLO + suffix), plugin / (HELLO + suffix))
-    shutil.copyfile(SAMPLE / "mda-plugin.json", plugin / "mda-plugin.json")
+        shutil.copyfile(output / (name + suffix), plugin / (name + suffix))
+    shutil.copyfile(SAMPLE / manifest, plugin / "mda-plugin.json")
     return checked
+
+
+def stage_legacy_manifests(target):
+    # Use distinct IDs and retain a valid entry assembly so rejection must cite the legacy API.
+    source = target / "plugins" / PLUGIN_LIBRARIES[NOTES]
+    manifest = read(source / "mda-plugin.json")
+    for api in (1, 2):
+        legacy = source.parent / f"legacy-{api}"
+        shutil.copytree(source, legacy)
+        save(legacy / "mda-plugin.json", dict(manifest, apiVersion=api, id=f"legacy-{api}"))
 
 
 def missing_package(work, cache, packages, key, versions=None):
@@ -232,6 +245,8 @@ def check_run(tool, target, name, checked):
     if name == "Cpu":
         require([s[:3] for s in passed] == [f"{c}{n:02}" for c, end in (("P", 9), ("H", 6), ("C", 2))
                                           for n in range(1, end + 1)], output)
+    elif name == "Plugin":
+        require(passed == ["hello-enable-execute-disable", "legacy-manifests-rejected", "notes-storage-release"], output)
     else:
         require(len(passed) == 1, output)
     loaded = {}
@@ -240,7 +255,7 @@ def check_run(tool, target, name, checked):
             continue
         _, file, version, image = line.split()
         require(file not in loaded, "duplicate load " + file)
-        if file == "plugins/mda.hello/Mda.HelloPlugin.dll":
+        if file in PLUGIN_IMAGES:
             require(version == "1.0.0.0" and image == digest(target / file), file)
         else:
             asset = checked["files"][file]
@@ -254,7 +269,7 @@ def check_run(tool, target, name, checked):
     if name == "Modern":
         required.update(["dxcompiler.dll", "dxil.dll", "Vortice.Direct3D12.dll"])
     if name == "Plugin":
-        required.add("plugins/mda.hello/Mda.HelloPlugin.dll")
+        required.update(PLUGIN_IMAGES)
     require(required <= loaded.keys(), f"missing loads {required - loaded.keys()}")
     require(not any(tool.packages.iterdir()), "runtime cache used")
     return dict(passed=passed, loaded=loaded, trace=[s for s in lines if s.startswith("TRACE ")])
@@ -266,7 +281,9 @@ def verify(work, cache, name, versions=None):
     shutil.copytree(output, target)
     check_notices(FEED, checked["packages"], target)
     if name == "Plugin":
-        checked["plugin"] = install_plugin(work, cache, target, versions=versions)
+        checked["plugin"] = install_plugin(work, cache, target, HELLO, "mda-plugin.json", versions)
+        checked["notes"] = install_plugin(work, cache, target, NOTES, "notes.json", versions)
+        stage_legacy_manifests(target)
     files = {p.relative_to(target).as_posix(): digest(p) for p in target.rglob("*") if p.is_file()}
     for file, item in checked["files"].items():
         require(files[file] == item["sha256"], "staging drift " + file)
@@ -305,7 +322,8 @@ def main():
         for name in profiles:
             resolve_direct_references(name, versions)
             if name == "Plugin":
-                resolve_direct_references(HELLO, versions)
+                for library in sorted(PLUGIN_LIBRARIES):
+                    resolve_direct_references(library, versions)
     work.mkdir(parents=True)
     (work / "empty").mkdir()
     cache.mkdir(parents=True)
