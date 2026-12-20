@@ -251,6 +251,8 @@ public sealed class YukioriThreeEBoundaryTests
         "SharedReplaySession",
         "JoinGuest",
         "LeaveGuest",
+        "JoinRosterActor",
+        "LeaveRosterActor",
         "EnableSharedActorClocks",
         "SetActorClock",
         "SetPairedActorClock",
@@ -514,7 +516,7 @@ public sealed class YukioriThreeEBoundaryTests
             ("LeakyRuntime.cs", LogicalModule.Runtime, "namespace Yukiori.Application; internal sealed class LeakyRuntime { SceneProjectSession? p; RealtimeRosterSession? r; SharedReplaySession? sr; void Run() => _ = typeof(OfflineFrameRunner); }"),
             ("LeakyTimeline.cs", LogicalModule.Timeline, "namespace Yukiori.Application; internal sealed class LeakyTimeline { SceneProjectSession? p; SharedReplaySession? sr; }"),
             ("LeakyRealtime.cs", LogicalModule.Realtime, "namespace Yukiori.Application; internal sealed class LeakyRealtime { SceneProjectSession? p; void Run() => _ = typeof(OfflineFrameRunner); }"),
-            ("LeakyProjects.cs", LogicalModule.Projects, "namespace Yukiori.Application; internal sealed class LeakyProjects { RealtimeRosterSession? r; SharedReplaySession? sr; void Run() => JoinGuest(); }")
+            ("LeakyProjects.cs", LogicalModule.Projects, "namespace Yukiori.Application; internal sealed class LeakyProjects { RealtimeRosterSession? r; SharedReplaySession? sr; void Run() { JoinGuest(); JoinRosterActor(); } }")
         };
 
         var fileToModule = new Dictionary<string, LogicalModule>(StringComparer.OrdinalIgnoreCase);
@@ -568,7 +570,8 @@ public sealed class YukioriThreeEBoundaryTests
         Assert.Contains("Projects/LeakyProjects.cs -> Realtime.RealtimeRosterSession", result.Violations);
         Assert.Contains("Projects/LeakyProjects.cs -> Realtime.SharedReplaySession", result.Violations);
         Assert.Contains("Projects/LeakyProjects.cs -> Realtime.JoinGuest", result.Violations);
-        Assert.Equal(11, result.Violations.Count);
+        Assert.Contains("Projects/LeakyProjects.cs -> Realtime.JoinRosterActor", result.Violations);
+        Assert.Equal(12, result.Violations.Count);
     }
 
     [Fact]

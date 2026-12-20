@@ -13,42 +13,55 @@ public sealed partial class SceneAnimationSession
 {
     // Only the realtime roster owner calls these operations. It never exposes the mutable
     // scene, binds project tracks, starts preview work or installs outside parents.
-    internal void JoinGuest(RuntimeSceneObject item, SceneActorMotion motion, CancellationToken token)
+    internal void JoinRosterActor(RuntimeSceneObject item, SceneActorMotion motion, CancellationToken token)
     {
         RequireMutableSceneStructure();
         RequireHealthy();
-        _ = ValidatedSceneLayout.CreateRuntime([entries[0].Object, item]);
-        var guest = PrepareEntry(item, motion, CurrentFrame, token);
+        var objects = new RuntimeSceneObject[entries.Length + 1];
+        for (int i = 0; i < entries.Length; i++) objects[i] = entries[i].Object;
+        objects[^1] = item;
+        _ = ValidatedSceneLayout.CreateRuntime(objects);
+        var actor = PrepareEntry(item, motion, CurrentFrame, token);
         try
         {
-            var controller = guest.Controller!;
+            var controller = actor.Controller!;
             // Return the borrowed sample before touching any live slots.
             Matrix4x4[] bones;
-            using (var initial = controller.BeginSharedPhysicsSample(guest.MotionFrame(CurrentFrame),
+            using (var initial = controller.BeginSharedPhysicsSample(actor.MotionFrame(CurrentFrame),
                 motion.IkEnabled, motion.MorphsEnabled))
             {
                 bones = initial.BeforePhysicsBoneWorlds.ToArray();
-                guest = guest with { LocalFrame = SharedLocalFrame(guest, initial.Complete(bones)) };
+                actor = actor with { LocalFrame = SharedLocalFrame(actor, initial.Complete(bones)) };
             }
             controller.CommitSharedSolve();
             controller.AttachSharedPhysics(sharedStatus!);
             var definition = PmxCharacterPhysicsAdapter.Convert(motion.Model).Definition;
-            CommitRoster([entries[0], guest], token, world => world.AddActor(item.Id, definition, item.World, bones));
+            var next = new Entry[entries.Length + 1];
+            Array.Copy(entries, next, entries.Length);
+            next[^1] = actor;
+            CommitRoster(next, token, world => world.AddActor(item.Id, definition, item.World, bones));
         }
         catch
         {
-            Release(guest);
+            Release(actor);
             throw;
         }
     }
 
-    internal void LeaveGuest(CancellationToken token)
+    internal void LeaveRosterActor(Guid objectId, CancellationToken token)
     {
         RequireMutableSceneStructure();
         RequireHealthy();
-        var guest = entries[1];
-        CommitRoster([entries[0]], token, world => world.RemoveActor(guest.Object.Id));
-        Release(guest);
+        int index = Index(objectId);
+        if (index == 0)
+            throw new InvalidOperationException("The resident member cannot leave the roster.");
+        var departing = entries[index];
+        var next = new Entry[entries.Length - 1];
+        Array.Copy(entries, 0, next, 0, index);
+        if (index < entries.Length - 1)
+            Array.Copy(entries, index + 1, next, index, entries.Length - index - 1);
+        CommitRoster(next, token, world => world.RemoveActor(departing.Object.Id));
+        Release(departing);
     }
 
     private void CommitRoster(Entry[] next, CancellationToken token, Action<SharedCharacterPhysicsSession> change)

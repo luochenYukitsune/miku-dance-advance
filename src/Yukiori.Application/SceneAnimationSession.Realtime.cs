@@ -10,7 +10,12 @@ namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    internal void RequireReplayPair() => RequireActorClockSupport(0, paired: false);
+    internal void RequireReplayPair()
+    {
+        RequireActorClockSupport(0, paired: false);
+        if (entries.Length != 2)
+            throw new InvalidOperationException("Shared replay requires exactly two active rigid characters.");
+    }
 
     internal void ApplyReplayImpulse(Guid actorId, int localBodyIndex, Vector3 linear, Vector3 angular)
     {

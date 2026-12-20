@@ -116,12 +116,12 @@ public partial class EditorWindow
             shell.StopPlayback();
             shell.CurrentFrame = checked((int)target.Frame);
         }
-        MenuItem AtFrame(string label, ICommand command, string gesture) =>
+        MenuItem AtFrame(string label, ICommand command, string gesture, bool? enabled = null) =>
             Item(label, () =>
             {
                 Seek();
                 if (command.CanExecute(null)) command.Execute(null);
-            }, canSeek && command.CanExecute(null), gesture);
+            }, canSeek && (enabled ?? command.CanExecute(null)), gesture);
         MenuItem Jump() => Item("Mda.Text.Menu.JumpToFrame", Seek, canSeek && target.Frame != shell.CurrentFrame);
         var play = Item(shell.IsPlaying ? "Mda.Text.8d12fc0d4eb2" : "Mda.Text.c3396195e91c", shell.PlayCommand, "Space");
 
@@ -129,9 +129,32 @@ public partial class EditorWindow
         {
             var navigation = new List<Control> { Jump() };
             if (timeline.SceneTrack is { } scene)
-                navigation.Add(scene.Kind == SceneTrackKind.Camera
-                    ? AtFrame("Mda.Text.a619bd96a115", shell.SceneInspector.RegisterCameraKeyframeCommand, "Enter")
-                    : AtFrame("Mda.Text.e4b84a93325e", shell.SceneInspector.RegisterLightKeyframeCommand, "Enter"));
+            {
+                var inspector = shell.SceneInspector;
+                bool isCamera = scene.Kind == SceneTrackKind.Camera;
+                navigation.Add(isCamera
+                    ? AtFrame("Mda.Text.a619bd96a115", inspector.RegisterCameraKeyframeCommand, "Enter")
+                    : AtFrame("Mda.Text.e4b84a93325e", inspector.RegisterLightKeyframeCommand, "Enter"));
+                navigation.Add(new Separator());
+                navigation.Add(AtFrame("Mda.Text.c61bade89d5a",
+                    isCamera ? inspector.CopyCameraKeyframeCommand : inspector.CopyLightKeyframeCommand,
+                    "Ctrl+C", inspector.CanCopyAt(scene.Kind, target.Frame)));
+                navigation.Add(AtFrame("Mda.Text.c2449cd74350",
+                    isCamera ? inspector.PasteCameraKeyframeCommand : inspector.PasteLightKeyframeCommand,
+                    "Ctrl+V", inspector.CanPasteKind(scene.Kind)));
+                navigation.Add(AtFrame("Mda.Text.2f9daa828907",
+                    isCamera ? inspector.DeleteCameraKeyframeCommand : inspector.DeleteLightKeyframeCommand,
+                    "Delete", inspector.CanDeleteAt(scene.Kind, target.Frame)));
+                if (isCamera)
+                {
+                    navigation.Add(new Separator());
+                    navigation.Add(Item("Mda.Text.d20383c88bb0", () =>
+                    {
+                        Seek();
+                        OpenInterpolation(this, new RoutedEventArgs());
+                    }, canSeek && !shell.IsPlaying && !inspector.IsBusy && inspector.HasSceneKeyframeAt(SceneTrackKind.Camera, target.Frame)));
+                }
+            }
             navigation.Add(new Separator());
             navigation.Add(play);
             return navigation.ToArray();

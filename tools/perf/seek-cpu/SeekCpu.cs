@@ -23,7 +23,7 @@ internal sealed partial class SeekCpu
 {
     private const int Start = 90;
     private const int Target = 15;
-    private const int Warm = 120;
+    internal const int Warm = 120;
     private readonly SceneCompositionEditor layout = new();
     private readonly SceneActorMotion track;
     private readonly ProjectSettings settings = new()
@@ -58,6 +58,18 @@ internal sealed partial class SeekCpu
         if (!ok) throw new InvalidOperationException(stage);
     }
 
+    internal static string HexBits(float value) => BitConverter.SingleToUInt32Bits(value).ToString("X8");
+
+    internal static SceneVertex BallVertex(float x, float y, float offset) =>
+        new(new(x, y + offset, 0), Vector3.UnitZ, Vector2.Zero);
+
+    internal static void RequireClosed(Action probe, string stage)
+    {
+        try { probe(); }
+        catch (ObjectDisposedException) { return; }
+        throw new InvalidOperationException(stage + " still usable after disposal");
+    }
+
     private ICharacterPhysicsMutableBackend Shared(ProjectPhysicsSettings physics)
     {
         Require(physics == settings.Physics, "Unexpected physics settings");
@@ -69,7 +81,7 @@ internal sealed partial class SeekCpu
     }
 
     // Semi-implicit Euler, rounding each operation to binary32. The closed form loses one ULP.
-    private static float Height(int steps)
+    internal static float Height(int steps)
     {
         const float h = 1f / 120;
         float y = 8, v = 0;
@@ -236,14 +248,17 @@ internal sealed partial class SeekCpu
             Console.WriteLine(JsonSerializer.Serialize(new { mode = "playback", direct, tracked }));
             return 0;
         }
-        if (args is ["pose" or "pair" or "joint" or "load"])
+        if (args is ["pose" or "pair" or "joint" or "load" or "open" or "export-cpu" or "long-run"])
         {
             object result = args[0] switch
             {
                 "pose" => Pose.Check(),
                 "pair" => Pair.Check(),
                 "joint" => Joint.Check(),
-                _ => Load.Check()
+                "load" => Load.Check(),
+                "open" => Open.Check(),
+                "export-cpu" => ExportCpu.Check(),
+                _ => LongRun.Check()
             };
             Console.WriteLine(JsonSerializer.Serialize(result));
             return 0;
@@ -253,7 +268,7 @@ internal sealed partial class SeekCpu
         int count = 0;
         if (!check && !(args is ["sample", "project" or "single", var n] && int.TryParse(n, out count) && count > 0))
         {
-            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | joint | load | sample project|single <positive-count>");
+            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | joint | load | open | export-cpu | long-run | sample project|single <positive-count>");
             return 2;
         }
         Console.WriteLine(JsonSerializer.Serialize(new

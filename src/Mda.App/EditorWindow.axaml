@@ -13,7 +13,7 @@
         xmlns:controls="using:Mda.App.Controls"
         x:Class="Mda.App.EditorWindow"
         x:DataType="local:EditorShellViewModel"
-        Title="MDA · MikuDance Advance" Width="1480" Height="940"
+        Title="{Binding WindowTitle, FallbackValue='MDA · MikuDance Advance'}" Width="1480" Height="940"
         Icon="avares://Mda.App/Assets/Branding/mda.ico"
         MinWidth="1100" MinHeight="720" WindowStartupLocation="CenterScreen"
         Background="{DynamicResource EditorSurface}" Foreground="{DynamicResource EditorText}"
@@ -472,6 +472,8 @@
     <Style Selector="CheckBox:disabled"><Setter Property="Foreground" Value="{DynamicResource EditorDisabledTextShared}" /></Style>
     <Style Selector="TabItem:selected"><Setter Property="Foreground" Value="{DynamicResource MdaAccentSoft}" /></Style>
     <Style Selector="TabItem:selected /template/ Border"><Setter Property="BorderBrush" Value="{DynamicResource MdaAccentSoft}" /></Style>
+    <Style Selector="Border#FileDropHintBanner"><Setter Property="Background" Value="{DynamicResource EditorSelectedSurface}" /><Setter Property="BorderBrush" Value="{DynamicResource EditorSelection}" /></Style>
+    <Style Selector="Border#FileDropHintBanner.rejected"><Setter Property="Background" Value="{DynamicResource EditorPanelSurface}" /><Setter Property="BorderBrush" Value="{DynamicResource EditorErrorAccent}" /></Style>
   </Window.Styles>
   <Window.Resources>
     <ResourceDictionary>
@@ -549,9 +551,9 @@
             <MenuItem Name="PluginImportMenuItem" Header="{DynamicResource Mda.Text.Plugins.Io.ImportWithPlugin}" IsVisible="False" />
             <MenuItem Name="PluginExportMenuItem" Header="{DynamicResource Mda.Text.Plugins.Io.ExportWithPlugin}" IsVisible="False" />
           </MenuItem>
-          <MenuItem Name="EditMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.051836569928}" /></MenuItem.Header><MenuItem Header="{DynamicResource Mda.Text.926a50b98ece}" Command="{Binding UndoCommand}" InputGesture="Ctrl+Z" /><MenuItem Header="{DynamicResource Mda.Text.03717b6f1070}" Command="{Binding RedoCommand}" InputGesture="Ctrl+Y" /><Separator /><MenuItem Header="{DynamicResource Mda.Text.c61bade89d5a}" IsEnabled="{Binding IsAnimationInspector}" Command="{Binding Animation.CopyKeyframesCommand}" InputGesture="Ctrl+C" /><MenuItem Header="{DynamicResource Mda.Text.c2449cd74350}" IsEnabled="{Binding IsAnimationInspector}" Command="{Binding Animation.PasteKeyframesCommand}" InputGesture="Ctrl+V" /></MenuItem>
+          <MenuItem Name="EditMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.051836569928}" /></MenuItem.Header><MenuItem Header="{DynamicResource Mda.Text.926a50b98ece}" Command="{Binding UndoCommand}" InputGesture="Ctrl+Z" /><MenuItem Header="{DynamicResource Mda.Text.03717b6f1070}" Command="{Binding RedoCommand}" InputGesture="Ctrl+Y" /><Separator /><MenuItem Header="{DynamicResource Mda.Text.c61bade89d5a}" IsEnabled="{Binding IsAnimationInspector}" Command="{Binding Animation.CopyKeyframesCommand}" InputGesture="Ctrl+C" /><MenuItem Header="{DynamicResource Mda.Text.c2449cd74350}" IsEnabled="{Binding IsAnimationInspector}" Command="{Binding Animation.PasteKeyframesCommand}" InputGesture="Ctrl+V" /><MenuItem Name="DeleteKeyframesMenuItem" Header="{DynamicResource Mda.Text.Menu.DeleteKeyframes}" IsEnabled="{Binding IsAnimationInspector}" Command="{Binding Animation.DeleteKeyframesCommand}" InputGesture="Delete" /></MenuItem>
           <MenuItem Name="ModelMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.c98e118e0a43}" /></MenuItem.Header><MenuItem Header="{DynamicResource Mda.Text.814c34f6f2d1}" Click="OpenModelProperties" IsEnabled="{Binding Browser.HasSelectedModel}" /><MenuItem Name="ModelMaterialStyleMenuItem" Header="{DynamicResource Mda.Text.a0e377b3005d}" IsVisible="{Binding StyleInspector.IsModernEngine}" IsEnabled="{Binding StyleInspector.CanEditSelectedModelStyle}" Click="OpenModelMaterialProperties" /><Separator /><MenuItem Name="ReloadModelMaterialsMenuItem" Header="{DynamicResource Mda.Text.Materials.ReloadSelected}" Click="ReloadSelectedModelMaterials" IsEnabled="{Binding Browser.HasSelectedModel}" /><MenuItem Name="ReloadAllMaterialsMenuItem" Header="{DynamicResource Mda.Text.Materials.ReloadAll}" Click="ReloadAllMaterials" IsEnabled="{Binding HasProject}" /><Separator /><MenuItem Name="RestoreUnownedModelDataMenuItem" Header="{DynamicResource Mda.Text.Context.ReplaceModel.Unowned}" Click="RestoreUnownedModelData" IsEnabled="{Binding Browser.HasSelectedModel}" /><MenuItem Header="{DynamicResource Mda.Text.df725de98db0}" Click="OpenRigSettings" IsEnabled="{Binding Browser.HasSelectedModel}" /></MenuItem>
-          <MenuItem Name="MotionMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.b15435ced2c9}" /></MenuItem.Header><MenuItem Header="{DynamicResource Mda.Text.d20383c88bb0}" IsEnabled="{Binding #InlineCurveEditor.IsEnabled}" Click="OpenInterpolation" /><MenuItem Header="{DynamicResource Mda.Text.ca8e993e5d2e}" Command="{Binding Animation.RegisterKeyframeCommand}" InputGesture="Enter" /></MenuItem>
+          <MenuItem Name="MotionMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.b15435ced2c9}" /></MenuItem.Header><MenuItem Header="{DynamicResource Mda.Text.d20383c88bb0}" IsEnabled="{Binding #InlineCurveEditor.IsEnabled}" Click="OpenInterpolation" /><MenuItem Name="RegisterKeyframeMenuItem" Header="{DynamicResource Mda.Text.ca8e993e5d2e}" Command="{Binding RegisterKeyframeCommand}" InputGesture="Enter" /></MenuItem>
           <MenuItem Name="ViewMenuItem"><MenuItem.Header><TextBlock Text="{DynamicResource Mda.Text.1c5c06713870}" /></MenuItem.Header>
             <MenuItem Name="ShowLeftRailMenuItem" Header="{DynamicResource Mda.Text.Layout.AnimationDock}" ToggleType="CheckBox" IsChecked="True" Click="ToggleLeftRail" />
             <MenuItem Name="ShowRightRailMenuItem" Header="{DynamicResource Mda.Text.Ux.View.ShowRightRail}" ToggleType="CheckBox" IsChecked="True" Click="ToggleRightRail" />
@@ -620,8 +622,14 @@
               <WrapPanel Grid.Row="1" IsVisible="{Binding IsSceneInspector}" Margin="8,4">
                 <Button Name="TimelineRegisterCamera" Classes="action accentAction" Height="25" MinHeight="22" Padding="8,0" FontSize="12" Content="{DynamicResource Mda.Text.a619bd96a115}"
                     IsVisible="{Binding IsCameraInspector}" Command="{Binding SceneInspector.RegisterCameraKeyframeCommand}" />
+                <Button Name="TimelineDeleteCamera" Classes="action" Height="25" MinHeight="22" Padding="8,0" Margin="6,0,0,0" FontSize="12" Content="{DynamicResource Mda.Text.2f9daa828907}"
+                    ToolTip.Tip="{DynamicResource Mda.Text.SceneTrack.DeleteCameraTip}" AutomationProperties.Name="{DynamicResource Mda.Text.SceneTrack.DeleteCameraTip}"
+                    IsVisible="{Binding IsCameraInspector}" Command="{Binding SceneInspector.DeleteCameraKeyframeCommand}" />
                 <Button Name="TimelineRegisterMainLight" Classes="action accentAction" Height="25" MinHeight="22" Padding="8,0" FontSize="12" Content="{DynamicResource Mda.Text.e4b84a93325e}"
                     IsVisible="{Binding SceneInspector.ShowsPrimaryLightTrack}" Command="{Binding SceneInspector.RegisterLightKeyframeCommand}" />
+                <Button Name="TimelineDeleteMainLight" Classes="action" Height="25" MinHeight="22" Padding="8,0" Margin="6,0,0,0" FontSize="12" Content="{DynamicResource Mda.Text.2f9daa828907}"
+                    ToolTip.Tip="{DynamicResource Mda.Text.SceneTrack.DeleteLightTip}" AutomationProperties.Name="{DynamicResource Mda.Text.SceneTrack.DeleteLightTip}"
+                    IsVisible="{Binding SceneInspector.ShowsPrimaryLightTrack}" Command="{Binding SceneInspector.DeleteLightKeyframeCommand}" />
               </WrapPanel>
               <Border Grid.Row="1" Name="TimelineBatchTools" IsVisible="{Binding IsAnimationInspector}" Padding="8,6"
                       Background="{DynamicResource EditorSubtleSurface}" BorderBrush="{DynamicResource EditorSectionRule}" BorderThickness="0,0,0,1">
@@ -1291,6 +1299,17 @@
         </Border>
       </Grid>
     </Grid>
+    <Border Name="FileDropHintBanner" Grid.Row="2" IsVisible="False" IsHitTestVisible="False"
+            HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,6,16,0" Padding="12,6"
+            CornerRadius="6" BorderThickness="1" MaxWidth="620">
+      <Grid ColumnDefinitions="Auto,*">
+        <PathIcon Name="FileDropHintAcceptIcon" Grid.Column="0" Data="{StaticResource Phosphor.folder-open}" Width="14" Height="14"
+                  Foreground="{DynamicResource EditorSelection}" VerticalAlignment="Center" />
+        <PathIcon Name="FileDropHintRejectIcon" Grid.Column="0" Data="{StaticResource Phosphor.warning-circle}" Width="14" Height="14"
+                  Foreground="{DynamicResource EditorErrorAccent}" VerticalAlignment="Center" IsVisible="False" />
+        <TextBlock Name="FileDropHintText" Grid.Column="1" Classes="group" Margin="8,0,0,0" TextWrapping="Wrap" VerticalAlignment="Center" />
+      </Grid>
+    </Border>
     <Border Grid.Row="3" Classes="panelHeader menuBar" Padding="3,0,12,0" BorderThickness="0,1,0,0">
       <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto,Auto">
         <Button x:Name="ThemeToggle" Click="ToggleTheme" ToolTip.Tip="{DynamicResource Mda.Text.92ff7e1d7af1}"><TextBlock Text="{Binding ThemeLabel}" Classes="caption" /></Button>
@@ -1300,7 +1319,7 @@
         <TextBlock Name="PreviewSamplingStatus" Grid.Column="4" Text="{Binding PreviewSamplingSummary}" IsVisible="{Binding HasPreviewSamplingAdjustment}" ToolTip.Tip="{Binding PreviewSamplingHint}" Classes="caption" Margin="12,0" VerticalAlignment="Center" />
         <Button Name="FrameRateSettingsButton" Grid.Column="5" Click="OpenPreviewSettings" IsVisible="{Binding HasPreviewFrameRate}" ToolTip.Tip="{Binding PreviewFrameRateHint}"><TextBlock Name="PreviewFrameRateStatus" Text="{Binding PreviewFrameRateSummary}" IsVisible="{Binding HasPreviewFrameRate}"
                    ToolTip.Tip="{Binding PreviewFrameRateHint}" Classes="caption" MinWidth="90" Margin="4,0" VerticalAlignment="Center" /></Button>
-        <TextBlock Grid.Column="6" Text="{Binding Animation.FrameSummary}" Classes="caption" Margin="12,0" VerticalAlignment="Center" />
+        <TextBlock Name="StatusBarFrameSummary" Grid.Column="6" Text="{Binding ActiveFrameSummary}" Classes="caption" Margin="12,0" VerticalAlignment="Center" />
         <TextBlock Grid.Column="7" Text="MikuDance Advance" Classes="caption" VerticalAlignment="Center" />
       </Grid>
     </Border>

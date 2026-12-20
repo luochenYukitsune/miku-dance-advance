@@ -37,6 +37,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     {
         if (primaryLightTrackActive == active) return;
         primaryLightTrackActive = active; Changed(nameof(ShowsPrimaryLightTrack)); Changed(nameof(ActiveTimelineTrack));
+        DraftChanged();
     }
 
     private void RebuildSceneTimeline()
@@ -44,9 +45,11 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         cameraTimeline = new(SceneTrackKind.Camera, motion.CameraKeyframes.Select(key => key.Frame));
         lightTimeline = new(SceneTrackKind.Light, motion.LightKeyframes.Select(key => key.Frame));
         Changed(nameof(ActiveTimelineTrack)); Changed(nameof(CameraKeyframeSummary)); Changed(nameof(LightKeyframeSummary));
+        RefreshAvailability();
     }
     private SceneMotionAsset? source;
     private VmdSceneTracks tracks = new(new VmdMotion());
+    private SceneTrackClipboard? cameraClipboard, lightClipboard;
     private ScenePmmControlState? pmmControls;
     private IReadOnlyDictionary<Guid, (string Name, PmxModel Model)> cameraTargets = new Dictionary<Guid, (string, PmxModel)>();
     private int sceneSelectionIndex, currentFrame;
@@ -55,6 +58,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private bool isBusy, cameraDraft, lightDraft, selfShadowDraft, refreshingLocalization;
     private string status = "调整参数后，登记到当前帧";
     private object?[] statusArguments = [];
+    private Exception? statusError;
     private decimal? centerX, centerY, centerZ, rotationX, rotationY, rotationZ, distance, fov;
     private decimal? colorR, colorG, colorB, intensity, directionX, directionY, directionZ;
     private bool perspective;
@@ -65,6 +69,12 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         baseCamera = camera; baseLight = light ?? DefaultLight;
         RegisterCameraKeyframeCommand = new SceneCommand(RegisterCameraKeyframeAsync, () => CanRegisterCamera, ReportCommandFailure);
         RegisterLightKeyframeCommand = new SceneCommand(RegisterLightKeyframeAsync, () => CanRegisterLight, ReportCommandFailure);
+        DeleteCameraKeyframeCommand = new SceneCommand(DeleteCameraKeyframeAsync, () => CanDeleteCameraKeyframe, ReportCommandFailure);
+        CopyCameraKeyframeCommand = new SceneCommand(() => { CopyCameraKeyframe(); return Task.CompletedTask; }, () => CanCopyCameraKeyframe, ReportCommandFailure);
+        PasteCameraKeyframeCommand = new SceneCommand(PasteCameraKeyframeAsync, () => CanPasteCameraKeyframe, ReportCommandFailure);
+        DeleteLightKeyframeCommand = new SceneCommand(DeleteLightKeyframeAsync, () => CanDeleteLightKeyframe, ReportCommandFailure);
+        CopyLightKeyframeCommand = new SceneCommand(() => { CopyLightKeyframe(); return Task.CompletedTask; }, () => CanCopyLightKeyframe, ReportCommandFailure);
+        PasteLightKeyframeCommand = new SceneCommand(PasteLightKeyframeAsync, () => CanPasteLightKeyframe, ReportCommandFailure);
         RevertDraftCommand = new SceneCommand(() => { RevertDraft(); return Task.CompletedTask; }, () => CanRevertDraft, ReportCommandFailure);
         RevertLightDraftCommand = new SceneCommand(() => { RevertLightDraft(); return Task.CompletedTask; }, () => CanRevertLightDraft, ReportCommandFailure);
         LoadPoses();
@@ -75,6 +85,8 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public Action<VmdMotion>? CommitSceneMotion { get; set; }
     /// <summary>Project hosts commit the local camera and its retained PMM parent in one Undo step.</summary>
     public Action<VmdMotion, uint, PmmCameraPose?>? CommitSceneMotionWithCameraParent { get; set; }
+    /// <summary>Project hosts commit camera deletion or paste while clearing any PMM parent at the target frame in one Undo step.</summary>
+    internal Action<VmdMotion, uint>? CommitSceneMotionClearingCameraParent { get; set; }
     /// <summary>SceneTrackEditor owns scene conflicts; character MotionEditPlan is not applicable.</summary>
     public Func<SceneTrackEditPlan, Task<bool>>? ConfirmSceneOverwriteAsync { get; set; }
     /// <summary>Host validation includes raw native numeric text that has no parsed Value.</summary>
@@ -88,6 +100,12 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public event Action<VmdSelfShadowPose>? SelfShadowPoseChanged;
     public ICommand RegisterCameraKeyframeCommand { get; }
     public ICommand RegisterLightKeyframeCommand { get; }
+    public ICommand DeleteCameraKeyframeCommand { get; }
+    public ICommand CopyCameraKeyframeCommand { get; }
+    public ICommand PasteCameraKeyframeCommand { get; }
+    public ICommand DeleteLightKeyframeCommand { get; }
+    public ICommand CopyLightKeyframeCommand { get; }
+    public ICommand PasteLightKeyframeCommand { get; }
     public ICommand RevertDraftCommand { get; }
     public ICommand RevertLightDraftCommand { get; }
     public PmmCameraPose CameraPose => cameraPose;
@@ -103,14 +121,40 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public bool HasLightDraft => lightDraft;
     internal VmdSelfShadowPose SelfShadowPose => selfShadowPose;
     internal bool HasSelfShadowDraft => selfShadowDraft;
-    public bool HasDraft => IsCameraInspector ? HasCameraDraft : IsLightInspector && HasLightDraft;
+    public bool HasDraft => IsCameraInspector ? HasCameraDraft : ShowsPrimaryLightTrack && HasLightDraft;
     public bool CanRevertDraft => !IsBusy && HasDraft;
     public bool CanRevertLightDraft => !IsBusy && HasLightDraft;
-    private bool CanCommit => (CommitSceneMotion is not null || CommitSceneMotionWithCameraParent is not null)
-        && CanMutateProject?.Invoke() != false && ValidateInput?.Invoke() != false;
+    private bool CanCommitSceneTrack => (CommitSceneMotion is not null || CommitSceneMotionWithCameraParent is not null || CommitSceneMotionClearingCameraParent is not null)
+        && CanMutateProject?.Invoke() != false;
+    private bool CanCommit => CanCommitSceneTrack && ValidateInput?.Invoke() != false;
     public bool CanRegisterCamera => !IsBusy && CameraIsValid && CanCommit;
     public bool CanRegisterLight => !IsBusy && LightIsValid && CanCommit;
-    public string Status => Format(status, statusArguments);
+    public bool HasCameraKeyframeAtCurrentFrame => HasSceneKeyframeAt(SceneTrackKind.Camera, (uint)CurrentFrame);
+    public bool HasLightKeyframeAtCurrentFrame => HasSceneKeyframeAt(SceneTrackKind.Light, (uint)CurrentFrame);
+    public bool HasCameraClipboard => cameraClipboard is { IsEmpty: false };
+    public bool HasLightClipboard => lightClipboard is { IsEmpty: false };
+    public bool CanDeleteCameraKeyframe => CanDeleteAt(SceneTrackKind.Camera, (uint)CurrentFrame);
+    public bool CanCopyCameraKeyframe => CanCopyAt(SceneTrackKind.Camera, (uint)CurrentFrame);
+    public bool CanPasteCameraKeyframe => !IsBusy && HasCameraClipboard && CanCommitSceneTrack;
+    public bool CanDeleteLightKeyframe => CanDeleteAt(SceneTrackKind.Light, (uint)CurrentFrame);
+    public bool CanCopyLightKeyframe => CanCopyAt(SceneTrackKind.Light, (uint)CurrentFrame);
+    public bool CanPasteLightKeyframe => !IsBusy && HasLightClipboard && CanCommitSceneTrack;
+    internal bool HasSceneKeyframeAt(SceneTrackKind kind, uint frame) => kind switch
+    {
+        SceneTrackKind.Camera => motion.CameraKeyframes.Any(key => key.Frame == frame),
+        SceneTrackKind.Light => motion.LightKeyframes.Any(key => key.Frame == frame),
+        SceneTrackKind.SelfShadow => motion.SelfShadowKeyframes.Any(key => key.Frame == frame),
+        _ => false
+    };
+    internal bool CanDeleteAt(SceneTrackKind kind, uint frame) => !IsBusy && CanCommitSceneTrack && HasSceneKeyframeAt(kind, frame);
+    internal bool CanCopyAt(SceneTrackKind kind, uint frame) => !IsBusy && CanMutateProject?.Invoke() != false && HasSceneKeyframeAt(kind, frame);
+    internal bool CanPasteKind(SceneTrackKind kind) => kind switch
+    {
+        SceneTrackKind.Camera => CanPasteCameraKeyframe,
+        SceneTrackKind.Light => CanPasteLightKeyframe,
+        _ => false
+    };
+    public string Status => Format(status, statusArguments) + statusError?.Message;
     public string FrameSummary => Format("第 {0} 帧", CurrentFrame) + (HasDraft ? Text(" · 未登记") : "");
     public string CameraKeyframeSummary => Format("{0} 个相机关键帧", motion.CameraKeyframes.Count);
     public bool HasCameraParent => cameraPose.ParentModelIndex >= 0;
@@ -219,8 +263,26 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
             Changed(nameof(CameraParentObject)); Changed(nameof(CameraParentBone));
             return;
         }
+        var previousControls = pmmControls;
         pmmControls = controls;
+        if (committingTrack is SceneTrackKind.Light or SceneTrackKind.SelfShadow
+            || (cameraDraft && previousControls is not null && controls is not null
+                && SameCameraParentAtCurrentFrame(previousControls, controls)))
+        {
+            Changed(nameof(CameraParentObject)); Changed(nameof(CameraParentBone));
+            return;
+        }
         contextRevision++; LoadCamera(); DraftChanged();
+    }
+
+    private bool SameCameraParentAtCurrentFrame(ScenePmmControlState previous, ScenePmmControlState next)
+    {
+        var a = previous.CameraAt(CurrentFrame);
+        var b = next.CameraAt(CurrentFrame);
+        return a.ParentModelIndex == b.ParentModelIndex
+            && a.ParentBoneIndex == b.ParentBoneIndex
+            && a.IgnoreParentRotation == b.IgnoreParentRotation
+            && previous.CameraParentAt(CurrentFrame) == next.CameraParentAt(CurrentFrame);
     }
 
     /// <summary>Refresh after import, project transaction, Undo or Redo. Identical snapshots retain drafts.</summary>
@@ -244,12 +306,15 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         var template = motion.CameraKeyframes.LastOrDefault(k => k.Frame == frame);
         // Preserve existing curve bytes. New records use the format's own default curve policy.
         var defaults = template ?? new VmdCameraKeyframe();
-        return ApplyAsync(new VmdMotion { CameraKeyframes = [new VmdCameraKeyframe
+        var records = new VmdMotion { CameraKeyframes = [new VmdCameraKeyframe
         {
             Frame = frame, Interest = keyPose.LookAt, Rotation = keyPose.Angle, Distance = keyPose.Distance,
             ViewAngle = checked((uint)MathF.Round(keyPose.Fov)), Perspective = keyPose.Perspective,
             Interpolation = defaults.Interpolation
-        }] }, SceneTrackKind.Camera, "已登记相机关键帧");
+        }] };
+        return ApplyEditAsync(staged => staged.PrepareRegister(records), SceneTrackKind.Camera, "已登记相机关键帧",
+            staleStatus: "帧或工程已变化，请重新登记。", failureTemplate: "登记关键帧失败：{0}",
+            requireValidInput: true, cameraParentMode: CameraParentCommitMode.Attach);
     }
 
     public Task RegisterLightKeyframeAsync() => TryRegisterLightKeyframeAsync();
@@ -261,8 +326,59 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
             if (!LightIsValid || ValidateInput?.Invoke() == false) SetStatus("请先修正标出的输入值，再应用设置。");
             return Task.FromResult(false);
         }
-        return ApplyAsync(new VmdMotion { LightKeyframes = [new VmdLightKeyframe
-        { Frame = (uint)CurrentFrame, Color = LightPose.Color, Direction = LightPose.Direction }] }, SceneTrackKind.Light, "已登记主光关键帧");
+        var records = new VmdMotion { LightKeyframes = [new VmdLightKeyframe
+        { Frame = (uint)CurrentFrame, Color = LightPose.Color, Direction = LightPose.Direction }] };
+        return ApplyEditAsync(staged => staged.PrepareRegister(records), SceneTrackKind.Light, "已登记主光关键帧",
+            staleStatus: "帧或工程已变化，请重新登记。", failureTemplate: "登记关键帧失败：{0}",
+            requireValidInput: true, cameraParentMode: CameraParentCommitMode.Preserve);
+    }
+
+    public Task DeleteCameraKeyframeAsync() => DeleteSceneKeyframeAsync(SceneTrackKind.Camera, "Mda.Text.SceneTrack.DeletedCamera");
+
+    public Task DeleteLightKeyframeAsync() => DeleteSceneKeyframeAsync(SceneTrackKind.Light, "Mda.Text.SceneTrack.DeletedLight");
+
+    public void CopyCameraKeyframe() => CopySceneKeyframe(SceneTrackKind.Camera, "Mda.Text.SceneTrack.CopiedCamera");
+
+    public void CopyLightKeyframe() => CopySceneKeyframe(SceneTrackKind.Light, "Mda.Text.SceneTrack.CopiedLight");
+
+    public Task PasteCameraKeyframeAsync() => PasteSceneKeyframeAsync(SceneTrackKind.Camera, cameraClipboard, "Mda.Text.SceneTrack.PastedCamera");
+
+    public Task PasteLightKeyframeAsync() => PasteSceneKeyframeAsync(SceneTrackKind.Light, lightClipboard, "Mda.Text.SceneTrack.PastedLight");
+
+    private Task DeleteSceneKeyframeAsync(SceneTrackKind kind, string success)
+    {
+        uint frame = (uint)CurrentFrame;
+        if (!CanDeleteAt(kind, frame)) return Task.CompletedTask;
+        return ApplyEditAsync(staged => staged.PrepareDelete([new SceneKeyframeAddress(kind, frame)]), kind, success,
+            staleStatus: "编辑对象已变化，请重新操作", failurePrefix: "关键帧编辑失败：",
+            missingCommitStatus: "请先载入模型。", requireValidInput: false,
+            cameraParentMode: kind == SceneTrackKind.Camera ? CameraParentCommitMode.Clear : CameraParentCommitMode.Preserve);
+    }
+
+    private void CopySceneKeyframe(SceneTrackKind kind, string success)
+    {
+        uint frame = (uint)CurrentFrame;
+        if (!CanCopyAt(kind, frame)) return;
+        try
+        {
+            var copied = new SceneTrackEditor(motion).CopySelection([new SceneKeyframeAddress(kind, frame)]);
+            if (copied.IsEmpty) return;
+            if (kind == SceneTrackKind.Camera) cameraClipboard = copied;
+            else if (kind == SceneTrackKind.Light) lightClipboard = copied;
+            SetStatus(success);
+            RefreshAvailability();
+        }
+        catch (Exception ex) { SetFailure("复制失败：", ex); }
+    }
+
+    private Task PasteSceneKeyframeAsync(SceneTrackKind kind, SceneTrackClipboard? clipboard, string success)
+    {
+        if (!CanPasteKind(kind) || clipboard is not { IsEmpty: false }) return Task.CompletedTask;
+        uint targetFrame = (uint)CurrentFrame;
+        return ApplyEditAsync(staged => staged.PreparePaste(clipboard, targetFrame), kind, success,
+            staleStatus: "编辑对象已变化，请重新操作", failurePrefix: "粘贴关键帧失败：",
+            missingCommitStatus: "请先载入模型。", requireValidInput: false,
+            cameraParentMode: kind == SceneTrackKind.Camera ? CameraParentCommitMode.Clear : CameraParentCommitMode.Preserve);
     }
 
     public void RevertDraft()
@@ -294,27 +410,43 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         DraftChanged();
     }
 
-    private async Task<bool> ApplyAsync(VmdMotion records, SceneTrackKind kind, string success)
+    private enum CameraParentCommitMode { Preserve, Attach, Clear }
+
+    private async Task<bool> ApplyEditAsync(
+        Func<SceneTrackEditor, SceneTrackEditPlan> prepare,
+        SceneTrackKind kind,
+        string success,
+        string staleStatus,
+        string? failureTemplate = null,
+        string? failurePrefix = null,
+        string missingCommitStatus = "请先载入模型或打开工程，再登记关键帧。",
+        bool requireValidInput = false,
+        CameraParentCommitMode cameraParentMode = CameraParentCommitMode.Preserve)
     {
-        if (IsBusy || ValidateInput?.Invoke() == false) return false;
+        if (IsBusy || (requireValidInput && ValidateInput?.Invoke() == false)) return false;
         isBusy = true; RefreshAvailability();
         long revision = contextRevision;
         try
         {
-            if (CommitSceneMotion is null && CommitSceneMotionWithCameraParent is null) { SetStatus("请先载入模型或打开工程，再登记关键帧。"); return false; }
+            if (CommitSceneMotion is null && CommitSceneMotionWithCameraParent is null && CommitSceneMotionClearingCameraParent is null)
+            { SetStatus(missingCommitStatus); return false; }
             var staged = new SceneTrackEditor(motion);
-            var plan = staged.PrepareRegister(records);
+            var plan = prepare(staged);
             if (plan.Conflicts.Count != 0 && (ConfirmSceneOverwriteAsync is null || !await ConfirmSceneOverwriteAsync(plan)))
             { SetStatus("已取消覆盖关键帧"); return false; }
-            if (revision != contextRevision) { SetStatus("帧或工程已变化，请重新登记。"); return false; }
-            if (!CanCommit) return false;
+            if (revision != contextRevision) { SetStatus(staleStatus); return false; }
+            if (requireValidInput ? !CanCommit : !CanCommitSceneTrack) return false;
             staged.Apply(plan, confirmOverwrite: plan.Conflicts.Count != 0);
+            if (staged.Revision == 0) return false;
             var candidate = staged.ExportMotion();
             committingTrack = kind;
             try
             {
-                if (CommitSceneMotionWithCameraParent is { } commit)
-                    commit(candidate, checked((uint)CurrentFrame), kind == SceneTrackKind.Camera ? cameraPose : null);
+                uint frame = checked((uint)CurrentFrame);
+                if (cameraParentMode == CameraParentCommitMode.Clear && CommitSceneMotionClearingCameraParent is { } clearCommit)
+                    clearCommit(candidate, frame);
+                else if (CommitSceneMotionWithCameraParent is { } commit)
+                    commit(candidate, frame, cameraParentMode == CameraParentCommitMode.Attach ? cameraPose : null);
                 else CommitSceneMotion!(candidate);
                 if (revision == contextRevision)
                 {
@@ -326,7 +458,12 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
             SetStatus(success);
             return true;
         }
-        catch (Exception ex) { SetStatus("登记关键帧失败：{0}", ex.Message); return false; }
+        catch (Exception ex)
+        {
+            if (failureTemplate is not null) SetStatus(failureTemplate, ex.Message);
+            else SetFailure(failurePrefix ?? "关键帧编辑失败：", ex);
+            return false;
+        }
         finally { isBusy = false; RefreshAvailability(); }
     }
 
@@ -347,15 +484,9 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
             LoadRegisteredOrAllPoses();
             return;
         }
-        if (!hasAsset)
-        {
-            LoadCamera();
-            LoadLight();
-            if (!selfShadowDraft) LoadSelfShadow();
-            DraftChanged();
-            return;
-        }
-        if (!hadSource)
+        // Undoing the first paste and redoing the last deletion also cross the empty-asset
+        // boundary. Only a document change discards unrelated drafts (RefreshWorkspace).
+        if (!hadSource || !hasAsset)
         {
             if (!cameraDraft) LoadCamera();
             if (!lightDraft) LoadLight();
@@ -423,10 +554,11 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private void LoadCamera()
     {
         cameraDraftGeneration++;
-        cameraPose = tracks.CameraAt(CurrentFrame) ?? baseCamera;
-        if (pmmControls is { } controls)
+        // As in SceneAnimationSession.CameraPose, an empty VMD track still has the PMM initial pose.
+        var retained = pmmControls?.CameraAt(CurrentFrame);
+        cameraPose = tracks.CameraAt(CurrentFrame) ?? retained ?? baseCamera;
+        if (retained is { } parent)
         {
-            var parent = controls.CameraAt(CurrentFrame);
             cameraPose = cameraPose with { ParentModelIndex = parent.ParentModelIndex, ParentBoneIndex = parent.ParentBoneIndex,
                 IgnoreParentRotation = parent.IgnoreParentRotation };
         }
@@ -600,16 +732,29 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     }
     private void RefreshAvailability()
     {
-        Changed(nameof(IsBusy)); Changed(nameof(CanEdit)); Changed(nameof(CanRegisterCamera)); Changed(nameof(CanRegisterLight)); Changed(nameof(CanRevertDraft)); Changed(nameof(CanRevertLightDraft));
+        Changed(nameof(IsBusy)); Changed(nameof(CanEdit)); Changed(nameof(CanRegisterCamera)); Changed(nameof(CanRegisterLight));
+        Changed(nameof(HasCameraKeyframeAtCurrentFrame)); Changed(nameof(HasLightKeyframeAtCurrentFrame));
+        Changed(nameof(HasCameraClipboard)); Changed(nameof(HasLightClipboard));
+        Changed(nameof(CanDeleteCameraKeyframe)); Changed(nameof(CanCopyCameraKeyframe)); Changed(nameof(CanPasteCameraKeyframe));
+        Changed(nameof(CanDeleteLightKeyframe)); Changed(nameof(CanCopyLightKeyframe)); Changed(nameof(CanPasteLightKeyframe));
+        Changed(nameof(CanRevertDraft)); Changed(nameof(CanRevertLightDraft));
         if (!presentation.TryDeferCommands()) RaiseCommandAvailabilityChanged();
     }
     private void RaiseCommandAvailabilityChanged()
     {
-        foreach (var command in new[] { RegisterCameraKeyframeCommand, RegisterLightKeyframeCommand, RevertDraftCommand, RevertLightDraftCommand }) ((SceneCommand)command).Refresh();
+        foreach (var command in new[]
+        {
+            RegisterCameraKeyframeCommand, RegisterLightKeyframeCommand,
+            DeleteCameraKeyframeCommand, CopyCameraKeyframeCommand, PasteCameraKeyframeCommand,
+            DeleteLightKeyframeCommand, CopyLightKeyframeCommand, PasteLightKeyframeCommand,
+            RevertDraftCommand, RevertLightDraftCommand
+        }) ((SceneCommand)command).Refresh();
     }
     private void SetStatus(string value, params object?[] arguments)
-    { status = value; statusArguments = arguments; Changed(nameof(Status)); ReportStatus?.Invoke(Status); }
-    private void ReportCommandFailure(Exception error) => SetStatus("{0}{1}", Text("操作失败："), error.Message);
+    { status = value; statusArguments = arguments; statusError = null; Changed(nameof(Status)); ReportStatus?.Invoke(Status); }
+    private void SetFailure(string prefix, Exception error)
+    { status = prefix; statusArguments = []; statusError = error; Changed(nameof(Status)); ReportStatus?.Invoke(Status); }
+    private void ReportCommandFailure(Exception error) => SetFailure("操作失败：", error);
     private void RefreshLocalization()
     {
         refreshingLocalization = true;

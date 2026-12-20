@@ -216,7 +216,8 @@ public sealed class RealtimeRosterTests
         var guest = host.Join(source, b.Item, b.Motion, Token);
         Assert.Equal(30, host.Actors[1].LocalFrame);
         Assert.Equal(31.125, host.CurrentFrame);
-        Assert.Throws<InvalidOperationException>(() => host.Join(host.Current, b.Item, b.Motion, Token));
+        // Multi-actor rosters allow additional guests; re-joining a live ID is rejected by layout validation.
+        Assert.Throws<ArgumentException>(() => host.Join(host.Current, b.Item, b.Motion, Token));
         host.Advance(host.Current, H / 2, Token);
         Assert.Single(world.Ticks);
         Assert.Empty(world.Kicks);

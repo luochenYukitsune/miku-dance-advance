@@ -525,7 +525,7 @@ public sealed class EditorLightingWorkspaceTests : IAsyncDisposable
             using var gpu = new D3D12FrameSession();
             byte[] Pixels(PmmLightPose expectedLight)
             {
-                var frame = (PreviewFrame)capture.Invoke(viewport, [64, 64, Array.Empty<SceneObjectRenderRequest>(), null])!;
+                var frame = (PreviewFrame)capture.Invoke(viewport, [64, 64, Array.Empty<SceneObjectRenderRequest>(), false, null])!;
                 Assert.Equal(expectedLight, frame.Light);
                 var scene = D3D12ViewScene.Resolve(frame.Scene, frame.Camera, frame.Light, frame.SelfShadow, frame.MorphChannels,
                     new ViewQualityOptions(Antialiasing: FrameAntialiasing.Off), frame.ResolvedCamera, frame.CameraParentTransform);

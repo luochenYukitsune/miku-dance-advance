@@ -59,7 +59,7 @@ public sealed partial class SceneAnimationSession
         }
     }
 
-    private bool HasIndependentActorClocks => entries.Length == 2 && (entries[0].Clock is not null || entries[1].Clock is not null);
+    private bool HasIndependentActorClocks => Array.Exists(entries, static entry => entry.Clock is not null);
 
     private void RequireMutableSceneStructure()
     {
