@@ -74,9 +74,39 @@ Assert-DistributionNotices $payload
 $depsPath = Join-Path $AppDirectory 'Mda.App.deps.json'
 if (-not (Test-Path -LiteralPath $depsPath -PathType Leaf)) { throw "Missing Mda.App.deps.json: $depsPath" }
 $deps = Get-Content -LiteralPath $depsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+Copy-Item -LiteralPath $depsPath -Destination $payload
 $exportedNotices = @(Export-NuGetPackageNotices -Deps $deps -NugetPackages $env:NUGET_PACKAGES -PayloadRoot $payload)
 Assert-NuGetUpstreamNotices $payload
 Assert-DistributionNotices $payload
+
+# The staged inventory must cover the actual published deps, including RID-only
+# rows. Keep the real upstream files intact to isolate inventory failures.
+$inventoryPath = Join-Path $payload 'licenses/NuGet/package-notices.json'
+$inventoryBytes = [IO.File]::ReadAllBytes($inventoryPath)
+$stagedDepsPath = Join-Path $payload 'Mda.App.deps.json'
+try {
+    Remove-Item -LiteralPath $stagedDepsPath
+    Assert-Rejected { Assert-NuGetUpstreamNotices $payload } 'Missing distribution file: .*Mda\.App\.deps\.json'
+    Copy-Item -LiteralPath $depsPath -Destination $payload
+    Remove-Item -LiteralPath $inventoryPath
+    Assert-Rejected { Assert-NuGetUpstreamNotices $payload } 'Missing distribution file: .*package-notices\.json'
+    $withoutAvalonia = @($exportedNotices | Where-Object { $_.id -ne 'Avalonia' })
+    [IO.File]::WriteAllText($inventoryPath, (ConvertTo-Json -InputObject $withoutAvalonia -Depth 15))
+    Assert-Rejected { Assert-NuGetUpstreamNotices $payload } 'Missing NuGet inventory entry: Avalonia/'
+    $duplicate = $withoutAvalonia + @($withoutAvalonia[0])
+    [IO.File]::WriteAllText($inventoryPath, (ConvertTo-Json -InputObject $duplicate -Depth 15))
+    Assert-Rejected { Assert-NuGetUpstreamNotices $payload } 'Duplicate NuGet inventory entry'
+    foreach ($field in 'version', 'publishedLibraryType', 'inventorySource', 'runtimeTarget', 'contentHash') {
+        $records = [Text.Encoding]::UTF8.GetString($inventoryBytes) | ConvertFrom-Json
+        $records[0].$field = 'stale'
+        [IO.File]::WriteAllText($inventoryPath, (ConvertTo-Json -InputObject $records -Depth 15))
+        $diagnostic = if ($field -eq 'version') { 'Unexpected NuGet inventory entry' } else { "NuGet inventory mismatch .*$field" }
+        Assert-Rejected { Assert-NuGetUpstreamNotices $payload } $diagnostic
+    }
+} finally {
+    [IO.File]::WriteAllBytes($inventoryPath, $inventoryBytes)
+}
+Assert-NuGetUpstreamNotices $payload
 
 $noticeByPkg = @{}
 foreach ($row in $exportedNotices) {

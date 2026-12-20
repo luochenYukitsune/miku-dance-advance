@@ -108,18 +108,60 @@ if ($LASTEXITCODE) { throw 'Check failed' }
 
 `report project|single <预期条数> <每秒 ticks> <采样退出码>` 从标准输入读取**一次**采样的完整 JSONL。路径、正整数条数与频率取自采样计划和采样机，退出码取自采样进程，不能从到手的行数倒推或补填成功。报告会在本机重做四条无计时检查，逐项核对首行检查结果、每行路径、连续序号 0 到 n−1、频率、姿态与计量字段。只接受原生路径、非负整数 ticks 及完整结尾。非零采样退出码即使有足量记录也整批拒绝。参数错误返回 2，数据或检查失败返回 1，均无报告输出。请用同版工具复核，保留原文件和退出记录，缺任一项就作废。
 
-## 可选热进程采样
+## 安静独占对照的准备与核验
 
-仅在安静环境中全局严格串行运行。每次选一条路径，例如 `dotnet $probe sample project 30` 或 `dotnet $probe sample single 30`。末项是正整数样本数，示例不代表统计门槛。记录提交、CPU、供电、系统与运行时。首行是四组检查。再丢弃一次完整带计时预热，随后每轮用全新会话、无计数转发器，输出一行 JSON。以下示例将进程结果与原始数据一起留存。
+`plan` 只生成顺序，`audit` 只读已封存的文件并复用 `report` 的原始行和正确性校验。运行 `& ./tools/perf/seek-cpu/Test-Schedule.ps1` 可用真实 `check` 和合成 ticks 验证两者，无需启动采样。只有本节末尾所述的热进程回跳有计时入口。现有九项命令提供非计时检查，包括打开工程、CPU 导出预演和连续播放。拖动、首个可见画面、实际编码、离屏像素与长跑性能仍需各自的量具和资格核验。
+
+1. 一次只登记一个单元。A、B 在各自工作树和缓存锁定 Release 构建，量具源码、输入、后端和运行条件相同，只改变一个因素。分别运行 `check`，保留零退出及相同的四路结果，先完成受影响场景的独立正确性验证。固定两版提交、依赖与映像清单，保留散列及实际加载证明。
+2. 在单元说明中冻结主指标、方向、最小实际差距、护栏、作废条件、轮数和现场规则。写明本例的 90→15→16、无图形、共享物理、计时范围、CPU、供电、系统、运行时和预热。只接收 `process-hot`，每槽新进程，槽内按下节热身。进程冷启动和独立预填的磁盘热态须另立单元与量具。未控制的系统或驱动缓存如实标注，不清系统缓存。
+3. 先在同机同条件下独立确认定长空闲参考及剔除规则。参考和现场各段均需完整的整机 CPU、磁盘与 GPU 引擎来源和可核归因。只允许有证据的正常系统显示活动。缺覆盖、不可归因、供电不明、无独占、持续漂移或并行任务均停。禁止滚动挑低值、事后放宽或拿本批校准自身。
+4. 在新目录 `$folder` 保存 UTF-8 无 BOM 的 `plan.json`。以下 PowerShell 变量取自外部核准记录。四项摘要为大写 SHA-256，分别对应单元说明、空闲参考和 A、B 映像清单。示例的条数与块数仅展示格式。`count`、`aa` 和 `abba` 都须为正整数。`hz` 为事前核实的采样机频率。单会话可选 `single.seek` 或 `single.stabilize`。主指标可选 `meanMs`、`maxMs`、`p50Ms`、`p95Ms` 或 `p99Ms`。
 
 ```powershell
-$route = 'project'
-$n = 30
-$hz = [Diagnostics.Stopwatch]::Frequency
-$id = Join-Path $env:ModernCacheRoot ([guid]::NewGuid().ToString())
-dotnet $probe sample $route $n 1> "$id.jsonl" 2> "$id.stderr"
+@{ cell=$cell; reference=$reference; a=$imageA; b=$imageB; thermal='process-hot'
+   route='project'; stage='project.seek'; metric='p50Ms'; count=30; hz=$hz; aa=1; abba=2
+} | ConvertTo-Json | Set-Content (Join-Path $folder plan.json) -Encoding utf8
+$sequence = dotnet $probe plan $folder
+if ($LASTEXITCODE) { throw 'Invalid plan' }
+$sequence | ConvertFrom-Json | Select-Object -ExpandProperty slots
+```
+
+5. 由独立记录方预存计划原字节摘要。确认 `$sequence` 的 `plan` 等于外部摘要后，先按 `slots` 做 AA，四槽名依次为 A1、B1、B2、A2，但全部运行 A。校准核验和独立判读通过后才做 ABBA，四槽运行 A、B、B、A。两阶段块号和槽序号从零连续递增。全机串行，逐槽获得授权、确认空闲后，对指定映像运行下节单次 `sample`，参数取 `sampleArgs`。等待进程、子进程、写入及设备排空，复核空闲后才开始下一槽。报告与审计放在块外。
+6. 每次启动分配唯一的 32 位大写十六进制 `token`，保留原 stdout 为 `<token>.jsonl`、stderr、实参、原退出码和现场证据。独立记录方按实际发生顺序写两份 UTF-8 无 BOM 的回执 `aa.jsonl`、`abba.jsonl`，每进程一行。下列字段均必填，`observed` 依据实际身份与次序填写，不能从计划照抄。
+
+|回执字段|含义与准入要求|
+|---|---|
+|`observed`|与槽对象同形，含 `index`、`block`、`kind`、`slotId`、`image`，逐项与计划核对|
+|`plan`、`token`、`raw`、`exit`|计划摘要、启动标记、原 stdout 的 SHA-256、实际退出整数 0|
+|`thermal`、`reference`|实际冷热态和所用独立参考摘要，须与登记一致|
+|`before`、`after`、`exclusive`、`drained`、`state`|前后观察均为 `quiet`，独占和排空均为布尔真，全槽无异常且证据齐全才记 `clean`|
+
+7. 独立封存回执和摘要。在同口径工具上先核 AA，再沿用原 AA 摘要核全部。摘要必须从外部取得。工具校验记录间的一致性，无法认证现场、见证来源或防止封存前整套伪造。缺证保留未决，有干扰整块作废，产品异常按失败保留。不得补槽、覆盖失败或删除慢帧与 GC。
+
+```powershell
+dotnet $probe audit $folder $planSha $aaSha
+if ($LASTEXITCODE) { throw 'Invalid calibration' }
+# 另行确认校准，完成并封存全部对照块后
+dotnet $probe audit $folder $planSha $aaSha $abbaSha
+if ($LASTEXITCODE) { throw 'Invalid series' }
+```
+
+参数形状错误返回 2，文件、数据或校验失败返回 1，任一失败都不能使用部分输出。成功返回 0，每槽仅取一个进程指标（毫秒），按块列四值、两半差 B1−A1、B2−A2 及其平均 d。AA 单列，不能并入版本差。检查两半方向、首尾漂移和噪声，零分母只报绝对差。一块对照仅查流程，探索建议至少两块。另报各块 d 的中位数和范围、各侧进程中位数和四分位距，按预登记护栏判断。工具不签发性能结论。
+
+## 可选热进程采样
+
+仅在安静环境中全局严格串行运行。每次选一条路径，例如 `dotnet $probe sample project 30` 或 `dotnet $probe sample single 30`。末项是正整数样本数，示例不代表统计门槛。记录提交、CPU、供电、系统与运行时。首行是四组检查。再丢弃一次完整带计时预热，随后每轮用全新会话、无计数转发器，输出一行 JSON。以下为对照计划中已获准的单槽示例。用 PowerShell 7.4+ 保留原生 stdout 字节。先将 `$probe` 指向本槽已核映像，`$hz` 沿用已核计划。保存退出记录后，任何失败立即停止。
+
+```powershell
+$sampleArgs = ($sequence | ConvertFrom-Json).sampleArgs
+$route = $sampleArgs[1]
+$n = [int]$sampleArgs[2]
+$token = [guid]::NewGuid().ToString('N').ToUpperInvariant()
+$id = Join-Path $folder $token
+dotnet $probe @sampleArgs 1> "$id.jsonl" 2> "$id.stderr"
 $sampleExit = $LASTEXITCODE
 @{ route=$route; n=$n; hz=$hz; exitCode=$sampleExit } | ConvertTo-Json | Set-Content "$id.json" -Encoding utf8
+if ($sampleExit) { throw "Sample failed ($sampleExit)" }
 
 # 离线复核时，指定已保存的 $id 和同版 $probe
 $plan = Get-Content "$id.json" -Raw -Encoding utf8 | ConvertFrom-Json
