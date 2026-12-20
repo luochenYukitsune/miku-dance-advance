@@ -6,6 +6,7 @@
 
 using System.Numerics;
 using Yukiori.Formats;
+using Yukiori.Formats.Pmx.Editing;
 using Xunit;
 
 namespace Yukiori.Application.Tests;
@@ -40,6 +41,56 @@ public sealed class ExtendedMorphPlaybackTests
         controller.Sample(0);
         Assert.Equal(new Vector4(.25f), controller.MorphChannels.TextureFactors[0].Diffuse.Add);
     }
+
+    [Theory]
+    [InlineData(false, PmxMorphType.AdditionalUv1)]
+    [InlineData(true, PmxMorphType.AdditionalUv2)]
+    [InlineData(true, PmxMorphType.AdditionalUv3)]
+    [InlineData(true, PmxMorphType.AdditionalUv4)]
+    public void UndeclaredUvChannelIsRejectedBeforeAddingOrRetargetingMorph(bool hasUv1, PmxMorphType type)
+    {
+        var model = hasUv1 ? Model() : EditedMotionProjectTests.Model();
+        var source = AddUv(PmxMorphType.Uv, "existing").Apply(model);
+        var original = PmxWriter.ToBytes(source);
+        var add = AddUv(type);
+        var update = RetargetUv(source, type);
+
+        Assert.Throws<ArgumentException>(() => add.Validate(source));
+        Assert.Throws<ArgumentException>(() => add.Apply(source));
+        Assert.Throws<ArgumentException>(() => update.Validate(source));
+        Assert.Throws<ArgumentException>(() => update.Apply(source));
+        Assert.Equal(original, PmxWriter.ToBytes(source));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeclaredUvChannelPlaysAfterEditAndRoundTrip(bool retarget)
+    {
+        var source = Model();
+        if (retarget)
+            source = AddUv(PmxMorphType.Uv).Apply(source);
+        var patch = retarget ? RetargetUv(source, PmxMorphType.AdditionalUv1) : AddUv(PmxMorphType.AdditionalUv1);
+        patch.Validate(source);
+        using var bytes = new MemoryStream(PmxWriter.ToBytes(patch.Apply(source)));
+        var reopened = PmxReader.Read(bytes);
+        var rest = EditedMotionProjectTests.Rest(reopened);
+        var motion = new VmdMotion { MorphKeyframes = [new() { MorphName = "edited", Weight = .5f }] };
+        using var controller = new CharacterAnimationController(reopened, motion, rest.Surface, rest.Outline!);
+        controller.Sample(0);
+        Assert.Equal(new Vector4(3, 5, 7, 9), controller.MorphChannels.AdditionalUvs[0].Uv1);
+    }
+
+    static PmxMorphEditPatch AddUv(PmxMorphType type, string name = "edited") => new()
+    {
+        AddedMorphs = [new() { Name = name, EnglishName = "", ControlPanel = 4, Type = type,
+            UvOffsets = [new(0, new(4, 6, 8, 10))] }]
+    };
+
+    static PmxMorphEditPatch RetargetUv(PmxModel source, PmxMorphType type) => new()
+    {
+        UpdatedMorphs = [new() { MorphIndex = source.Morphs.Count - 1, Type = type }]
+    };
 
     static PmxModel Model()
     {

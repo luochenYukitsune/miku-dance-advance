@@ -378,6 +378,9 @@ public sealed record PmxMorphEditPatch : IPmxStructurePatch
                 break;
 
             case >= PmxMorphType.Uv and <= PmxMorphType.AdditionalUv4:
+                int channel = (int)morph.Type - (int)PmxMorphType.Uv;
+                if (channel > source.Header.AdditionalUvCount)
+                    throw new ArgumentException($"{prefix}.Type references undeclared additional UV channel {channel}.", prefix + ".Type");
                 for (int i = 0; i < morph.UvOffsets.Count; i++)
                 {
                     var offset = morph.UvOffsets[i];
