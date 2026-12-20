@@ -128,6 +128,61 @@ public sealed partial class EditorProjectPersistenceRoutingTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void UpgradeCopyKeepsPublishedBaselineWhenAnotherWorkspaceSaves(bool classic, bool saveAgain)
+    {
+        using var files = new Fixture();
+        EditorProjectWorkspace Create(string cache)
+        {
+            var workspace = classic ? files.Workspace() : new EditorProjectWorkspace();
+            workspace.PackageCacheDirectory = files.Path(cache);
+            return workspace;
+        }
+
+        string source = Legacy(files, classic);
+        byte[] original = File.ReadAllBytes(source);
+        string copy = files.Path("active" + Path.GetExtension(source));
+        using var first = Create("first");
+        first.Open(source, Token);
+        first.Save(copy, Token);
+        Assert.False(first.NeedsUpgradeCopy);
+        Assert.False(first.IsDirty);
+        if (saveAgain)
+        {
+            first.Edit(e => e.Settings = e.Settings with { Height = 800 });
+            first.Save(copy, Token);
+        }
+
+        byte[] baseline = File.ReadAllBytes(copy);
+        using var second = Create("second");
+        second.Open(copy, Token);
+        Assert.Equal(saveAgain ? 800 : 720, second.Session!.Settings.Height);
+        second.Edit(e => e.Settings = e.Settings with { Height = 900 });
+        second.Save(copy, Token);
+        byte[] winner = File.ReadAllBytes(copy);
+
+        first.Edit(e => e.Settings = e.Settings with { Height = 1080 });
+        int notifications = 0;
+        first.Changed += (_, _) => notifications++;
+        var conflict = Assert.Throws<SaveConcurrencyException>(() => first.Save(copy, Token));
+        Assert.Equal(SavePreflightOutcome.TargetModified, conflict.Outcome);
+        Assert.Equal(Digest(baseline), conflict.PreflightResult.ExpectedToken!.ExpectedSha256, ignoreCase: true);
+        Assert.Equal(Digest(winner), conflict.PreflightResult.ObservedToken!.ExpectedSha256, ignoreCase: true);
+        Assert.Equal(copy, first.ProjectPath);
+        Assert.True(first.IsDirty);
+        Assert.Equal(1080, first.Session!.Settings.Height);
+        Assert.Equal(0, notifications);
+        Assert.Equal(original, File.ReadAllBytes(source));
+        Assert.Equal(winner, File.ReadAllBytes(copy));
+        using var reopened = Create("reopened");
+        reopened.Open(copy, Token);
+        Assert.Equal(900, reopened.Session!.Settings.Height);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void UpgradeRetainsExactAliasesEvenAcrossDetachedCapture(bool classic)

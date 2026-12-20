@@ -107,11 +107,8 @@ public sealed class WorkspaceSaveCoordinatorTests
         if (fault == "taken")
             File.WriteAllBytes(dest, [9, 9]);
 
-        host.CustomWriteSnapshot = (stagePath, snap, token, release) =>
+        host.AfterStaging = stagePath =>
         {
-            if (release) snap.SaveAndDispose(stagePath, token);
-            else snap.Save(stagePath, token);
-
             switch (fault)
             {
                 case "cancel-before-lock":
@@ -169,6 +166,70 @@ public sealed class WorkspaceSaveCoordinatorTests
         Assert.Empty(Directory.GetFiles(fixture.DirectoryPath, ".*.pma"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UpgradePublicationRejectsChangedStageOrNewlyOccupiedDestination(bool occupied)
+    {
+        using var fixture = new TempDirFixture();
+        using var session = CreateSession(fixture.Path("actor.pmx"));
+        var host = new RecordingSaveHost(session, fixture.Path("cache")) { NeedsUpgradeCopy = true };
+        var coordinator = new WorkspaceSaveCoordinator(host);
+        string destination = fixture.Path("new.pma");
+        host.BeforeUpgradeMoveUnderLock = () =>
+        {
+            if (occupied)
+                File.WriteAllText(destination, "winner");
+            else
+            {
+                string stage = Assert.Single(Directory.GetFiles(fixture.DirectoryPath, ".*.pma"));
+                byte[] data = File.ReadAllBytes(stage);
+                data[0] ^= 1;
+                File.WriteAllBytes(stage, data);
+            }
+        };
+
+        var conflict = Assert.Throws<SaveConcurrencyException>(() => coordinator.Save(destination, Token));
+        Assert.Equal(occupied ? SavePreflightOutcome.TargetUnexpectedlyCreated : SavePreflightOutcome.TargetModified,
+            conflict.Outcome);
+        if (occupied) Assert.Equal("winner", File.ReadAllText(destination));
+        else Assert.False(File.Exists(destination));
+        Assert.Null(host.AdoptedPath);
+        Assert.True(host.NeedsUpgradeCopy);
+        Assert.Equal(0, host.NotifySavedCount);
+        Assert.Empty(Directory.GetFiles(fixture.DirectoryPath, ".*.pma"));
+    }
+
+    [Fact]
+    public void UpgradePublicationKeepsAnUncertainMoveLockedEvenIfDestinationBecomesFree()
+    {
+        using var fixture = new TempDirFixture();
+        using var session = CreateSession(fixture.Path("actor.pmx"));
+        var host = new RecordingSaveHost(session, fixture.Path("cache")) { NeedsUpgradeCopy = true };
+        var coordinator = new WorkspaceSaveCoordinator(host);
+        string destination = fixture.Path("blocked.pma");
+        // A directory is not an existing file. It makes the final no-overwrite move itself fail.
+        host.BeforeUpgradeMoveUnderLock = () => Directory.CreateDirectory(destination);
+        var error = Assert.Throws<SaveUncertainCommitException>(() => coordinator.Save(destination, Token));
+        Assert.Equal(destination, error.TargetPath);
+        Assert.True(error.UncertainState.IsAutomaticOverwriteBlocked);
+        Assert.True(Directory.Exists(destination));
+        Directory.Delete(destination);
+        host.BeforeUpgradeMoveUnderLock = null;
+        var retry = Assert.Throws<SaveConcurrencyException>(() => coordinator.Save(destination, Token));
+        Assert.Equal(SavePreflightOutcome.BlockedByUncertainCommit, retry.Outcome);
+        Assert.False(File.Exists(destination));
+        Assert.True(host.NeedsUpgradeCopy);
+        Assert.Null(host.AdoptedPath);
+        Assert.Equal(0, host.NotifySavedCount);
+        Assert.Empty(Directory.GetFiles(fixture.DirectoryPath, ".*.pma"));
+
+        string alternative = fixture.Path("alternate.pma");
+        coordinator.Save(alternative, Token);
+        Assert.Equal(alternative, host.AdoptedPath);
+        Assert.Equal(1, host.NotifySavedCount);
+    }
+
     [Fact]
     public void SaveUpgradeCopy_WhenStageCleanupFails_AttachesCleanupErrorWithoutSwallowingPrimaryException()
     {
@@ -191,11 +252,9 @@ public sealed class WorkspaceSaveCoordinatorTests
         string dest = fixture.Path("upgraded-cleanup.pma");
         FileStream? stageLock = null;
         string? capturedStagePath = null;
-        host.CustomWriteSnapshot = (stagePath, snap, token, release) =>
+        host.AfterStaging = stagePath =>
         {
             capturedStagePath = stagePath;
-            if (release) snap.SaveAndDispose(stagePath, token);
-            else snap.Save(stagePath, token);
             // Hold non-delete-shared handle on Windows so File.Delete(stage) throws IOException during unwind.
             stageLock = new FileStream(stagePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             File.WriteAllBytes(sourcePath, [1, 1, 1]);
@@ -328,6 +387,7 @@ public sealed class WorkspaceSaveCoordinatorTests
         public string? AdoptedPath { get; private set; }
         public int NotifySavedCount { get; private set; }
         public Action<string, PmaSaveSnapshot, CancellationToken, bool>? CustomWriteSnapshot { get; set; }
+        public Action<string>? AfterStaging { get; set; }
         public Action? BeforeUpgradeMoveUnderLock { get; set; }
         public Action<Guid, string>? OnNotifySaved { get; set; }
 
@@ -377,6 +437,13 @@ public sealed class WorkspaceSaveCoordinatorTests
             }
             if (release) snapshot.SaveAndDispose(path, token);
             else snapshot.Save(path, token);
+        }
+
+        public Action StageUpgradeCopy(string stage, string destination, PmaSaveSnapshot snapshot, CancellationToken token, bool release)
+        {
+            var publish = snapshot.StageNewCopy(stage, destination, release, token);
+            AfterStaging?.Invoke(stage);
+            return publish;
         }
 
         public bool TryAdoptCommittedSaveUnderDirtyLock(WorkspaceSnapshotOrigin origin, string destination, out Guid savedDocId)

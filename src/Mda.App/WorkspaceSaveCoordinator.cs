@@ -45,6 +45,8 @@ internal interface IWorkspaceSaveHost
         if (release) snapshot.SaveAndDispose(path, token);
         else snapshot.Save(path, token);
     }
+    Action StageUpgradeCopy(string stage, string destination, PmaSaveSnapshot snapshot, CancellationToken token, bool release)
+        => snapshot.StageNewCopy(stage, destination, release, token);
     bool TryAdoptCommittedSaveUnderDirtyLock(WorkspaceSnapshotOrigin origin, string destination, out Guid savedDocId);
     void CommitUpgradeMoveUnderDirtyLock(
         WorkspaceSnapshotOrigin origin,
@@ -246,12 +248,13 @@ internal sealed class WorkspaceSaveCoordinator(IWorkspaceSaveHost host)
             throw new IOException(EditorLocalization.Text("Mda.Text.Project.UpgradeNewFile"));
 
         string stage = Path.Combine(Path.GetDirectoryName(destination)!, "." + Guid.NewGuid().ToString("N") + snapshot.FileExtension);
+        Action publish;
         bool staged = false;
         try
         {
             try
             {
-                host.WriteSnapshot(stage, snapshot, token, release);
+                publish = host.StageUpgradeCopy(stage, destination, snapshot, token, release);
                 staged = true;
             }
             catch (PmaSaveCommittedException error)
@@ -274,7 +277,7 @@ internal sealed class WorkspaceSaveCoordinator(IWorkspaceSaveHost host)
             // Serialize only the final move and adoption with close and competing first saves.
             host.CommitUpgradeMoveUnderDirtyLock(origin, destination, adopt, token, () =>
             {
-                File.Move(stage, destination, overwrite: false);
+                publish();
                 staged = false;
             });
         }
