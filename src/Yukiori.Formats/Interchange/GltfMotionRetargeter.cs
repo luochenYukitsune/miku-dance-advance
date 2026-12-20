@@ -22,7 +22,8 @@ public static class GltfMotionRetargeter
     /// <summary>
     /// Reads one clip from self-contained glTF/GLB. VRM humanoid assignments take precedence over node names.
     /// Supply the source anatomical and accumulated node rest frames, MMD bind pose and native hips heights.
-    /// Hips translation requires a root node. Partial skeletons are allowed. Unmatched tracks are
+    /// Hips translation requires a root node. Rotation tracks require ancestors with positive uniform
+    /// scale and no shear or reflection. Partial skeletons are allowed. Unmatched tracks are
     /// reported and never redirected to another bone. Keep the report to recover the original file.
     /// </summary>
     public static GltfMotionConversionResult ConvertToVmd(
@@ -69,10 +70,11 @@ public static class GltfMotionRetargeter
                 ? CoordinateSystemTransform.NormalizeFiniteQuaternion(new(q[0], q[1], q[2], q[3]), nameof(node.Rotation))
                 : Quaternion.Identity;
             Vector3 origin = node.Translation is { } t ? new(t[0], t[1], t[2]) : Vector3.Zero;
-            var frames = new SortedSet<uint>();
+            // glTF clamps each channel to its first value before the first key. Supply that pose
+            // explicitly so a VMD reader cannot interpolate from an implicit rest key at frame zero.
+            var frames = new SortedSet<uint> { 0 };
             if (rotation != null) frames.UnionWith(rotation.Frames);
             if (translation != null) frames.UnionWith(translation.Frames);
-            if (frames.Count == 0) frames.Add(0); // A static limb can still need A/T pose compensation.
 
             foreach (uint frame in frames)
             {
@@ -114,6 +116,13 @@ public static class GltfMotionRetargeter
     private static Dictionary<(int Node, string Path), Track> ReadTracks(
         GltfDocument document, GltfAnimation clip, HumanoidRetargetPlan plan, ConversionDiagnosticCollector report)
     {
+        // GltfReader already verified that every node has at most one parent and there are no cycles.
+        var parents = new int[document.Nodes.Count];
+        Array.Fill(parents, -1);
+        for (int i = 0; i < document.Nodes.Count; i++)
+            foreach (int child in document.Nodes[i].Children)
+                parents[child] = i;
+
         var pairs = plan.Pairs.ToDictionary(p => p.SourceBoneIndex);
         var tracks = new Dictionary<(int, string), Track>();
         int total = 0;
@@ -135,10 +144,17 @@ public static class GltfMotionRetargeter
                 continue;
             }
 
-            if (path == "translation" && document.Nodes.Any(n => n.Children.Contains(node)))
+            if (path == "translation" && parents[node] >= 0)
                 throw new InvalidDataException("Hips translation requires a root node.");
             if (document.Nodes[node].Matrix != null)
                 throw new InvalidDataException($"Animated node {node} must use TRS.");
+            if (path == "rotation")
+            {
+                for (int ancestor = parents[node]; ancestor >= 0; ancestor = parents[ancestor])
+                    if (!SupportsChildRotation(document.Nodes[ancestor]))
+                        throw new InvalidDataException(
+                            $"{target} cannot be retargeted to VMD. Expected uniform positive scale and no shear or reflection at nodes[{ancestor}].");
+            }
             var input = document.Accessors[sampler.Input];
             var output = document.Accessors[sampler.Output];
             string type = path == "rotation" ? GltfConstants.AccessorTypeVec4 : GltfConstants.AccessorTypeVec3;
@@ -155,6 +171,34 @@ public static class GltfMotionRetargeter
                 throw new InvalidDataException($"Multiple channels drive node {node} path {path}.");
         }
         return tracks;
+    }
+
+    private static bool SupportsChildRotation(GltfNode node)
+    {
+        if (node.Matrix is not { } m)
+            return node.Scale is not { } s || (s[0] > 0 && s[0] == s[1] && s[0] == s[2]);
+
+        // glTF stores columns. A scaled rotation has orthogonal, equal-length axes and positive
+        // orientation. Compare relative to squared axis length to allow float matrix roundoff.
+        if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1) return false;
+        var x = new Vector3(m[0], m[1], m[2]);
+        var y = new Vector3(m[4], m[5], m[6]);
+        var z = new Vector3(m[8], m[9], m[10]);
+        // Rescale all columns together before squaring so tiny or large uniform scales stay valid.
+        float magnitude = MathF.Max(MathF.Abs(x.X), MathF.Max(MathF.Abs(x.Y), MathF.Abs(x.Z)));
+        if (magnitude == 0) return false;
+        x /= magnitude;
+        y /= magnitude;
+        z /= magnitude;
+        float squared = x.LengthSquared();
+        const float relativeTolerance = 1e-6f;
+        float tolerance = squared * relativeTolerance;
+        return MathF.Abs(y.LengthSquared() - squared) <= tolerance
+            && MathF.Abs(z.LengthSquared() - squared) <= tolerance
+            && MathF.Abs(Vector3.Dot(x, y)) <= tolerance
+            && MathF.Abs(Vector3.Dot(y, z)) <= tolerance
+            && MathF.Abs(Vector3.Dot(z, x)) <= tolerance
+            && Vector3.Dot(Vector3.Cross(x, y), z) > 0;
     }
 
     private static uint[] ReadFrames(float[] times, ConversionDiagnosticCollector report, string target)

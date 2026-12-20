@@ -126,6 +126,114 @@ public sealed class GltfMotionRetargeterTests
             [new(0, "Joint", "lower body"), new(1, "Joint", "upper body")]));
     }
 
+    [Theory]
+    [InlineData(0.5f, 0f, false)]
+    [InlineData(0f, 0.5f, false)]
+    [InlineData(0.5f, 0f, true)]
+    [InlineData(0f, 0.5f, true)]
+    public void LateKeysHoldTheirFirstValueFromFrameZero(float moveStart, float turnStart, bool sameBone)
+    {
+        var result = Transfer(StaggeredClip(moveStart, turnStart, sameBone));
+        Assert.False(result.Diagnostics.RequiresPreWriteNotice);
+        var motion = VmdReader.Read(new MemoryStream(VmdWriter.ToBytes(result.Motion)));
+        var root = motion.BoneKeyframes.Where(k => k.BoneName == "Root").ToArray();
+        var turn = motion.BoneKeyframes.Where(k => k.BoneName == (sameBone ? "Root" : "Torso")).ToArray();
+        uint[] early = [0, 30], late = [0, 15, 30];
+        Assert.Equal(sameBone || moveStart > 0 ? late : early, root.Select(k => k.Frame));
+        Assert.Equal(sameBone || turnStart > 0 ? late : early, turn.Select(k => k.Frame));
+        Near(new(2, 0, 0), root[0].Translation);
+        Near(new(6, 0, 0), root[^1].Translation);
+        Near(Vector3.UnitY, Vector3.Transform(Vector3.UnitX, turn[0].Rotation));
+        Near(-Vector3.UnitX, Vector3.Transform(Vector3.UnitX, turn[^1].Rotation));
+        if (moveStart > 0 || sameBone)
+            Near(new(moveStart > 0 ? 2 : 4, 0, 0), root[1].Translation);
+        if (turnStart > 0 || sameBone)
+            Near(turnStart > 0 ? Vector3.UnitY : new(-0.70710678f, 0.70710678f, 0),
+                Vector3.Transform(Vector3.UnitX, turn[1].Rotation));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RejectsNonUniformScaleOnParentOrUnmappedAncestor(bool indirect)
+    {
+        var clip = StaggeredClip();
+        var parent = new GltfNode { Name = "hips", Children = [1], Scale = [2, 1, 1] };
+        var child = clip.Nodes[1];
+        // At the 135 degree midpoint, scale (2,1,1) gives basis vectors with dot product +1.5.
+        if (indirect)
+            clip = clip with { Nodes = [clip.Nodes[0], child, new GltfNode
+            {
+                Children = [0], Matrix = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+            }] };
+        else
+            clip = clip with { Nodes = [parent, child] };
+        var animation = clip.Animations[0];
+        clip = clip with { Animations = [animation with { Channels = [animation.Channels[1]] }] };
+        var error = Assert.Throws<InvalidDataException>(() => Transfer(clip));
+        Assert.Contains(indirect ? "nodes[2]" : "nodes[0]", error.Message);
+    }
+
+    [Fact]
+    public void UniformParentAndUnrelatedStretchDoNotChangeMotion()
+    {
+        var clip = StaggeredClip();
+        var result = Transfer(clip with { Nodes = [
+            clip.Nodes[0] with { Scale = [2, 2, 2] }, clip.Nodes[1], new GltfNode { Scale = [3, 1, 1] }] });
+        Assert.False(result.Diagnostics.RequiresPreWriteNotice);
+        Assert.Equal(VmdWriter.ToBytes(Transfer(clip).Motion), VmdWriter.ToBytes(result.Motion));
+    }
+
+    [Fact]
+    public void MatrixAncestorMustPreserveAnglesAndHandedness()
+    {
+        var clip = StaggeredClip();
+        var rotation = clip.Animations[0].Channels[1];
+        clip = clip with { Animations = [clip.Animations[0] with { Channels = [rotation] }] };
+        GltfDocument WithBasis(float x, float y, float z) => clip with
+        {
+            Nodes = [clip.Nodes[0] with { Matrix = [2, 0, 0, 0, x, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1] }, clip.Nodes[1]]
+        };
+
+        Assert.Equal(VmdWriter.ToBytes(Transfer(clip).Motion), VmdWriter.ToBytes(Transfer(WithBasis(0, 2, 2)).Motion));
+        Assert.Throws<InvalidDataException>(() => Transfer(WithBasis(1.2f, 1.6f, 2))); // equal lengths, not orthogonal
+        Assert.Throws<InvalidDataException>(() => Transfer(WithBasis(0, 2, -2)));
+    }
+
+    private static GltfMotionConversionResult Transfer(GltfDocument clip) =>
+        GltfMotionRetargeter.ConvertToVmd(GltfWriter.ToGlbBytes(clip), 0,
+            [new(0, "Root", "lower body"), new(1, "Torso", "upper body")],
+            SkeletonBindPose.CreateTPose(), SkeletonBindPose.CreateTPose(), 1, 1);
+
+    private static GltfDocument StaggeredClip(float moveStart = 0, float turnStart = 0, bool sameBone = false)
+    {
+        using var data = new MemoryStream();
+        using (var writer = new BinaryWriter(data, Encoding.UTF8, leaveOpen: true))
+            foreach (float value in new float[] { moveStart, 1, turnStart, 1, 2, 0, 0, 6, 0, 0,
+                0, 0, 0.70710678f, 0.70710678f, 0, 0, 1, 0 })
+                writer.Write(value);
+        int size = (int)data.Length;
+        GltfAccessor Accessor(string type, int offset) => new()
+        {
+            ComponentType = GltfComponentType.Float, Type = type, Count = 2, BufferView = 0, ByteOffset = offset
+        };
+        return new GltfDocument
+        {
+            Asset = new() { Version = "2.0" },
+            Nodes = [new() { Name = "hips", Children = [1] }, new() { Name = "spine", Translation = [0, 1, 0] }],
+            Buffers = [new() { ByteLength = size, Data = data.ToArray() }],
+            BufferViews = [new() { Buffer = 0, ByteLength = size }],
+            Accessors = [Accessor("SCALAR", 0) with { Min = [moveStart], Max = [1] },
+                Accessor("SCALAR", 8) with { Min = [turnStart], Max = [1] }, Accessor("VEC3", 16), Accessor("VEC4", 40)],
+            Animations = [new()
+            {
+                Samplers = [new() { Input = 0, Output = 2 }, new() { Input = 1, Output = 3 }],
+                Channels = [new() { Sampler = 0, Target = new() { Node = 0, Path = "translation" } },
+                    new() { Sampler = 1, Target = new() { Node = sameBone ? 0 : 1, Path = "rotation" } }]
+            }]
+        };
+    }
+
     private static void Near(Vector3 expected, Vector3 actual) =>
         Assert.InRange(Vector3.Distance(expected, actual), 0, 1e-6f);
 
