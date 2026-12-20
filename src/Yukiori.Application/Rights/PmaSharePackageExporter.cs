@@ -48,9 +48,6 @@ public static class PmaAssetRightsExtension
             || !extensions.TryGetValue(ExtensionName, out var value)
             || captured.Options.OptionalExtensions.ContainsKey(ExtensionName)) return extensions;
 
-        var paths = captured.Project.Composition.Objects.ToDictionary(o => o.Id, o => Path.GetFullPath(o.SourcePath));
-        if (retained.Models.All(m => paths.ContainsKey(m.ObjectId))) return extensions;
-
         RightsArchiveDocument archive;
         Dictionary<string, ModelCredit> previous;
         var entries = new Dictionary<string, RightsArchiveAssetEntry>(StringComparer.Ordinal);
@@ -69,28 +66,52 @@ public static class PmaAssetRightsExtension
             return extensions;
         }
 
-        var staged = SceneProjectRightsInspector.Versions(models, files).ToLookup(pair => pair.Credit.Key);
+        // A replacement keeps both the object ID and the old raw backup. Use the
+        // identity that inspection will restore, independently of backup ownership.
+        var paths = captured.Project.Composition.Objects.ToDictionary(o => o.Id, o => Path.GetFullPath(o.SourcePath));
+        var staged = SceneProjectRightsInspector.Versions(models, files).ToArray();
+        var active = staged.ToLookup(pair => pair.Credit.ForArchive().Key);
         var changes = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var group in staged)
+        foreach (var group in active)
         {
-            // A portable instance becomes a new raw backup only after the original is gone.
-            // Require the exact extracted path, identical staged bytes and a single attribution.
             string path = paths[group.First().Version.ObjectId];
-            if (!previous.TryGetValue(path, out var original) || staged.Contains(original.Key)
+            if (!previous.TryGetValue(path, out var original) || active.Contains(original.Key)
                 || entries.ContainsKey(group.Key) || !entries.TryGetValue(original.Key, out var entry)
                 || entry.AssetKind is not (RightsAssetKind.Model or RightsAssetKind.Stage or RightsAssetKind.Accessory)
                 || original.Source != group.Key || group.Any(pair =>
                     !AssetPathSafety.PathComparer.Equals(paths[pair.Version.ObjectId], path)
-                    || pair.Credit.Portable != group.Key || pair.Credit.Source != group.Key))
+                    || pair.Credit.Key != group.Key || pair.Credit.Portable != group.Key || pair.Credit.Source != group.Key))
                 continue;
             if (!changes.TryAdd(original.Key, group.Key)) return extensions;
         }
         if (changes.Count == 0) return extensions;
-        var assets = archive.Assets.Select(entry => changes.TryGetValue(entry.AssetKey, out string? key)
-            ? entry with { AssetKey = key } : entry).ToArray();
+        var backups = staged.Select(pair => pair.Credit.Key).ToHashSet(StringComparer.Ordinal);
+        var revised = RebindCopies(archive, changes, backups);
         return new Dictionary<string, JsonElement>(extensions, StringComparer.Ordinal)
         {
-            [ExtensionName] = Encode(RightsExportFormatter.SerializeArchiveJson(archive with { Assets = assets }))
+            [ExtensionName] = Encode(RightsExportFormatter.SerializeArchiveJson(revised))
+        };
+    }
+
+    private static RightsArchiveDocument RebindCopies(RightsArchiveDocument archive,
+        Dictionary<string, string> changes, HashSet<string> backups)
+    {
+        var assets = new List<RightsArchiveAssetEntry>(archive.Assets.Count);
+        foreach (var entry in archive.Assets)
+        {
+            if (!changes.TryGetValue(entry.AssetKey, out var key))
+            {
+                assets.Add(entry);
+                continue;
+            }
+            if (backups.Contains(entry.AssetKey)) assets.Add(entry);
+            assets.Add(entry with { AssetKey = key });
+        }
+        return archive with
+        {
+            Assets = assets,
+            Summary = new(assets.Count, assets.Count(a => a.Terms.HasAnyRestrictionReminder),
+                assets.Count(a => a.Terms.AreAllUnknown), assets.Count(a => a.ReviewedByUser))
         };
     }
 
