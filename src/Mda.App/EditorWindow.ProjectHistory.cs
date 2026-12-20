@@ -38,13 +38,30 @@ public partial class EditorWindow
         var workspace = shell.Workspace;
         var document = workspace.DocumentId;
         string title = EditorLocalization.Text("Mda.Text.Versions.Title");
-        EditorProjectVersions? versions = null;
-        await ExecuteAsync(title, async token =>
-            versions = await Task.Run(() => new EditorProjectVersions(workspace, directory), token));
-        if (versions is null) return;
+        EditorProjectVersions? current = null;
+        async Task WriteAsync(Func<CancellationToken, Task> write)
+        {
+            await ExecuteAsync(title, async token =>
+            {
+                try { await write(token); }
+                catch (HistoryViewChangedException)
+                {
+                    // Show the failure, then rebuild the picker. Never resubmit an old selection.
+                    current = null;
+                    throw EditorLocalization.InvalidOperation("Mda.Text.Versions.Changed");
+                }
+            });
+        }
 
         while (ReferenceEquals(shell, _shell) && workspace.DocumentId == document && !shell.IsBusy)
         {
+            if (current is null)
+            {
+                await ExecuteAsync(title, async token =>
+                    current = await Task.Run(() => new EditorProjectVersions(workspace, directory), token));
+                if (current is null || !ReferenceEquals(shell, _shell) || workspace.DocumentId != document) return;
+            }
+            var versions = current;
             var picker = new EditorProjectHistoryWindow(this, versions, shell.HasProject && !workspace.NeedsUpgradeCopy);
             var request = await picker.ShowDialog<VersionRequest?>(this);
             if (request is null || workspace.DocumentId != document || !ReferenceEquals(shell, _shell)) return;
@@ -62,50 +79,50 @@ public partial class EditorWindow
                         && await EnsureMotionHeadersAsync()
                         && (!shell.SceneInspector.HasLightDraft || await shell.SceneInspector.TryRegisterLightKeyframeAsync())
                         && workspace.DocumentId == document)
-                        await ExecuteAsync(title, token => versions.RecordAsync(request.Label, token));
+                        await WriteAsync(token => versions.RecordAsync(request.Label, token));
                     break;
                 case VersionAction.Fork:
-                    await ExecuteAsync(title, token => Task.Run(() => versions.Fork(request.Label, request.Source!.Value, token), token));
+                    await WriteAsync(token => Task.Run(() => versions.Fork(request.Label, request.Source!.Value, token), token));
                     break;
                 case VersionAction.Switch:
-                    await ExecuteAsync(title, token => Task.Run(() => versions.Switch(request.Branch, token), token));
+                    await WriteAsync(token => Task.Run(() => versions.Switch(request.Branch, token), token));
                     break;
                 case VersionAction.Repair:
-                    await ExecuteAsync(title, async token => versions = await Task.Run(() =>
-                    {
-                        versions.RepairIndex(token);
-                        return new EditorProjectVersions(workspace, directory);
-                    }, token));
+                    await WriteAsync(token => Task.Run(() => versions.RepairIndex(token), token));
+                    current = null;
                     break;
                 case VersionAction.Merge:
-                    await ReviewMotionMergeAsync(versions, request);
+                    var target = versions.Head!.Value;
+                    var source = request.Source!.Value;
+                    var motion = request.Motion!.Value;
+                    var plan = versions.Plan(target, source, motion);
+                    var (confirmed, choice) = await ConfirmMotionMergeAsync(plan);
+                    if (!confirmed) break;
+                    var message = EditorLocalization.Format("Mda.Text.Versions.Merged", source.ShortId, motion.Key[..8]);
+                    await WriteAsync(token => Task.Run(() =>
+                        versions.Merge(request.Branch, target, source, motion, choice, message, token), token));
                     break;
             }
         }
     }
 
-    private async Task ReviewMotionMergeAsync(EditorProjectVersions versions, VersionRequest request)
+    private async Task<(bool Confirmed, MergeResolutionChoice? Choice)> ConfirmMotionMergeAsync(HistoryMergePlan plan)
     {
-        var target = versions.Head!.Value;
-        var source = request.Source!.Value;
-        var motion = request.Motion!.Value;
-        var plan = versions.Plan(target, source, motion);
         var title = EditorLocalization.Text("Mda.Text.Versions.Merge");
-        MergeResolutionChoice? choice = null;
-        if (plan.HasConflicts)
-        {
-            int answer = await EditorDialogs.ChooseAsync(this, title,
-                EditorLocalization.Format("Mda.Text.Versions.Conflict", target.ShortId, source.ShortId),
-                [EditorLocalization.Text("取消"), EditorLocalization.Text("Mda.Text.Versions.Keep"),
-                 EditorLocalization.Text("Mda.Text.Versions.Take")]);
-            if (answer is not (1 or 2)) return;
-            choice = answer == 1 ? MergeResolutionChoice.KeepTarget : MergeResolutionChoice.TakeSource;
-        }
-        else if (!await EditorDialogs.ConfirmAsync(this, title, EditorLocalization.Text("Mda.Text.Versions.Confirm"))) return;
+        if (!plan.HasConflicts)
+            return (await EditorDialogs.ConfirmAsync(this, title, EditorLocalization.Text("Mda.Text.Versions.Confirm")), null);
 
-        var message = EditorLocalization.Format("Mda.Text.Versions.Merged", source.ShortId, motion.Key[..8]);
-        await ExecuteAsync(title, token => Task.Run(() =>
-            versions.Merge(request.Branch, target, source, motion, choice, message, token), token));
+        int answer = await EditorDialogs.ChooseAsync(this, title,
+            EditorLocalization.Format("Mda.Text.Versions.Conflict",
+                plan.TargetCheckpointId.ShortId, plan.SourceCheckpointId.ShortId),
+            [EditorLocalization.Text("取消"), EditorLocalization.Text("Mda.Text.Versions.Keep"),
+             EditorLocalization.Text("Mda.Text.Versions.Take")]);
+        return answer switch
+        {
+            1 => (true, MergeResolutionChoice.KeepTarget),
+            2 => (true, MergeResolutionChoice.TakeSource),
+            _ => (false, null)
+        };
     }
 
     private async Task OpenVersionAsync(Func<CancellationToken, EditorProjectWorkspace.PreparedOpen> prepare)

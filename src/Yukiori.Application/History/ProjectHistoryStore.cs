@@ -726,7 +726,11 @@ public sealed class ProjectHistoryStore
         lock (gate)
         {
             using var storeLock = fs.AcquireStoreLock(cancellationToken);
-            InitializeAndLoadLocked(out var report);
+            HistoryRecoveryReport report;
+            if (options.RequireUnchangedHistory)
+                report = VerifyObservedHistoryLocked(repair: true);
+            else
+                InitializeAndLoadLocked(out report);
             codec.PersistIndex(activeBranchName, nextSequence, branches, checkpointParents, ref lastSyncedIndexStamp, cancellationToken);
             LastRecoveryReport = report;
             return report;
@@ -739,8 +743,30 @@ public sealed class ProjectHistoryStore
         InitializeAndLoadLocked(out report);
     }
 
+    // The caller holds both gate and the exclusive store lock through PersistIndex. Reuse the loader
+    // on a separate view so a rejected write cannot silently rebase this instance on the next attempt.
+    // Check the full index stamp as well as the recovered heads: a missing index can mean either
+    // a new store or recovery from manifests, and a damaged blob need not change the index bytes.
+    private HistoryRecoveryReport VerifyObservedHistoryLocked(bool repair)
+    {
+        var disk = new ProjectHistoryStore(RootDirectory, options);
+        disk.InitializeAndLoadLocked(out var report);
+        if (LastRecoveryReport.RecoveredFromFallback != repair || report.RecoveredFromFallback != repair
+            || lastSyncedIndexStamp != disk.lastSyncedIndexStamp || nextSequence != disk.nextSequence
+            || activeBranchName != disk.activeBranchName || branches.Count != disk.branches.Count
+            || branches.Any(pair => !disk.branches.TryGetValue(pair.Key, out var actual) || actual != pair.Value))
+            throw new HistoryViewChangedException();
+        return report;
+    }
+
     private void SynchronizeWithDiskLocked()
     {
+        if (options.RequireUnchangedHistory)
+        {
+            VerifyObservedHistoryLocked(repair: false);
+            return;
+        }
+
         fs.EnsureStoreDirectoriesSafe();
         var currentStamp = codec.ReadPrimaryIndexStamp(out _);
         if (currentStamp != lastSyncedIndexStamp)

@@ -186,6 +186,70 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         Assert.Equal(23, Assert.Single(w.Motions).Motion.BoneKeyframes.Single().Translation.X);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ProjectHistoryRecordRequiresTheDisplayedParentWithoutImportingStaleData(bool differentProject)
+    {
+        using var files = new Fixture();
+        using var second = new Fixture();
+        using var a = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        using var b = new EditorProjectWorkspace { PackageCacheDirectory = second.Path("cache") };
+        var actor = files.AddModel(a);
+        a.CommitMotion(actor, VersionMotion(14));
+        b.CommitMotion(second.AddModel(b), VersionMotion(28));
+        var first = new EditorProjectVersions(a, files.DirectoryPath);
+        var stale = new EditorProjectVersions(differentProject ? b : a, files.DirectoryPath);
+        Assert.Null(stale.Head);
+        var one = await first.RecordAsync("one", Token);
+        if (!differentProject) stale = new EditorProjectVersions(a, files.DirectoryPath);
+        a.CommitMotion(actor, VersionMotion(19));
+        var two = await first.RecordAsync("two", Token);
+        Assert.Equal(one.Id, Assert.Single(two.ParentIds));
+        a.CommitMotion(actor, VersionMotion(37));
+        var root = files.Path(".mda-history.pma");
+        string[] Artifacts() => Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+        var paths = Artifacts();
+        byte[] index = File.ReadAllBytes(Path.Combine(root, "index.json"));
+        await Assert.ThrowsAsync<HistoryViewChangedException>(() => stale.RecordAsync("blocked", Token));
+        await Assert.ThrowsAsync<HistoryViewChangedException>(() => stale.RecordAsync("still blocked", Token));
+        Assert.Equal(index, File.ReadAllBytes(Path.Combine(root, "index.json")));
+        Assert.Equal(paths, Artifacts());
+        var fresh = new EditorProjectVersions(a, files.DirectoryPath);
+        Assert.Equal(two.Id, fresh.Head);
+        Assert.Equal(2, fresh.Versions.Count);
+        Assert.Equal(two.Id, Assert.Single((await fresh.RecordAsync("three", Token)).ParentIds));
+    }
+
+    [Fact]
+    public async Task ProjectHistoryRecordRejectsARecoveryThatStartedAfterOpen()
+    {
+        using var files = new Fixture();
+        using var w = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        var actor = files.AddModel(w);
+        w.CommitMotion(actor, VersionMotion(17));
+        var writer = new EditorProjectVersions(w, files.DirectoryPath);
+        var first = await writer.RecordAsync("base", Token);
+        w.CommitMotion(actor, VersionMotion(23));
+        var latest = await writer.RecordAsync("new", Token);
+        string primary = files.Path(".mda-history.pma/index.json");
+        byte[] validIndex = File.ReadAllBytes(primary);
+        File.WriteAllText(primary, "{");
+        await Assert.ThrowsAsync<HistoryViewChangedException>(() => writer.RecordAsync("stale", Token));
+        Assert.Equal("{", File.ReadAllText(primary));
+        var recovery = new EditorProjectVersions(w, files.DirectoryPath);
+        Assert.True(recovery.UsedFallback);
+        Assert.Equal(first.Id, recovery.Head);
+        await Assert.ThrowsAsync<HistoryViewChangedException>(() => recovery.RecordAsync("unconfirmed", Token));
+        File.WriteAllBytes(primary, validIndex);
+        Assert.Throws<HistoryViewChangedException>(() => recovery.RepairIndex(Token));
+        Assert.Equal(validIndex, File.ReadAllBytes(primary));
+        var reopened = new EditorProjectVersions(w, files.DirectoryPath);
+        Assert.Equal(latest.Id, reopened.Head);
+        OpenVersion(reopened, latest.Id);
+        Assert.Equal(23, Assert.Single(w.Motions).Motion.BoneKeyframes.Single().Translation.X);
+    }
+
     [Fact]
     public async Task ProjectHistoryTruncatedIndexRecoversAndDamagedBlobNeverReplacesDocument()
     {
@@ -224,10 +288,11 @@ public sealed partial class EditorProjectPersistenceRoutingTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public async Task ProjectHistoryWindowOpensChosenCopyThroughEditor(bool conflict, bool repair) => await dispatcher.Dispatch(async () =>
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    public async Task ProjectHistoryWindowOpensChosenCopyThroughEditor(bool conflict, bool repair, bool interrupted) => await dispatcher.Dispatch(async () =>
     {
         using var files = new Fixture();
         using var shell = new EditorShellViewModel();
@@ -248,7 +313,7 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             history.Switch("main", Token);
             w.CommitMotion(id, VersionMotion(27));
         }
-        if (repair) File.WriteAllText(files.Path(".mda-history.pma/index.json"), "{");
+        if (repair && !interrupted) File.WriteAllText(files.Path(".mda-history.pma/index.json"), "{");
         w.Save(files.Path("original.pma"), Token);
         shell.RefreshWorkspace(id);
         var window = new EditorWindow(false, new EditorPreferences { AutoSaveEnabled = false }) { DataContext = shell };
@@ -278,6 +343,20 @@ public sealed partial class EditorProjectPersistenceRoutingTests
             }
             EditorProjectVersions Reopen() => new(w, files.DirectoryPath);
             var dialog = Assert.IsType<EditorProjectHistoryWindow>(await NextDialog());
+            if (interrupted)
+            {
+                Assert.Equal(2, Control<ListBox>(dialog, "HistoryVersions").ItemCount);
+                File.WriteAllText(files.Path(".mda-history.pma/index.json"), "{");
+                Control<TextBox>(dialog, "HistoryLabel").Text = "not saved";
+                Dispatcher.UIThread.RunJobs();
+                Click(Control<Button>(dialog, "HistoryRecord"));
+                var failure = await NextDialog();
+                Assert.Contains(failure.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text == EditorLocalization.Text("Mda.Text.Versions.Changed"));
+                Click(failure.GetVisualDescendants().OfType<Button>().Single(b => b.IsCancel));
+                dialog = Assert.IsType<EditorProjectHistoryWindow>(await NextDialog());
+                Assert.Equal("{", File.ReadAllText(files.Path(".mda-history.pma/index.json")));
+            }
             var list = Control<ListBox>(dialog, "HistoryVersions");
             if (repair)
             {

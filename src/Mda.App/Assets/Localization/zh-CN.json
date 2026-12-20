@@ -12,6 +12,7 @@
   "Mda.Text.Versions.Merge": "合并所选动作",
   "Mda.Text.Versions.Repair": "修复历史索引",
   "Mda.Text.Versions.Recovered": "历史索引已从备用数据恢复。请核对版本后再修复索引。",
+  "Mda.Text.Versions.Changed": "工程历史已变化或需要恢复。本次写入已取消。请核对重新载入的版本和分支。",
   "Mda.Text.Versions.Mismatch": "此历史目录属于另一工程。请为当前工程选择独立目录。",
   "Mda.Text.Versions.Guide": "可选择历史版本打开副本，或与记录分支的最新版本比较角色动作。",
   "Mda.Text.Versions.NoChanges": "没有可合入的角色动作差异。仍可打开完整版本。",

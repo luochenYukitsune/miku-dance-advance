@@ -772,6 +772,12 @@ public sealed record ProjectHistoryStoreOptions
     public string DefaultBranchName { get; init; } = "main";
 
     /// <summary>
+    /// Tie writes to this instance's last observed index and branch heads. Reopen on a conflict.
+    /// A recovered view permits only explicit repair. Default callers still append to the latest disk state.
+    /// </summary>
+    public bool RequireUnchangedHistory { get; init; }
+
+    /// <summary>
     /// Optional streaming SHA-256 hash delegate (returning lowercase 64-char hex) for integrating shared hashers.
     /// </summary>
     public Func<Stream, CancellationToken, string>? ComputeSha256 { get; init; }
@@ -787,6 +793,13 @@ public sealed record ProjectHistoryStoreOptions
     /// Optional UTC clock provider for deterministic timestamps in tests.
     /// </summary>
     public Func<DateTimeOffset>? UtcNow { get; init; }
+}
+
+/// <summary>The displayed history no longer authorizes the requested write. No new entry was ingested.</summary>
+public sealed class HistoryViewChangedException : InvalidOperationException
+{
+    internal HistoryViewChangedException()
+        : base("Project history changed or requires recovery. Reopen it and review the current branches before writing.") { }
 }
 
 internal static class HistoryValidation

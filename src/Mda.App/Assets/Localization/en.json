@@ -12,6 +12,7 @@
   "Mda.Text.Versions.Merge": "Merge selected motion",
   "Mda.Text.Versions.Repair": "Repair history index",
   "Mda.Text.Versions.Recovered": "History was recovered from fallback data. Review versions before repairing the index.",
+  "Mda.Text.Versions.Changed": "History changed or requires recovery. Nothing was written. Review the reloaded versions and branches.",
   "Mda.Text.Versions.Mismatch": "This history folder belongs to another project. Choose a separate folder.",
   "Mda.Text.Versions.Guide": "Select a version to open a copy or compare character motions with the branch head.",
   "Mda.Text.Versions.NoChanges": "No eligible character motion changes to merge. You can still open the full version.",

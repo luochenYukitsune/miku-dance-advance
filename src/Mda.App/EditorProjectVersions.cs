@@ -20,7 +20,8 @@ internal sealed class EditorProjectVersions
     {
         this.workspace = workspace;
         var format = workspace.ProjectFormat;
-        store = ProjectHistoryStore.Open(Path.Combine(directory, ".mda-history" + format.Extension));
+        store = ProjectHistoryStore.Open(Path.Combine(directory, ".mda-history" + format.Extension),
+            new ProjectHistoryStoreOptions { RequireUnchangedHistory = true });
         archive = new(store, format);
         // Reject an unrelated or malformed history before enabling any dialog action.
         if (Head is { } head)
