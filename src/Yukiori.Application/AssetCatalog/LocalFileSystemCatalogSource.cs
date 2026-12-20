@@ -392,17 +392,21 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
                 !forceRehash &&
                 existing is not null &&
                 existing.Metadata.ParseSucceeded &&
+                string.Equals(existing.FullPath, file.FullPath, StringComparison.Ordinal) &&
                 existing.Digest.Length == file.ByteLength &&
                 existing.LastWriteTimeUtc == file.LastWriteTimeUtc &&
                 existing.Availability is AssetAvailabilityStatus.Available or AssetAvailabilityStatus.OfflineRoot;
 
             if (canReuseUnchanged)
             {
-                AssetRecord restored = existing!.Availability == AssetAvailabilityStatus.Available &&
-                                       string.Equals(existing.FullPath, file.FullPath, StringComparison.Ordinal)
+                AssetRecord restored = existing!.Availability == AssetAvailabilityStatus.Available
                     ? existing
-                    : existing with { Availability = AssetAvailabilityStatus.Available, FullPath = file.FullPath };
-                indexedResults[i] = (restored, IndexDisposition.Unchanged);
+                    : existing with { Availability = AssetAvailabilityStatus.Available };
+                // A texture may have appeared or disappeared without changing the model.
+                var refreshed = AssetMetadataExtractor.RefreshDependencies(restored, onlineRoot.RootPath, limits);
+                indexedResults[i] = ReferenceEquals(restored, refreshed)
+                    ? (restored, IndexDisposition.Unchanged)
+                    : (refreshed with { UpdatedAtUtc = nowUtc }, IndexDisposition.Updated);
                 return;
             }
 

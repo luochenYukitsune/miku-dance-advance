@@ -955,6 +955,43 @@ public static class AssetMetadataExtractor
         return ResolveFileDependency(rawValue, AssetDependencyKind.EffectShader, rootDirectory, fileDirectory, limits);
     }
 
+    internal static AssetRecord RefreshDependencies(AssetRecord asset, string rootDirectory, AssetCatalogLimits limits)
+    {
+        if (asset.Dependencies.Count == 0)
+            return asset;
+
+        string directory = Path.GetDirectoryName(asset.FullPath)!;
+        var dependencies = asset.Dependencies.Select(dep =>
+            RebindDependency(dep, asset.Kind, rootDirectory, directory, limits)).ToArray();
+        if (dependencies.SequenceEqual(asset.Dependencies) && dependencies.SequenceEqual(asset.Metadata.Dependencies))
+            return asset;
+
+        return asset with { Dependencies = dependencies, Metadata = asset.Metadata with { Dependencies = dependencies } };
+    }
+
+    private static AssetDependencyRecord RebindDependency(
+        AssetDependencyRecord dependency, LocalAssetKind assetKind,
+        string rootDirectory, string fileDirectory, AssetCatalogLimits limits)
+    {
+        if (dependency.Status is AssetDependencyStatus.ReservedKeyword or AssetDependencyStatus.Ambiguous
+            or AssetDependencyStatus.OutOfRootRejected or AssetDependencyStatus.SecurityRejected)
+            return dependency;
+
+        string raw = dependency.RawReference;
+        var rebound = assetKind == LocalAssetKind.ModelPmd &&
+            dependency.Kind is AssetDependencyKind.ToonTexture or AssetDependencyKind.SharedBuiltinToon
+            ? ResolvePmdToonDependency(raw, AssetDependencyGraph.IsPmdCommonBuiltinToon(raw), rootDirectory, fileDirectory, limits)
+            : ResolveFileDependency(raw, dependency.Kind, rootDirectory, fileDirectory, limits);
+        // Keep captured content expectations, but resolve target IDs from the new path.
+        return rebound with
+        {
+            ExpectedDigest = dependency.ExpectedDigest,
+            TargetAssetId = rebound.Status == AssetDependencyStatus.Resolved &&
+                AssetCatalogFileSystem.PathComparer.Equals(dependency.ResolvedFullPath, rebound.ResolvedFullPath)
+                ? dependency.TargetAssetId : null
+        };
+    }
+
     private static AssetDependencyRecord ResolveFileDependency(
         string rawReference,
         AssetDependencyKind kind,

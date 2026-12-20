@@ -391,7 +391,7 @@ public sealed class LocalAssetCatalogEngine
 
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
         var updatedRootsList = new List<AssetCatalogRootRecord>(current.Roots);
-        var updatedByAssetId = new Dictionary<string, (AssetCatalogRootRecord Root, string RelativePath, string FullPath, DateTimeOffset WriteUtc)>(StringComparer.Ordinal);
+        var updatedByAssetId = new Dictionary<string, AssetRecord>(StringComparer.Ordinal);
         var relocatedAssetIds = new List<string>(commitResult.AppliedAssetIds.Count);
 
         foreach (StableAssetId appliedStableId in commitResult.AppliedAssetIds)
@@ -438,19 +438,15 @@ public sealed class LocalAssetCatalogEngine
                 updatedRootsList.Add(targetRoot);
             }
 
-            string newRelPath = AssetCatalogFileSystem.NormalizeRelativePath(
-                Path.GetRelativePath(targetRoot.RootPath, resolvedFullPath));
-            DateTimeOffset writeUtc = updatedBinding.RecordedWriteUtc ?? nowUtc;
-
-            updatedByAssetId[catalogAssetId] = (targetRoot, newRelPath, resolvedFullPath, writeUtc);
+            updatedByAssetId[catalogAssetId] = AssetDependencyGraph.RelocateAsset(
+                byId[catalogAssetId], targetRoot, resolvedFullPath,
+                updatedBinding.RecordedWriteUtc ?? nowUtc, nowUtc, Limits);
             relocatedAssetIds.Add(catalogAssetId);
         }
 
         // Check final ownership, including manual decisions. A batch may swap paths, but
         // even a shared-target manifest cannot give two catalog records the same scan key.
-        var retainedPaths = current.Assets.Where(a => !updatedByAssetId.ContainsKey(a.AssetId))
-            .Select(a => a.FullPath).ToHashSet(AssetCatalogFileSystem.PathComparer);
-        if (updatedByAssetId.Values.Any(target => !retainedPaths.Add(target.FullPath)))
+        if (AssetDependencyGraph.HasOccupiedTarget(current, updatedByAssetId))
         {
             var rejected = new AssetRelocationCommitResult(false, AssetRelocationCommitFailureReason.TargetContested,
                 original, [], [], "A relocation target already belongs to another catalog asset.");
@@ -459,28 +455,7 @@ public sealed class LocalAssetCatalogEngine
 
         updatedRootsList.Sort((a, b) => StringComparer.Ordinal.Compare(a.RootId, b.RootId));
 
-        var updatedAssets = new List<AssetRecord>(current.Assets.Count);
-        foreach (AssetRecord existing in current.Assets)
-        {
-            if (updatedByAssetId.TryGetValue(existing.AssetId, out var relocated))
-            {
-                updatedAssets.Add(existing with
-                {
-                    RootId = relocated.Root.RootId,
-                    RelativePath = relocated.RelativePath,
-                    FullPath = relocated.FullPath,
-                    FileName = Path.GetFileName(relocated.FullPath),
-                    LastWriteTimeUtc = relocated.WriteUtc,
-                    Availability = AssetAvailabilityStatus.Available,
-                    UpdatedAtUtc = nowUtc
-                });
-            }
-            else
-            {
-                updatedAssets.Add(existing);
-            }
-        }
-
+        var updatedAssets = current.Assets.Select(a => updatedByAssetId.GetValueOrDefault(a.AssetId, a)).ToList();
         updatedAssets.Sort((a, b) =>
         {
             int rootCmp = StringComparer.Ordinal.Compare(a.RootId, b.RootId);
@@ -491,7 +466,13 @@ public sealed class LocalAssetCatalogEngine
         });
 
         AssetCatalogCommitResult committedSnapshot = SnapshotStore.Commit(
-            current with { Roots = updatedRootsList, Assets = updatedAssets, UpdatedAtUtc = nowUtc },
+            current with
+            {
+                Roots = updatedRootsList,
+                Assets = updatedAssets,
+                ProjectReferences = AssetDependencyGraph.RebindReferences(current, updatedByAssetId),
+                UpdatedAtUtc = nowUtc
+            },
             expectedRevision: current.Revision,
             cancellationToken: cancellationToken);
 
@@ -823,6 +804,16 @@ public sealed class LocalAssetCatalogEngine
         }
 
         var depVerifications = new List<CatalogDependencyVerification>();
+        foreach (var dependency in asset.Dependencies)
+        {
+            bool rejected = dependency.Status is AssetDependencyStatus.SecurityRejected or AssetDependencyStatus.OutOfRootRejected;
+            if (rejected || (dependency.Status == AssetDependencyStatus.Missing &&
+                (dependency.NormalizedRelativePath is null || expectedDeps?.ContainsKey(dependency.NormalizedRelativePath) != true)))
+            {
+                depVerifications.Add(new CatalogDependencyVerification(
+                    dependency.NormalizedRelativePath ?? dependency.RawReference, rejected, null, dependency.Diagnostic));
+            }
+        }
         if (expectedDeps is { Count: > 0 })
         {
             var depLookup = asset.Dependencies

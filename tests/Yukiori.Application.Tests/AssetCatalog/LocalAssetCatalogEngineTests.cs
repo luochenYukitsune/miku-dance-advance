@@ -28,6 +28,7 @@ public sealed class LocalAssetCatalogEngineTests
         string first = assets.Single(asset => asset.FileName == "a.pmx").AssetId;
         string second = assets.Single(asset => asset.FileName == "b.pmx").AssetId;
         engine.UpdateAssetTags(second, ["keep"], ct);
+        engine.RegisterProjectActorUsage("project", "Project", "lead", "Lead", second, cancellationToken: ct);
         File.Delete(a);
         var before = engine.LoadSnapshot();
         var plan = engine.PlanAssetRelocation([first], new AssetRelocationScanOptions { SearchRoots = [root] }, ct);
@@ -45,6 +46,125 @@ public sealed class LocalAssetCatalogEngineTests
         var rescanned = engine.LoadSnapshot().Assets;
         Assert.Equal("keep", Assert.Single(rescanned.Single(asset => asset.AssetId == second).Tags));
         Assert.Equal("a.pmx", rescanned.Single(asset => asset.AssetId == first).FileName);
+        Assert.True(Assert.Single(engine.VerifyProjectReferences("project", ct)).IsHealthy);
+    }
+
+    [Fact]
+    public void CatalogGuardAllowsAtomicSwapButNeverDropsDuplicateScanKeys()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TempCatalogWorkspace("swap");
+        var engine = new LocalAssetCatalogEngine(ws.CreateSubDirectory("catalog"));
+        string root = ws.CreateSubDirectory("lib");
+        string a = Path.Combine(root, "a.pmx");
+        string b = Path.Combine(root, "b.pmx");
+        byte[] first = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "A");
+        byte[] second = AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "B");
+        File.WriteAllBytes(a, first);
+        File.WriteAllBytes(b, second);
+        string id = engine.AddLocalRoot(root, cancellationToken: ct).RootId;
+        var assets = engine.ScanLocalRoot(id, cancellationToken: ct).Snapshot.Assets;
+        string one = assets.Single(asset => asset.FullPath == a).AssetId;
+        string two = assets.Single(asset => asset.FullPath == b).AssetId;
+        File.WriteAllBytes(a, second);
+        File.WriteAllBytes(b, first);
+
+        var plan = engine.PlanAssetRelocation([one, two], new AssetRelocationScanOptions { SearchRoots = [root] }, ct);
+        var confirm = new AssetRelocationConfirmation(plan.Plan.PlanId,
+            [new(plan.StableIdsByAssetId[one], b, true), new(plan.StableIdsByAssetId[two], a, true)], true);
+        Assert.True(engine.CommitAssetRelocation(plan, confirm, cancellationToken: ct).CommitResult.Committed);
+        var swapped = engine.ScanLocalRoot(id, cancellationToken: ct).Snapshot;
+        var atA = swapped.Assets.Single(asset => asset.FullPath == a);
+        var atB = swapped.Assets.Single(asset => asset.FullPath == b);
+        Assert.Equal(one, atB.AssetId);
+        Assert.Equal(two, atA.AssetId);
+
+        // Simulate a pre-fix catalog in which both IDs own the same scan key.
+        var duplicate = swapped with { Assets = [atA, atA with { AssetId = one }] };
+        var committed = engine.SnapshotStore.Commit(duplicate, swapped.Revision, ct);
+        Assert.Throws<AssetCatalogIntegrityException>(() => engine.ScanLocalRoot(id, cancellationToken: ct));
+        Assert.Equal(committed.Head.Revision, engine.LoadSnapshot().Revision);
+        Assert.Equal(2, engine.LoadSnapshot().Assets.Count);
+    }
+
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(false, false, 1)]
+    [InlineData(false, false, 2)]
+    [InlineData(false, true, 0)]
+    [InlineData(false, true, 1)]
+    [InlineData(false, true, 2)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, false, 1)]
+    [InlineData(true, false, 2)]
+    public void CatalogGuardMovePreservesIdentityAndRebindsDependencies(bool migrate, bool acrossRoots, int texture)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TempCatalogWorkspace("move");
+        var engine = new LocalAssetCatalogEngine(ws.CreateSubDirectory("catalog"));
+        string root = ws.CreateSubDirectory("lib");
+        string oldDir = ws.CreateSubDirectory("lib", "old");
+        string newDir = acrossRoots ? ws.CreateSubDirectory("new") : ws.CreateSubDirectory("lib", "new");
+        string source = Path.Combine(oldDir, "a.pmx");
+        File.WriteAllBytes(source, AssetCatalogTestFixtures.CreateMinimalPmxBytes(textures: ["tex.png"]));
+        File.WriteAllBytes(Path.Combine(oldDir, "tex.png"), [1]);
+        var id = engine.AddLocalRoot(root, cancellationToken: ct).RootId;
+        engine.ScanLocalRoot(id, cancellationToken: ct);
+        string model = engine.LoadSnapshot().Assets.Single(a => a.FileName == "a.pmx").AssetId;
+        engine.RegisterProjectActorUsage("p", "project", "slot", "actor", model, cancellationToken: ct);
+        var timestamp = File.GetLastWriteTimeUtc(source);
+        File.Move(source, Path.Combine(newDir, "a.pmx"));
+        string target = Path.Combine(newDir, "tex.png");
+        if (texture != 0)
+            File.WriteAllBytes(target, [(byte)texture]);
+
+        if (migrate)
+            Assert.Contains(model, engine.MigrateDirectory(oldDir, newDir, ct).RelocatedAssetIds);
+        else
+        {
+            var plan = engine.PlanAssetRelocation([model], new AssetRelocationScanOptions { SearchRoots = [newDir] }, ct);
+            var confirm = AssetRelocationConfirmation.ConfirmProposed(plan.Plan, [plan.StableIdsByAssetId[model]]);
+            Assert.True(engine.CommitAssetRelocation(plan, confirm, cancellationToken: ct).CommitResult.Committed);
+        }
+
+        void Verify()
+        {
+            var record = Assert.Single(engine.LoadSnapshot().Assets, a => a.FileName == "a.pmx");
+            Assert.Equal(model, record.AssetId);
+            Assert.Equal(acrossRoots ? "a.pmx" : "new/a.pmx", record.RelativePath);
+            Assert.Equal(timestamp, record.LastWriteTimeUtc.UtcDateTime);
+            var verification = Assert.Single(engine.VerifyProjectReferences("p", ct));
+            Assert.Equal(texture == 1, verification.IsHealthy);
+            var result = Assert.Single(verification.DependencyResults).Result;
+            Assert.NotNull(result);
+            Assert.Equal(target, result.ResolvedPath);
+            Assert.Equal(texture switch
+            {
+                0 => AssetChangeState.Missing,
+                1 => AssetChangeState.Unchanged,
+                _ => AssetChangeState.SubstitutedMismatch
+            }, result.State);
+            var dep = Assert.Single(record.Dependencies);
+            Assert.Equal(dep, Assert.Single(record.Metadata.Dependencies));
+            Assert.Equal(acrossRoots ? "tex.png" : "new/tex.png", dep.NormalizedRelativePath);
+            Assert.Equal(texture != 0, engine.VerifyAsset(model, ct).IsHealthy);
+            if (texture == 0)
+                Assert.Equal(AssetDependencyStatus.Missing, dep.Status);
+            else
+                Assert.Equal(target, dep.ResolvedFullPath);
+        }
+        Verify();
+        string destinationRoot = engine.LoadSnapshot().Assets.Single(a => a.AssetId == model).RootId;
+        Assert.Equal(acrossRoots, id != destinationRoot);
+        engine.ScanLocalRoot(destinationRoot, cancellationToken: ct);
+        Verify();
+        if (texture == 0)
+        {
+            File.WriteAllBytes(target, [1]);
+            engine.ScanLocalRoot(destinationRoot, cancellationToken: ct);
+            Assert.True(engine.VerifyAsset(model, ct).IsHealthy);
+            Assert.True(Assert.Single(engine.VerifyProjectReferences("p", ct)).IsHealthy);
+        }
     }
 
     [Fact]

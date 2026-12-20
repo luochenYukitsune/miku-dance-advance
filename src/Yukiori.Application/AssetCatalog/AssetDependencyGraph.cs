@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Yukiori.Application.Assets;
+
 namespace Yukiori.Application.AssetCatalog;
 
 /// <summary>
@@ -211,6 +213,8 @@ public sealed class AssetDependencyGraph
             }
         }
 
+        var rootsById = updatedRoots.ToDictionary(root => root.RootId, StringComparer.Ordinal);
+        var moved = new Dictionary<string, AssetRecord>(StringComparer.Ordinal);
         var updatedAssets = new List<AssetRecord>(snapshot.Assets.Count);
         DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
 
@@ -255,68 +259,21 @@ public sealed class AssetDependencyGraph
                     continue;
                 }
 
-                var rewrittenDeps = new List<AssetDependencyRecord>(asset.Dependencies.Count);
-                foreach (AssetDependencyRecord dep in asset.Dependencies)
+                var root = rootsById[asset.RootId];
+                if (!AssetCatalogFileSystem.IsPathWithinRoot(root.RootPath, candidateNewPath))
                 {
-                    // Never clear pre-existing security/containment rejections during directory migration.
-                    if (dep.Status is AssetDependencyStatus.OutOfRootRejected or AssetDependencyStatus.SecurityRejected)
-                    {
-                        rewrittenDeps.Add(dep);
-                        continue;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(dep.ResolvedFullPath) &&
-                        AssetCatalogFileSystem.IsPathWithinRoot(canonicalOld, dep.ResolvedFullPath))
-                    {
-                        string newDepPath = RewritePrefix(dep.ResolvedFullPath, canonicalOld, canonicalNew);
-                        if (dep.Status is AssetDependencyStatus.OptionalSharedBuiltin or AssetDependencyStatus.ReservedKeyword)
-                        {
-                            rewrittenDeps.Add(dep with { ResolvedFullPath = newDepPath });
-                            continue;
-                        }
-
-                        if (effective.RejectReparsePoints)
-                        {
-                            try
-                            {
-                                AssetCatalogFileSystem.EnsureNoReparsePoints(newDepPath, canonicalNew, effective.FileAttributeReader);
-                            }
-                            catch (AssetCatalogSecurityException secEx)
-                            {
-                                diagnostics.Add($"Migration rejected reparse-point dependency '{dep.RawReference}' for asset '{asset.AssetId}': {secEx.Message}");
-                                rewrittenDeps.Add(dep with
-                                {
-                                    ResolvedFullPath = null,
-                                    Status = AssetDependencyStatus.SecurityRejected,
-                                    Diagnostic = secEx.Message
-                                });
-                                continue;
-                            }
-                        }
-
-                        bool depExists = File.Exists(newDepPath);
-                        rewrittenDeps.Add(dep with
-                        {
-                            ResolvedFullPath = newDepPath,
-                            Status = depExists ? AssetDependencyStatus.Resolved : AssetDependencyStatus.Missing,
-                            Diagnostic = depExists ? null : $"Migrated dependency not found at '{dep.NormalizedRelativePath ?? dep.RawReference}'."
-                        });
-                    }
-                    else
-                    {
-                        rewrittenDeps.Add(dep);
-                    }
+                    mismatchedIds.Add(asset.AssetId);
+                    diagnostics.Add($"Subdirectory migration would move asset '{asset.AssetId}' outside its registered root.");
+                    updatedAssets.Add(asset);
+                    continue;
                 }
 
+                var relocated = RelocateAsset(asset, root, candidateNewPath, writeUtc, nowUtc, effective);
+                foreach (var dep in relocated.Dependencies.Where(d => d.Status == AssetDependencyStatus.SecurityRejected))
+                    diagnostics.Add($"Migration rejected dependency '{dep.RawReference}' for asset '{asset.AssetId}': {dep.Diagnostic}");
+                moved.Add(asset.AssetId, relocated);
                 relocatedIds.Add(asset.AssetId);
-                updatedAssets.Add(asset with
-                {
-                    FullPath = candidateNewPath,
-                    LastWriteTimeUtc = writeUtc,
-                    Availability = AssetAvailabilityStatus.Available,
-                    UpdatedAtUtc = nowUtc,
-                    Dependencies = rewrittenDeps
-                });
+                updatedAssets.Add(relocated);
             }
             catch (Exception ex) when (ex is AssetCatalogSecurityException or UnauthorizedAccessException)
             {
@@ -332,11 +289,15 @@ public sealed class AssetDependencyGraph
             }
         }
 
+        if (HasOccupiedTarget(snapshot, moved))
+            throw new AssetCatalogIntegrityException("Migration target belongs to another catalog asset.");
+
         AssetCatalogSnapshot nextSnapshot = snapshot with
         {
             UpdatedAtUtc = nowUtc,
             Roots = updatedRoots,
-            Assets = updatedAssets
+            Assets = updatedAssets,
+            ProjectReferences = RebindReferences(snapshot, moved)
         };
 
         return new DirectoryMigrationResult(
@@ -347,6 +308,71 @@ public sealed class AssetDependencyGraph
             missingIds,
             mismatchedIds,
             diagnostics);
+    }
+
+    internal static bool HasOccupiedTarget(AssetCatalogSnapshot snapshot, Dictionary<string, AssetRecord> moved)
+    {
+        var retained = snapshot.Assets.Where(a => !moved.ContainsKey(a.AssetId));
+        var paths = retained.Select(a => a.FullPath).ToHashSet(AssetCatalogFileSystem.PathComparer);
+        var keys = retained.Select(a => (a.RootId, a.RelativePath)).ToHashSet(RootRelativePathComparer.Instance);
+        return moved.Values.Any(a => !paths.Add(a.FullPath) || !keys.Add((a.RootId, a.RelativePath)));
+    }
+
+    internal static AssetRecord RelocateAsset(
+        AssetRecord asset, AssetCatalogRootRecord root, string path, DateTimeOffset writeUtc,
+        DateTimeOffset nowUtc, AssetCatalogLimits limits)
+    {
+        var relocated = asset with
+        {
+            RootId = root.RootId,
+            RelativePath = AssetCatalogFileSystem.NormalizeRelativePath(Path.GetRelativePath(root.RootPath, path)),
+            FullPath = path,
+            FileName = Path.GetFileName(path),
+            LastWriteTimeUtc = writeUtc,
+            Availability = AssetAvailabilityStatus.Available,
+            UpdatedAtUtc = nowUtc
+        };
+        return AssetMetadataExtractor.RefreshDependencies(relocated, root.RootPath, limits);
+    }
+
+    internal static IReadOnlyList<ProjectAssetReferenceRecord> RebindReferences(
+        AssetCatalogSnapshot snapshot, Dictionary<string, AssetRecord> moved)
+    {
+        // Project expectations are keyed by root-relative path. Re-key the original digest
+        // for each actor, never replace it with the bytes found at the new location.
+        var changes = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        foreach (var asset in snapshot.Assets)
+        {
+            if (!moved.TryGetValue(asset.AssetId, out var relocated))
+                continue;
+            for (int i = 0; i < asset.Dependencies.Count; i++)
+            {
+                string? before = asset.Dependencies[i].NormalizedRelativePath;
+                string? after = relocated.Dependencies[i].NormalizedRelativePath;
+                if (before is null || after is null || before == after)
+                    continue;
+                if (!changes.TryGetValue(asset.AssetId, out var keys))
+                    changes.Add(asset.AssetId, keys = new(StringComparer.Ordinal));
+                keys[before] = after;
+            }
+        }
+        if (changes.Count == 0)
+            return snapshot.ProjectReferences;
+
+        return snapshot.ProjectReferences.Select(reference =>
+        {
+            if (reference.ExpectedDependencyDigests is not { } expected ||
+                !changes.TryGetValue(reference.AssetId, out var keys))
+                return reference;
+
+            var updated = new Dictionary<string, AssetContentFingerprint>(StringComparer.Ordinal);
+            foreach (var pair in expected)
+            {
+                if (!updated.TryAdd(keys.GetValueOrDefault(pair.Key, pair.Key), pair.Value))
+                    throw new AssetCatalogIntegrityException("Relocation would merge project dependency expectations.");
+            }
+            return reference with { ExpectedDependencyDigests = updated };
+        }).ToArray();
     }
 
     private static string RewritePrefix(string fullPath, string oldPrefix, string newPrefix)
