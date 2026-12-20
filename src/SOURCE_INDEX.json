@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-20T08:43:24.1175812Z",
+    "generatedAtUtc":  "2026-12-20T08:52:50.7824252Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  2035,
-                     "indexedCsharpAndProjectFiles":  2035,
+                     "expectedCsharpAndProjectFiles":  2040,
+                     "indexedCsharpAndProjectFiles":  2040,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  988,
-                     "testCsharpAndProjectFiles":  1028,
+                     "srcCsharpAndProjectFiles":  992,
+                     "testCsharpAndProjectFiles":  1029,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -104,7 +104,7 @@
                                                    ],
                          "purpose":  "PMX/VMD/PMMv2读取、校验与中立场景适配",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  68,
+                         "sourceAndProjectFileCount":  72,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj"
                                                ],
@@ -286,7 +286,7 @@
                                                    ],
                          "purpose":  "PMX/VMD/PMM读取边界与适配测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  43,
+                         "sourceAndProjectFileCount":  44,
                          "projectReferences":  [
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj"
                                                ],
@@ -9388,6 +9388,58 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "src/Yukiori.Formats/Fbx/FbxBinary.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  9839,
+                      "sha256":  "8c92f8159353c5b8f90ae6fb13fa2aa9bc83437e03c899684734d5cff1d27dd0",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Fbx/FbxDocument.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  3310,
+                      "sha256":  "4ef7858c4f6f7d0b7d45fe890523c896628a9d967e222fd22d912e396f8895a3",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Fbx/FbxReader.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  13676,
+                      "sha256":  "c77e89d827747a40bdcd9ff4de18f7aba8b66b382908bb8a82e8fe800f23288b",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Formats/Fbx/FbxWriter.cs",
+                      "project":  "Yukiori.Formats",
+                      "role":  "product",
+                      "productModule":  "MMD核心",
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  9892,
+                      "sha256":  "6006fdce4c80466124383378ebfda5041fd3edf38f268796ad37181272c620d8",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "src/Yukiori.Formats/Gltf/GltfDocument.cs",
                       "project":  "Yukiori.Formats",
                       "role":  "product",
@@ -9500,8 +9552,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  109704,
-                      "sha256":  "259bd046a2690b368fdb3f0e8e00b0f6b8fca6cf91fbab3e1bd760c6db4a6347",
+                      "bytes":  109705,
+                      "sha256":  "bafb530237ef612f3946cb3768526810cd0d446ad4c73b355279c6a1fc3e0c7a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -28034,6 +28086,19 @@
                       "bytes":  1323,
                       "sha256":  "0309b03e51a1f63cfa7b094cd8195a3ade5a33c392fba8ac4955516307628ae3",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Formats.Tests/FbxRoundtripTests.cs",
+                      "project":  "Yukiori.Formats.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  10805,
+                      "sha256":  "ede3aa7f50433546aff806e5cde0506f388faad1ca4fd0fe5705231142b1ffc9",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
                       "path":  "tests/Yukiori.Formats.Tests/GltfMotionRetargeterTests.cs",
