@@ -62,6 +62,66 @@ public sealed class PmaSaveCommitBoundaryTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task LegacyMarkCannotAuthorizeOverwritingALaterPackage(bool classic)
+    {
+        var ct = Token;
+        string path = Package("legacy-overlap", classic);
+        string stale = Package("stale", classic);
+        const string key = "org.example.writer";
+        using var project = Fixture(out _, out _);
+        Save(classic, path, project, Options(), ct);
+        File.Copy(path, stale);
+        using var later = Capture(classic, project, Options() with
+        {
+            OptionalExtensions = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                [key] = System.Text.Json.JsonSerializer.SerializeToElement("B")
+            }
+        });
+        var guard = new SaveConcurrencyGuard();
+        var baseline = guard.TrackLoadedTarget(path, ct);
+        var markAttempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var laterSaved = new ManualResetEventSlim();
+        Task<Exception?> earlier = Task.Run(() => Record.Exception(() =>
+            guard.ExecuteGuardedSave(path, SaveOperationKind.Save, context =>
+            {
+                try { context.MarkEnteringPublish(ct); }
+                finally
+                {
+                    // B publishes even if A was rejected. Only a returning mark can reach A's raw move.
+                    markAttempted.SetResult();
+                    laterSaved.Wait(ct);
+                }
+                File.Move(stale, path, overwrite: true);
+            }, cancellationToken: ct)), ct);
+
+        byte[] newer;
+        Exception? error;
+        try
+        {
+            Assert.Same(markAttempted.Task, await Task.WhenAny(markAttempted.Task, earlier));
+            later.Save(path, ct);
+            newer = File.ReadAllBytes(path);
+        }
+        finally
+        {
+            laterSaved.Set();
+            error = await earlier;
+        }
+
+        Assert.Equal(newer, File.ReadAllBytes(path));
+        Assert.True(File.Exists(stale));
+        Assert.Equal(SavePreflightOutcome.UnprotectedPublication, Assert.IsType<SaveConcurrencyException>(error).Outcome);
+        Assert.Equal(baseline, guard.CurrentToken);
+        Assert.False(guard.IsSaveInProgress);
+        Assert.Equal(SavePreflightOutcome.TargetModified, guard.Preflight(path, SaveOperationKind.AutoSave, cancellationToken: ct).Outcome);
+        using var reopened = Load(classic, path);
+        Assert.Equal("B", reopened.OptionalExtensions[key].GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ExternalWriteWhileStagingPreventsPublication(bool classic)
     {
         using var project = Fixture(out var model, out var id);

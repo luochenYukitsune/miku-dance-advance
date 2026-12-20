@@ -821,6 +821,10 @@ public sealed class GltfVrmRoundtripTests
             GltfWriter.WriteFile(path, doc, options);
             byte[] original = File.ReadAllBytes(path);
             Assert.True(original.Length > 8);
+            Assert.Throws<InvalidDataException>(() => GltfWriter.WriteFile(path, doc,
+                new GltfWriteOptions { Format = GltfContainerFormat.Json, EmbedBinaryAsDataUri = false }));
+            Assert.Equal(original, File.ReadAllBytes(path));
+            Assert.Equal(doc.Buffers[0].Data, GltfReader.Read(path).Buffers[0].Data);
             Assert.Throws<InvalidDataException>(() => GltfWriter.WriteFile(path, doc, options with { MaxOutputBytes = 8 }));
             Assert.Equal(original, File.ReadAllBytes(path));
             Assert.Equal(path, Assert.Single(Directory.GetFiles(directory.FullName)));
