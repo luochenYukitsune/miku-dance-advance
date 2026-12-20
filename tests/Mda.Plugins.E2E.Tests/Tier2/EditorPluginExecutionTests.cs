@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.IO.Pipes;
 using Mda.App;
 using Mda.Plugins.E2E.Tests.Harness;
 using Yukiori.Plugins;
@@ -34,6 +35,7 @@ public sealed class EditorPluginExecutionTests
             """
             using System;
             using System.IO;
+            using System.IO.Pipes;
             using System.Threading;
             using System.Threading.Tasks;
             using Yukiori.Plugins.Contracts;
@@ -42,10 +44,17 @@ public sealed class EditorPluginExecutionTests
             {
                 public LocalizedText Title => LocalizedText.From("Probe");
                 public LocalizedText? Description => null;
-                public ValueTask StartAsync(IPluginContext context, CancellationToken token)
+                public async ValueTask StartAsync(IPluginContext context, CancellationToken token)
                 {
                     context.RegisterExtension(PluginCapabilities.EditorCommands, "probe", this);
-                    return ValueTask.CompletedTask;
+                    if (context.PluginId.StartsWith("example.wait.", StringComparison.Ordinal))
+                    {
+                        using var gate = new NamedPipeClientStream(".", context.PluginId,
+                            PipeDirection.InOut, PipeOptions.Asynchronous);
+                        await gate.ConnectAsync(token);
+                        await gate.WriteAsync(BitConverter.GetBytes(Environment.ProcessId), token);
+                        await gate.ReadExactlyAsync(new byte[1], token);
+                    }
                 }
 
                 public ValueTask StopAsync(CancellationToken token) => ValueTask.CompletedTask;
@@ -64,16 +73,15 @@ public sealed class EditorPluginExecutionTests
             }
             """, cancellationToken: Token);
 
-    private static string StageConsumer(E2ETempScope scope)
+    private static string StageConsumer(E2ETempScope scope, string consumer = "example.consumer", string? dependency = Id)
     {
-        const string consumer = "example.consumer";
         string dir = scope.Subdir(Path.Combine("packages", consumer));
         File.Copy(Path.Combine(scope.Root, "packages", Id, "Probe.dll"), Path.Combine(dir, "Probe.dll"));
         PluginPackageBuilder.WriteManifest(dir, new PluginManifestSpec
         {
             Id = consumer, Name = "Consumer", EntryAssembly = "Probe.dll", EntryType = "Probe",
             Capabilities = [PluginCapabilities.EditorCommands],
-            Dependencies = [new PluginManifestDependencySpec(Id, "1.0.0")]
+            Dependencies = dependency is null ? [] : [new PluginManifestDependencySpec(dependency, "1.0.0")]
         });
         return consumer;
     }
@@ -268,5 +276,64 @@ public sealed class EditorPluginExecutionTests
         Assert.NotEqual(worker, replacement);
         Assert.True((await host.DisablePluginAsync(Id, Token)).Succeeded);
         Assert.DoesNotContain(host.Commands, c => c.PluginId == Id);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task DependencyExitDuringActivationRollsBackConsumerWithoutSavingApproval()
+    {
+        using var scope = new E2ETempScope();
+        await StageAsync(scope, PluginCapabilities.EditorCommands);
+        string consumer = StageConsumer(scope, $"example.wait.{Guid.NewGuid():N}");
+        string peer = StageConsumer(scope, "example.peer", dependency: null);
+        await using var host = Open(scope);
+        await host.InitializeAsync(Token);
+        Assert.True((await host.EnablePluginAsync(peer, Token)).Succeeded);
+        int peerPid = await ExecuteAsync(host, scope, peer);
+        Assert.True((await host.EnablePluginAsync(Id, Token)).Succeeded);
+        string preferences = scope.FilePath("grants.json");
+        byte[] before = File.ReadAllBytes(preferences);
+        int pid = await ExecuteAsync(host, scope);
+        Assert.NotEqual(Environment.ProcessId, pid);
+        using var provider = System.Diagnostics.Process.GetProcessById(pid);
+        var command = Assert.Single(host.Commands, c => c.PluginId == Id).Value;
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.PluginsChanged += (_, _) =>
+        {
+            if (host.Manager.Plugins.Any(p => p.Id == Id && p.State == PluginState.Failed))
+                failed.TrySetResult();
+        };
+
+        // Hold the consumer in StartAsync until the provider has actually exited.
+        using var gate = new NamedPipeServerStream(consumer, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var activation = host.EnablePluginAsync(consumer, Token);
+        await gate.WaitForConnectionAsync(Token);
+        byte[] bytes = new byte[sizeof(int)];
+        await gate.ReadExactlyAsync(bytes, Token);
+        using var pending = System.Diagnostics.Process.GetProcessById(BitConverter.ToInt32(bytes));
+        await Assert.ThrowsAsync<IsolatedPluginFaultException>(() =>
+            command.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null,
+                new Dictionary<string, string> { ["exitWorker"] = pid.ToString() }), Token).AsTask());
+        await provider.WaitForExitAsync(Token);
+        Assert.False(activation.IsCompleted);
+        Assert.False(pending.HasExited);
+        gate.WriteByte(1);
+        var result = await activation;
+        Assert.False(result.Succeeded);
+        Assert.Contains(Id, result.Diagnostic);
+        await failed.Task.WaitAsync(Token);
+        await pending.WaitForExitAsync(Token);
+        Assert.Equal(before, File.ReadAllBytes(preferences));
+        Assert.DoesNotContain(host.Commands, c => c.PluginId == Id || c.PluginId == consumer);
+        Assert.Equal(peerPid, await ExecuteAsync(host, scope, peer));
+
+        gate.Disconnect();
+        var retry = host.EnablePluginAsync(consumer, Token);
+        await gate.WaitForConnectionAsync(Token);
+        await gate.ReadExactlyAsync(bytes, Token);
+        gate.WriteByte(1);
+        Assert.True((await retry).Succeeded);
+        Assert.Equal(BitConverter.ToInt32(bytes), await ExecuteAsync(host, scope, consumer));
+        Assert.NotEqual(pid, await ExecuteAsync(host, scope));
     }
 }

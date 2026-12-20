@@ -237,6 +237,12 @@ public sealed partial class PluginManager : IAsyncDisposable
                 newlyStarted.Add(entry);
             }
             cancellationToken.ThrowIfCancellationRequested();
+            // A worker can fault while a later plugin awaits startup. Its cleanup callback
+            // waits for this gate, so the catalog alone cannot confirm the plan is still live.
+            foreach (var entry in plan)
+                if (entry.Worker is { CanPublish: false })
+                    throw new InvalidOperationException($"Plugin '{entry.Id}' stopped during activation.");
+
             if (newlyStarted.Count == 0)
                 return (Success(), false);
             Publish();
