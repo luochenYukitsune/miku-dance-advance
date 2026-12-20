@@ -240,8 +240,8 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
         var uncertainError = Assert.Throws<SaveUncertainCommitException>(() =>
             guard.ExecuteGuardedSave(originalPath, SaveOperationKind.Save, ctx =>
             {
-                ctx.MarkEnteringPublish(Token);
-                // Simulate ambiguous publish: disk ends up with newer content, yet move throws IOException.
+                Publish(ctx, "published", Token);
+                // A later writer wins before the callback reports an ambiguous failure.
                 File.WriteAllBytes(originalPath, laterWriterBytes);
                 throw new IOException("Simulated slow-disk publish timeout.");
             }, cancellationToken: Token));
@@ -455,7 +455,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
                 Assert.Throws<SaveUncertainCommitException>(() =>
                     guard.ExecuteGuardedSave(pathB, SaveOperationKind.SaveAs, ctx =>
                     {
-                        ctx.MarkEnteringPublish(ct);
+                        Publish(ctx, "published-b", ct);
                         throw new IOException("Simulated ambiguous SaveAs failure on pathB.");
                     }, cancellationToken: ct));
             }
@@ -574,15 +574,17 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
         Assert.Equal("v3-clean-followup", File.ReadAllText(path));
 
         // Case 2: PmaSaveCommittedException thrown when the destination file cannot be verified -> escalate to UncertainCommit.
-        var missingError = Assert.Throws<PmaSaveCommittedException>(() =>
+        var missingError = Assert.Throws<SaveUncertainCommitException>(() =>
             guard.ExecuteGuardedSave(path, SaveOperationKind.Save, ctx =>
             {
-                ctx.MarkEnteringPublish(Token);
+                Publish(ctx, "v4", Token);
                 File.Delete(ctx.DestinationPath);
                 throw CreatePmaSaveCommittedException(ctx.DestinationPath, new IOException("cleanup failed after missing destination"));
             }, cancellationToken: Token));
 
-        Assert.Equal(Path.GetFullPath(path), missingError.DestinationPath);
+        var warning = Assert.IsType<PmaSaveCommittedException>(missingError.InnerException);
+        Assert.Equal(Path.GetFullPath(path), warning.DestinationPath);
+        Assert.Equal(guard.UncertainState, missingError.UncertainState);
         Assert.Equal(UncertainSaveStatus.UncertainCommit, guard.UncertainState.Status);
         Assert.True(guard.UncertainState.BlocksPath(path));
         Assert.False(guard.IsSaveInProgress);
@@ -722,8 +724,8 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
         var error = Assert.Throws<SaveUncertainCommitException>(() =>
             guard.ExecuteGuardedSave(path, SaveOperationKind.SaveAs, ctx =>
             {
-                ctx.MarkEnteringPublish(Token);
-                // Intentionally fail to materialize the destination file.
+                Publish(ctx, "published", Token);
+                File.Delete(ctx.DestinationPath);
             }, cancellationToken: Token));
 
         Assert.Equal(UncertainSaveStatus.UncertainCommit, guard.UncertainState.Status);
@@ -747,7 +749,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
             if (staged) Publish(context, "A", Token);
             else
             {
-                context.MarkEnteringPublish(Token);
+                // Bypass the guard deliberately. A callback cannot make this a verified commit.
                 File.WriteAllText(path, "A");
             }
             File.WriteAllText(path + ".other", "B");
@@ -756,13 +758,74 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
                 throw CreatePmaSaveCommittedException(path, new IOException("cleanup"));
         }, cancellationToken: Token));
 
-        if (cleanupFails) Assert.IsType<PmaSaveCommittedException>(failure);
-        else Assert.IsType<SaveUncertainCommitException>(failure);
+        var uncertain = Assert.IsType<SaveUncertainCommitException>(failure);
+        if (cleanupFails) Assert.IsType<PmaSaveCommittedException>(uncertain.InnerException);
+        Assert.Equal(guard.UncertainState, uncertain.UncertainState);
         Assert.Equal(baseline, guard.CurrentToken);
         Assert.Equal(UncertainSaveStatus.UncertainCommit, guard.UncertainState.Status);
         Assert.Equal(SavePreflightOutcome.BlockedByUncertainCommit, Assert.Throws<SaveConcurrencyException>(() =>
             guard.ExecuteGuardedSave(path, SaveOperationKind.AutoSave, c => Publish(c, "C", Token), cancellationToken: Token)).Outcome);
         Assert.Equal("B", File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData(SaveOperationKind.Save)]
+    [InlineData(SaveOperationKind.SaveAs)]
+    [InlineData(SaveOperationKind.AutoSave)]
+    public void BareMarkRejectsBeforeHandoffAndAllowsGuardedRetry(SaveOperationKind kind)
+    {
+        string path = FilePath("legacy.pma");
+        File.WriteAllText(path, "O");
+        var guard = new SaveConcurrencyGuard();
+        var baseline = guard.TrackLoadedTarget(path, Token);
+        var error = Assert.Throws<SaveConcurrencyException>(() => guard.ExecuteGuardedSave(path, kind, context =>
+        {
+            try { context.MarkEnteringPublish(Token); }
+            finally { Assert.False(context.HasEnteredPublish); }
+            File.WriteAllText(path, "A");
+        }, cancellationToken: Token));
+        Assert.Equal(SavePreflightOutcome.UnprotectedPublication, error.Outcome);
+        Assert.Equal("O", File.ReadAllText(path));
+        Assert.Equal(baseline, guard.CurrentToken);
+        Assert.Equal(UncertainSaveStatus.Clean, guard.UncertainState.Status);
+        Assert.False(guard.IsSaveInProgress);
+        guard.ExecuteGuardedSave(path, kind, c => Publish(c, "retry", Token), cancellationToken: Token);
+        Assert.Equal("retry", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void CleanupWarningForAnotherDestinationCannotConfirmThisPublication()
+    {
+        string path = FilePath("package.pma");
+        File.WriteAllText(path, "O");
+        var guard = new SaveConcurrencyGuard();
+        var baseline = guard.TrackLoadedTarget(path, Token);
+        var warning = CreatePmaSaveCommittedException(FilePath("unrelated.pma"), new IOException("cleanup"));
+        var error = Assert.Throws<SaveUncertainCommitException>(() =>
+            guard.ExecuteGuardedSave(path, SaveOperationKind.Save, context =>
+            {
+                Publish(context, "A", Token);
+                throw warning;
+            }, cancellationToken: Token));
+        Assert.Same(warning, error.InnerException);
+        Assert.Equal("A", File.ReadAllText(path));
+        Assert.Equal(baseline, guard.CurrentToken);
+        Assert.Equal(SavePreflightOutcome.BlockedByUncertainCommit,
+            guard.Preflight(path, SaveOperationKind.AutoSave, cancellationToken: Token).Outcome);
+    }
+
+    [Fact]
+    public void ExistingDestinationAloneCannotProveAnUnpublishedSave()
+    {
+        string path = FilePath("no-publication.pma");
+        File.WriteAllText(path, "O");
+        var guard = new SaveConcurrencyGuard();
+        var baseline = guard.TrackLoadedTarget(path, Token);
+        Assert.Throws<SaveUncertainCommitException>(() =>
+            guard.ExecuteGuardedSave(path, SaveOperationKind.Save, _ => { }, cancellationToken: Token));
+        Assert.Equal("O", File.ReadAllText(path));
+        Assert.Equal(baseline, guard.CurrentToken);
+        Assert.Equal(UncertainSaveStatus.UncertainCommit, guard.UncertainState.Status);
     }
 
     [Fact]

@@ -37,6 +37,8 @@ public enum SavePreflightOutcome
     TargetModified,
     /// <summary>The target file content matches, but its write timestamp changed under strict timestamp checking.</summary>
     TargetTimestampMismatch,
+    /// <summary>A detached preflight cannot authorize an unguarded replacement.</summary>
+    UnprotectedPublication,
 }
 
 /// <summary>Lifecycle status of <see cref="UncertainSaveState"/>.</summary>
@@ -406,24 +408,30 @@ public sealed class SaveExecutionContext
                 DestinationPath, ExpectedToken, null, "Another writer is publishing to this destination."));
         try
         {
-            MarkEnteringPublish(cancellationToken);
+            RecheckTarget(cancellationToken);
+            Volatile.Write(ref enteredPublish, 1);
             File.Move(source, DestinationPath, overwrite: ExpectedToken.Exists);
             PublishedToken = proposed;
         }
         finally { mutex.ReleaseMutex(); }
     }
 
-    /// <summary>For custom publication, rechecks the target but supplies no evidence of the bytes written.
-    /// Use <see cref="PublishFile"/> for a verified commit. A bare mark leaves the result uncertain.
-    /// Re-verifies optimistic concurrency immediately before atomic publication and marks the operation
-    /// as entering the publish boundary. Exceptions thrown after this call trigger <see cref="UncertainSaveStatus.UncertainCommit"/>
-    /// unless classified as <see cref="PmaSaveCommittedException"/>.</summary>
+    /// <summary>Retained for existing callers. A separate check cannot protect the caller's subsequent move.
+    /// Reports any preflight conflict, otherwise rejects the handoff before the caller can overwrite the file.
+    /// Use <see cref="PublishFile"/> with a completed sibling file instead.</summary>
     public void MarkEnteringPublish(CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref enteredPublish) != 0) return;
-        SavePreflightResult recheck = recheckBeforePublish(cancellationToken);
-        recheck.ThrowIfRejected();
-        Volatile.Write(ref enteredPublish, 1);
+        var check = RecheckTarget(cancellationToken);
+        throw new SaveConcurrencyException(SavePreflightResult.Reject(SavePreflightOutcome.UnprotectedPublication,
+            DestinationPath, ExpectedToken, check.ObservedToken,
+            "A separate publish check cannot authorize replacement. Use PublishFile with the staged file."));
+    }
+
+    private SavePreflightResult RecheckTarget(CancellationToken cancellationToken)
+    {
+        var check = recheckBeforePublish(cancellationToken);
+        check.ThrowIfRejected();
+        return check;
     }
 }
 
@@ -677,7 +685,13 @@ public sealed class SaveConcurrencyGuard
         }
         catch (PmaSaveCommittedException committedException)
         {
-            lease.RecordCommittedWithCleanupFailure(committedException, CancellationToken.None, context.PublishedToken);
+            // Callers treat a committed-with-warning exception as success. Only pass it through
+            // when the staged bytes and the destination named by the warning can both be verified.
+            var evidence = PathsEqual(context.DestinationPath, committedException.DestinationPath)
+                ? context.PublishedToken : null;
+            var state = lease.RecordCommittedWithCleanupFailure(committedException, CancellationToken.None, evidence);
+            if (state.Status == UncertainSaveStatus.UncertainCommit)
+                throw new SaveUncertainCommitException(state, committedException);
             throw;
         }
         catch (Exception exception) when (context.HasEnteredPublish)
