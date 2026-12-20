@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-20T06:28:03.3621826Z",
+    "generatedAtUtc":  "2026-12-20T07:40:07.4803401Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -6068,8 +6068,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  47010,
-                      "sha256":  "9e2c3a6326d43da55ab8af6ab84dbf29de979f35cc23b65e4aeeb4638a68a987",
+                      "bytes":  47331,
+                      "sha256":  "cdc3d4cc725606c51063900a18afa88002a31d76db4707aad27e31bf58b16d37",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -7290,8 +7290,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  23184,
-                      "sha256":  "65c2dd503bfaf734f4ec5f6499297de5fe2759cebb0a9bd7ef1ecfe8b7df366a",
+                      "bytes":  22937,
+                      "sha256":  "615159608f63169439dace016b50a9cc591efe3fe6aae9af1a3a442b3f6f3677",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -26303,8 +26303,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  7613,
-                      "sha256":  "336fbcb485461202d163dc9f54f367735c2e3d731f06399b5b81286d432d8b73",
+                      "bytes":  10546,
+                      "sha256":  "133b86e0ec7752e7f289eb544db728a4368264f250adff6d40ea14521ff3e221",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
