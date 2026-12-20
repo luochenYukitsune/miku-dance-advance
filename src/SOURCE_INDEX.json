@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-20T04:53:06.9524273Z",
+    "generatedAtUtc":  "2026-12-20T06:05:55.2536723Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -29637,8 +29637,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  22515,
-                                "sha256":  "34d846dfdff6850600e783d22597bec583191318408768a9f044cd390becc10e"
+                                "bytes":  24474,
+                                "sha256":  "c9d2e28dd7fda2499fcc7230f0873bcbba9eec98861c6161e469869e113c6e7b"
                             },
                             {
                                 "path":  "scripts/package-editor.ps1",
@@ -29877,8 +29877,8 @@
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
                                 "productModule":  "GUI",
-                                "bytes":  35511,
-                                "sha256":  "3a147fe8ea650ebc7b8a03714a6944c892ecf67cb237f81d089e9c5326ff4bba"
+                                "bytes":  37492,
+                                "sha256":  "23fd3ea7275093156ffb6c1cc5d8e00a636ff77b7c898fb59fa898a490d3724c"
                             },
                             {
                                 "path":  "scripts/test-ffmpeg-materials.py",
