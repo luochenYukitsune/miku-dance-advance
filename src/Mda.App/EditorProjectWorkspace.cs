@@ -1189,6 +1189,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         // can neither leave dangling references nor skip remaining session disposals.
         standaloneSessions.Clear();
         history.Clear();
+        appliedRights = null;
         OpenedPoseDrafts = EditorPoseDraftPackage.Empty;
         portableUnbackedAccessories.Clear();
         package = null; Session = null; MaterialBindings.Clear(); StyleGlobalParameters.Clear();

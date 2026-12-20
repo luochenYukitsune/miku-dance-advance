@@ -1,0 +1,107 @@
+# Copyright (c) 2026 luochen Yukitsune.
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#requires -Version 7.0
+# Exercise only check, plan and audit. No sampler, clock or machine load queries.
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$dotnet = if ($env:MDA_DOTNET_EXE) { $env:MDA_DOTNET_EXE } else { (Get-Command dotnet -CommandType Application).Source }
+if (!$env:ModernCacheRoot -or ![IO.Path]::IsPathFullyQualified($env:ModernCacheRoot)) {
+    throw 'Set ModernCacheRoot to an absolute, dedicated build cache first.'
+}
+$probe = Join-Path $env:ModernCacheRoot 'seek-cpu/SeekCpu.dll'
+$dir = Join-Path $env:ModernCacheRoot ("schedule-test-" + [guid]::NewGuid().ToString('N'))
+[void](New-Item -Path $dir -ItemType Directory)
+$check = & $dotnet $probe check
+if ($LASTEXITCODE) { throw 'Cannot prepare check fixture.' }
+$passed = [Collections.Generic.List[string]]::new()
+
+function Write-Records($name, $records) {
+    $path = Join-Path $dir $name
+    $records | ForEach-Object { ConvertTo-Json -InputObject $_ -Depth 16 -Compress } |
+        Set-Content -LiteralPath $path -Encoding utf8
+    (Get-FileHash -LiteralPath $path).Hash
+}
+
+function Invoke-Case($name, $expected, $arguments) {
+    $lines = @(& $dotnet $probe @arguments 2> "$dir/$name.stderr")
+    if ($LASTEXITCODE -ne $expected -or $lines.Count -ne [int]($expected -eq 0)) {
+        throw "$name expected exit $expected, got $LASTEXITCODE and $($lines.Count) lines"
+    }
+    $passed.Add($name)
+    if (!$expected) { $lines[0] | ConvertFrom-Json }
+}
+
+$plan = @{ cell = 'C' * 64; reference = 'D' * 64; a = 'A' * 64; b = 'B' * 64; thermal = 'process-hot'
+           route = 'single'; stage = 'single.stabilize'; metric = 'p50Ms'; count = 1; hz = 2000; aa = 1; abba = 2 }
+Invoke-Case 'usage' 2 @('audit', $dir)
+foreach ($bad in @(@{ thermal = 'cold' }, @{ stage = 'project.seek' }, @{ metric = 'combined' },
+                   @{ count = '1' }, @{ hz = 0 }, @{ b = $plan.a }, @{ aa = 0 }, @{ abba = -1 })) {
+    $copy = $plan.Clone()
+    foreach ($key in $bad.Keys) { $copy[$key] = $bad[$key] }
+    $null = Write-Records 'plan.json' $copy
+    Invoke-Case "bad-$key" 1 @('plan', $dir)
+}
+
+$digest = Write-Records 'plan.json' $plan
+$schedule = Invoke-Case 'order' 0 @('plan', $dir)
+if ($schedule.plan -cne $digest -or ($schedule.sampleArgs -join ' ') -cne 'sample single 1' -or
+    ($schedule.slots.slotId -join ',') -cne (('A1,B1,B2,A2,' * 3).TrimEnd(',')) -or
+    (($schedule.slots | ForEach-Object { $_.image[0] }) -join '') -cne 'AAAAABBAABBA') { throw 'Schedule' }
+
+$header = $check | ConvertFrom-Json
+$header.mode = 'sample'
+$header.samples = 1
+$poses = ($header.checks | Where-Object { $_.route -eq 'single' -and !$_.traced }).rows
+$ticks = @(0, 2, 0, 2, 10, 8, 6, 12, 2, 4, 6, 8)
+$entries = foreach ($i in 0..11) {
+    $token = ($i + 1).ToString('X32')
+    $timing = @{ stage = 'sample'; seekTicks = 80; stabilizeTicks = $ticks[$i] }
+    $rows = $poses[0..($poses.Length - 2)] + @($timing, $poses[-1])
+    $sample = @{ i = 0; frequency = 2000; run = @{ route = 'single'; traced = $false; rows = $rows } }
+    @{ observed = $schedule.slots[$i]; plan = $digest; token = $token; exit = 0
+       raw = Write-Records "$token.jsonl" @($header, $sample)
+       thermal = $plan.thermal; reference = $plan.reference; before = 'quiet'; after = 'quiet'
+       exclusive = $true; drained = $true; state = 'clean' }
+}
+$aa = Write-Records 'aa.jsonl' $entries[0..3]
+$abba = Write-Records 'abba.jsonl' $entries[4..11]
+$cmd = @('audit', $dir, $digest, $aa)
+$calibration = Invoke-Case 'calibration' 0 $cmd
+$full = Invoke-Case 'full' 0 ($cmd + $abba)
+if ($calibration.phase -cne 'AA' -or $calibration.blocks.Count -ne 1 -or $calibration.blocks[0].d -ne 0 -or
+    $full.phase -cne 'AA+ABBA' -or $full.blocks.Count -ne 3 -or $full.blocks[1].first -ne -1 -or
+    $full.blocks[1].second -ne -3 -or $full.blocks[1].d -ne -2 -or $full.blocks[2].first -ne 1 -or
+    $full.blocks[2].second -ne -1 -or $full.blocks[2].d -ne 0) { throw 'Block arithmetic' }
+
+Invoke-Case 'wrong-plan' 1 @('audit', $dir, $aa, $aa)
+Invoke-Case 'wrong-seal' 1 ($cmd + $aa)
+foreach ($key in 'exclusive','drained','before','after','state','exit','reference','thermal','token','raw') {
+    $bad = $entries[4..11]
+    $bad[0] = $bad[0].Clone()
+    $bad[0][$key] = @{ exclusive = $false; drained = $false; before = 'unknown'; after = 'busy'
+                       state = 'pending'; exit = 1; reference = $plan.a; thermal = 'disk-hot'
+                       token = $entries[0].token; raw = $entries[1].raw }[$key]
+    Invoke-Case "reject-$key" 1 ($cmd + (Write-Records 'abba.jsonl' $bad))
+}
+Invoke-Case 'missing' 1 ($cmd + (Write-Records 'abba.jsonl' $entries[4..10]))
+Invoke-Case 'extra' 1 ($cmd + (Write-Records 'abba.jsonl' $entries[4..11 + 11]))
+Invoke-Case 'order-swap' 1 ($cmd + (Write-Records 'abba.jsonl' $entries[5,4,6,7,8,9,10,11]))
+$null = Write-Records 'abba.jsonl' $entries[4..11]
+$entries[1].observed.image = $plan.b
+Invoke-Case 'candidate-in-aa' 1 @('audit', $dir, $digest, (Write-Records 'aa.jsonl' $entries[0..3]))
+$entries[1].observed.image = $plan.a
+$null = Write-Records 'aa.jsonl' $entries[0..3]
+
+# Refresh both seals: reject the content itself, even in the last process.
+$header.processors++
+$entries[11].raw = Write-Records "$token.jsonl" @($header, $sample)
+Invoke-Case 'host-drift' 1 ($cmd + (Write-Records 'abba.jsonl' $entries[4..11]))
+$header.processors--
+$sample.run.rows[-1] = @{ stage = 'advance'; x = 16 }
+$entries[11].raw = Write-Records "$token.jsonl" @($header, $sample)
+Invoke-Case 'wrong-pose' 1 ($cmd + (Write-Records 'abba.jsonl' $entries[4..11]))
+[ordered]@{ passed = $passed.Count; failed = 0; skipped = 0; cases = $passed } | ConvertTo-Json -Compress

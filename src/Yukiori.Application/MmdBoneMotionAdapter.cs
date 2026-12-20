@@ -29,6 +29,24 @@ public static class MmdBoneMotionAdapter
         return new(motion.BoneKeyframes.GroupBy(k=>k.BoneName,StringComparer.Ordinal).Select(Track),SegmentCurveOwnership.Next);
     }
 
+    // VmdBoneKeyframe snapshots the table on assignment. Keep the shared default read-only.
+    internal static IReadOnlyList<byte> LinearInterpolation { get; } = Array.AsReadOnly(EncodeBoneCurves(
+        [20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107]));
+
+    // Pack four validated (x1, y1, x2, y2) channels in X, Y, Z, rotation order.
+    internal static byte[] EncodeBoneCurves(IReadOnlyList<byte> controls)
+    {
+        var table = new byte[64];
+        for (int channel = 0; channel < 4; channel++)
+            for (int coordinate = 0; coordinate < 4; coordinate++)
+                table[4 * coordinate + channel] = controls[4 * channel + coordinate];
+
+        // Each redundant slice starts one channel later and ends in zero padding.
+        for (int slice = 1; slice < 4; slice++)
+            table.AsSpan(slice, 16 - slice).CopyTo(table.AsSpan(16 * slice));
+        return table;
+    }
+
     // Public VMD 64-byte bone interpolation layout: four 16-byte slices where slice c (0=X, 1=Y, 2=Z, 3=Rotation)
     // begins on channel c, placing its cubic Bezier controls (x1, y1, x2, y2) at offsets 16*c + {0, 4, 8, 12} in [0, 127].
     private static BoneCurves DecodeBoneCurves(IReadOnlyList<byte> interpolation)

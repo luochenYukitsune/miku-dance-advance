@@ -539,6 +539,8 @@
             <MenuItem Header="{DynamicResource Mda.Text.SceneVmd.Import}" Click="ImportSceneMotion" IsEnabled="{Binding HasProject}" /><MenuItem Header="{DynamicResource Mda.Text.ae7f218be0f9}" Click="ImportPose" IsEnabled="{Binding Browser.HasSelectedModel}" /><Separator />
             <MenuItem Header="{DynamicResource Mda.Text.8bdf49fb2914}" Command="{Binding SaveProjectCommand}" InputGesture="Ctrl+S" /><MenuItem Header="{DynamicResource Mda.Text.9016c463977d}" Command="{Binding SaveAsCommand}" InputGesture="Ctrl+Shift+S" />
             <MenuItem Name="ProjectHistoryMenu" Header="{DynamicResource Mda.Text.Versions.Title}" Click="ShowProjectHistory" />
+            <MenuItem Name="AssetRightsMenuItem" Header="{DynamicResource Mda.Text.Rights.Title}"
+                      Click="OpenAssetRights" IsEnabled="{Binding HasProject}" />
             <MenuItem Name="ProjectPhysicsBackendMenu" Header="{DynamicResource Mda.Text.Physics.ProjectBackend}"
                       IsEnabled="{Binding HasProject}" SubmenuOpened="RefreshProjectPhysicsMenu">
               <MenuItem Name="InheritedPhysicsMenuItem" Tag="HostDefault" ToggleType="Radio" Click="ChooseProjectPhysicsBackend" />
