@@ -303,7 +303,7 @@ internal class EditorAssetLibraryWindow : Window
             throw new InvalidOperationException(Text("Mda.Text.Library.NoMatch"));
         if (!await ConfirmAsync(asset.FullPath, path)) return;
         var decision = AssetRelocationConfirmation.ConfirmProposed(plan.Plan, [plan.StableIdsByAssetId[asset.AssetId]]);
-        var result = await ReadAsync(token => catalog.CommitAssetRelocation(plan, decision, cancellationToken: token));
+        var result = await ReadAsync(token => catalog.CommitSelectionRelocation(plan, decision, token));
         if (!result.CommitResult.Committed)
             throw new InvalidOperationException(Text("Mda.Text.Library.Stale"));
         relocation = result;

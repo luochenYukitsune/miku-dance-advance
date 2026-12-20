@@ -353,7 +353,30 @@ public sealed class LocalAssetCatalogEngine
         CatalogRelocationPlanResult planResult,
         AssetRelocationConfirmation confirmation,
         AssetRelocationCommitOptions? commitOptions = null,
+        CancellationToken cancellationToken = default) =>
+        CommitRelocation(planResult, confirmation, commitOptions, verifySelection: false, cancellationToken);
+
+    /// <summary>
+    /// Relocate one library selection for immediate use. Unlike general path repair, this also
+    /// requires known dependencies to match the original index before publishing the new path.
+    /// </summary>
+    public CatalogRelocationCommitResult CommitSelectionRelocation(
+        CatalogRelocationPlanResult planResult,
+        AssetRelocationConfirmation confirmation,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(planResult);
+        if (planResult.Plan.OriginalManifest.Bindings.Count != 1)
+            throw new ArgumentException("Expected one selected library asset.", nameof(planResult));
+        return CommitRelocation(planResult, confirmation, null, verifySelection: true, cancellationToken);
+    }
+
+    private CatalogRelocationCommitResult CommitRelocation(
+        CatalogRelocationPlanResult planResult,
+        AssetRelocationConfirmation confirmation,
+        AssetRelocationCommitOptions? commitOptions,
+        bool verifySelection,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(planResult);
         ArgumentNullException.ThrowIfNull(confirmation);
@@ -438,9 +461,23 @@ public sealed class LocalAssetCatalogEngine
                 updatedRootsList.Add(targetRoot);
             }
 
-            updatedByAssetId[catalogAssetId] = AssetDependencyGraph.RelocateAsset(
-                byId[catalogAssetId], targetRoot, resolvedFullPath,
+            var source = byId[catalogAssetId];
+            if (verifySelection)
+                source = BindIndexedDependencies(current, source);
+            var moved = AssetDependencyGraph.RelocateAsset(source, targetRoot, resolvedFullPath,
                 updatedBinding.RecordedWriteUtc ?? nowUtc, nowUtc, Limits);
+            if (verifySelection && moved.Dependencies.Any(d => d.ExpectedDigest.HasValue))
+            {
+                var check = VerifyBoundSelection(current with { Roots = updatedRootsList }, moved, cancellationToken);
+                if (!check.IsHealthy)
+                {
+                    var rejected = new AssetRelocationCommitResult(false,
+                        AssetRelocationCommitFailureReason.ToctouFingerprintMismatch,
+                        original, [], [], "The relocated asset or its indexed dependencies could not be verified.");
+                    return new CatalogRelocationCommitResult(rejected, current, []);
+                }
+            }
+            updatedByAssetId[catalogAssetId] = moved;
             relocatedAssetIds.Add(catalogAssetId);
         }
 
@@ -707,22 +744,42 @@ public sealed class LocalAssetCatalogEngine
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assetId);
         var snapshot = LoadSnapshot();
-        var asset = FindAsset(snapshot, assetId);
-        if (asset.Dependencies.Any(d => d.Status == AssetDependencyStatus.Resolved && !d.ExpectedDigest.HasValue))
-        {
-            var indexed = new Dictionary<string, AssetContentFingerprint>(AssetCatalogFileSystem.PathComparer);
-            foreach (var record in snapshot.Assets)
-                if (record.RootId == asset.RootId) indexed.Add(record.FullPath, record.Digest);
+        var asset = BindIndexedDependencies(snapshot, FindAsset(snapshot, assetId));
+        return (asset, VerifyBoundSelection(snapshot, asset, cancellationToken));
+    }
 
-            asset = asset with
-            {
-                Dependencies = asset.Dependencies.Select(d =>
-                    d.Status == AssetDependencyStatus.Resolved && !d.ExpectedDigest.HasValue &&
-                    d.ResolvedFullPath is { } path && indexed.TryGetValue(path, out var digest)
-                        ? d with { ExpectedDigest = digest } : d).ToArray()
-            };
-        }
-        return (asset, VerifyAsset(snapshot, asset, cancellationToken));
+    private CatalogProjectReferenceVerification VerifyBoundSelection(
+        AssetCatalogSnapshot snapshot, AssetRecord asset, CancellationToken cancellationToken)
+    {
+        var check = VerifyAsset(snapshot, asset, cancellationToken);
+        if (!check.IsHealthy) return check;
+        // A missing file can be reclassified as an optional built-in after a move.
+        // Such a fallback cannot satisfy an already bound local file.
+        var lost = asset.Dependencies.FirstOrDefault(d => d.ExpectedDigest.HasValue &&
+            (d.Status != AssetDependencyStatus.Resolved || string.IsNullOrWhiteSpace(d.NormalizedRelativePath)));
+        if (lost is null) return check;
+        return check with
+        {
+            DependencyResults = [.. check.DependencyResults,
+                new CatalogDependencyVerification(lost.RawReference, false, null, "Indexed dependency lost its file binding.")]
+        };
+    }
+
+    private static AssetRecord BindIndexedDependencies(AssetCatalogSnapshot snapshot, AssetRecord asset)
+    {
+        static bool NeedsDigest(AssetDependencyRecord d) =>
+            d.Status is AssetDependencyStatus.Resolved or AssetDependencyStatus.Missing &&
+            !d.ExpectedDigest.HasValue && d.ResolvedFullPath is not null;
+
+        if (!asset.Dependencies.Any(NeedsDigest)) return asset;
+        var indexed = new Dictionary<string, AssetContentFingerprint>(AssetCatalogFileSystem.PathComparer);
+        foreach (var record in snapshot.Assets)
+            if (record.RootId == asset.RootId) indexed.Add(record.FullPath, record.Digest);
+
+        var bound = asset.Dependencies.Select(d =>
+            NeedsDigest(d) && indexed.TryGetValue(d.ResolvedFullPath!, out var digest)
+                ? d with { ExpectedDigest = digest } : d).ToArray();
+        return asset with { Dependencies = bound, Metadata = asset.Metadata with { Dependencies = bound } };
     }
 
     private static AssetRecord FindAsset(AssetCatalogSnapshot snapshot, string assetId) =>

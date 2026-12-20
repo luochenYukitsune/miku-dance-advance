@@ -151,6 +151,84 @@ public sealed class EditorAssetLibraryTests : IAsyncDisposable
         AssetRecord Current() => Assert.Single(catalog.LoadSnapshot().Assets);
     }, Token);
 
+    [Theory]
+    [InlineData("confirm")]
+    [InlineData("selected")]
+    [InlineData("purpose")]
+    public async Task RelocatedTextureIsCheckedBeforeEachCommit(string phase) => await session.Dispatch(async () =>
+    {
+        var source = temp.CreateSubdirectory("source").FullName;
+        var folder = temp.CreateSubdirectory("destination").FullName;
+        var model = Path.Combine(source, "actor.pmx");
+        var original = Path.Combine(source, "diffuse.bmp");
+        var target = Path.Combine(folder, "diffuse.bmp");
+        File.WriteAllBytes(model, PmxWriter.ToBytes(EditorMaterialReloadTests.ModelWithDiffuseAndToon(Vector4.One, 1)));
+        File.WriteAllBytes(original, EditorClassicToonPackageTests.Bitmap());
+        var catalog = OpenCatalog();
+        var root = catalog.AddLocalRoot(source, cancellationToken: Token);
+        catalog.ScanLocalRoot(root.RootId, cancellationToken: Token);
+        var snapshot = catalog.LoadSnapshot();
+        var texture = snapshot.Assets.Single(a => a.FullPath == original);
+        File.Move(model, Path.Combine(folder, "actor.pmx"));
+        File.Move(original, target);
+        var owner = new Window();
+        owner.Show();
+        try
+        {
+            var dialog = new Library(catalog, new EditorAssetThumbnail()) { Folder = folder };
+            var pending = dialog.ShowDialog<EditorLibraryModel?>(owner);
+            await dialog.CurrentOperation;
+            dialog.Assets.SelectedItem = dialog.Assets.Items.Cast<AssetRecord>().Single(a => a.FullPath == model);
+            await dialog.CurrentOperation;
+            dialog.Confirm = () =>
+            {
+                if (phase == "confirm") Replace();
+                return true;
+            };
+            if (phase == "confirm")
+            {
+                await dialog.Click("Locate", typeof(InvalidOperationException));
+                Assert.Equal(snapshot.Revision, catalog.LoadSnapshot().Revision);
+                Assert.False(dialog.ButtonFor("Use").IsEnabled);
+                Assert.False(dialog.ButtonFor("Undo").IsEnabled);
+                Assert.False(pending.IsCompleted);
+            }
+            else
+            {
+                await dialog.Click("Locate");
+                Assert.NotNull(dialog.GetVisualDescendants().OfType<Image>().Single().Source);
+                if (phase == "selected")
+                {
+                    Replace();
+                    await dialog.Click("Use", typeof(InvalidDataException));
+                    Assert.False(pending.IsCompleted);
+                }
+                else
+                {
+                    await dialog.Click("Use");
+                    Assert.False(dialog.IsVisible);
+                    var picked = Assert.IsType<EditorLibraryModel>(await pending.WaitAsync(Token));
+                    Assert.Equal(texture.Digest, Assert.Single(picked.Asset.Dependencies).ExpectedDigest);
+                    picked.Verify(Token);
+                    _ = EditorProjectWorkspace.LoadModelAsset(picked.Asset.FullPath, Token);
+                    Replace();
+                    Assert.Throws<InvalidDataException>(() => picked.Verify(Token));
+                }
+            }
+        }
+        finally { owner.Close(); }
+        return true;
+
+        void Replace()
+        {
+            var stamp = File.GetLastWriteTimeUtc(target);
+            var changed = EditorClassicToonPackageTests.Bitmap();
+            changed[54] ^= 1;
+            File.WriteAllBytes(target, changed);
+            File.SetLastWriteTimeUtc(target, stamp);
+        }
+    }, Token);
+
     [Fact]
     public async Task ManagedCopySupportsPreviewAndFilteringButPreservesLayoutBoundary() => await session.Dispatch(async () =>
     {
