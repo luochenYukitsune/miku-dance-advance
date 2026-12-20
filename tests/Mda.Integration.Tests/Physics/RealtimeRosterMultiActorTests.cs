@@ -380,7 +380,7 @@ public sealed class RealtimeRosterMultiActorTests
         var (bObj, bMotion) = ToEditable(b);
         var (cObj, cMotion) = ToEditable(c);
 
-        // Editable-compatibility overload delegates count enforcement to SceneAnimationSession.RequireReplayPair().
+        // Editable-compatibility overload checks the pair size after world creation.
         var editableWorld = new TraceWorld();
         Assert.Throws<InvalidOperationException>(() => new SharedReplaySession(
             [aObj, bObj, cObj],
