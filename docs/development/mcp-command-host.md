@@ -17,7 +17,7 @@ await peer.RunAsync(cancellationToken);
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mda.scene.snapshot","arguments":{}}}
 ```
 
-从 `result._meta.revision` 读取文档标识和修订号。下例的标识和修订号须替换为查询值，调用前还需宿主授予场景写入权限。
+从 `result._meta.revision` 读取文档标识和修订号。这两个值和返回的数据对应同一次采集。若本地在排队后、采集前撤销，普通查询返回撤销后的内容与修订号。若在采集后才撤销，本次查询仍保留采集时的内容与修订号。指定 `expectedRevision` 的查询在实际采集时也会核对该修订。下例的标识和修订号须替换为查询值，调用前还需宿主授予场景写入权限。
 
 ```json
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mda.scene.settings.update","arguments":{"width":1280,"height":720},"_meta":{"commandId":"resize-1","documentId":"00000000-0000-0000-0000-000000000001","expectedRevision":0}}}
@@ -29,4 +29,4 @@ await peer.RunAsync(cancellationToken);
 
 在通过 `CreateForWorkspace` 绑定的工作区中，本地编辑、撤销和重做分别产生 `scene.edited`、`scene.undo` 和 `scene.redo` 事件。它们与远程命令共用修订号。读操作、仅保存和空栈撤销不增加修订号。旧命令的重放回执保留原提交时的修订号，即使本地已经撤销该命令。通过最新事件或重新查询判断当前状态。
 
-实际消息序列及事件、撤销的验证见 [MCP 与 IPC 联测](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.Mcp.cs)。
+实际消息序列及事件、撤销的验证见 [MCP 与 IPC 联测](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.Mcp.cs)和[六域读取时序验证](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.ReadCapture.cs)。

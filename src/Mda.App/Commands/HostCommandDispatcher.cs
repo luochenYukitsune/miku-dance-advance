@@ -473,16 +473,19 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
         }
 
         var target = _host is EditorWorkspaceCommandHostAdapter editor && Revisions is not null
-            && context.Envelope.ExpectedRevision is long expected
-                ? editor.ForRevision(Revisions, expected)
-                : _host;
+            ? editor.ForRevision(Revisions, context.Envelope.ExpectedRevision)
+            : _host;
         var execution = new HostCommandExecution(context.Envelope.CommandId, context.CurrentRevision.DocumentId, target);
         _activeExecution = execution;
 
         try
         {
-            return await registration.ExecuteAsync(context, execution, cancellationToken)
+            var result = await registration.ExecuteAsync(context, execution, cancellationToken)
                 .ConfigureAwait(false);
+            if (!result.AdvancesRevision && !result.EmitEvent &&
+                target is EditorWorkspaceCommandHostAdapter { ObservedRevision: { } captured })
+                return result with { CapturedRevision = captured };
+            return result;
         }
         catch (UnauthorizedAccessException ex)
         {

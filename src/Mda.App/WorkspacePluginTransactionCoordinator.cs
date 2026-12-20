@@ -326,10 +326,10 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         }
     }
 
-    internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope)
+    internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope, Action? onSnapshot = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        return new ScopedWorkspaceService(this, scope);
+        return new ScopedWorkspaceService(this, scope, onSnapshot);
     }
 
     internal WorkspaceSelectionSummary CaptureSelectionSummary()
@@ -404,9 +404,15 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         }, cancellationToken);
     }
 
-    internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(CancellationToken cancellationToken = default)
+    internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(
+        CancellationToken cancellationToken = default, Action? onSnapshot = null)
         => CaptureReadOnlyOnUiOwnerAsync(
-            GetOrBuildWorkspaceSnapshot,
+            () =>
+            {
+                // Observe the revision under the same owner and edit gate as the data, including cache hits.
+                onSnapshot?.Invoke();
+                return GetOrBuildWorkspaceSnapshot();
+            },
             cancellationToken,
             "Cannot call GetSnapshotAsync inside an active EditAsync transaction; read tx.Snapshot instead.");
 
@@ -869,7 +875,8 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
 
     private sealed class ScopedWorkspaceService(
         WorkspacePluginTransactionCoordinator coordinator,
-        PluginServiceScope scope) : IWorkspaceService
+        PluginServiceScope scope,
+        Action? onSnapshot) : IWorkspaceService
     {
         private IEditorWorkspacePluginHost Host => coordinator.host;
 
@@ -883,7 +890,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         {
             Host.ThrowIfDisposed();
             RequireCapability(PluginCapabilities.WorkspaceRead);
-            return coordinator.CaptureWorkspaceSnapshotAsync(cancellationToken);
+            return coordinator.CaptureWorkspaceSnapshotAsync(cancellationToken, onSnapshot);
         }
 
         public Task<ActorMotionSnapshot> GetActorMotionAsync(Guid objectId, CancellationToken cancellationToken = default)

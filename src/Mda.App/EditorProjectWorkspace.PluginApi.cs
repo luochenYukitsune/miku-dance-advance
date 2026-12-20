@@ -94,8 +94,8 @@ public sealed partial class EditorProjectWorkspace
         InvalidateWorkspaceSnapshot();
     }
 
-    internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope)
-        => pluginCoordinator.CreateScopedWorkspaceService(scope);
+    internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope, Action? onSnapshot = null)
+        => pluginCoordinator.CreateScopedWorkspaceService(scope, onSnapshot);
 
     internal WorkspaceSelectionSummary CaptureSelectionSummary()
         => pluginCoordinator.CaptureSelectionSummary();

@@ -25,7 +25,11 @@ public sealed record CommandTargetOutcome(
     bool EmitEvent = true,
     string? NewDocumentId = null,
     long NewDocumentInitialRevision = 0,
-    bool IrreversibleCommit = false);
+    bool IrreversibleCommit = false)
+{
+    /// <summary>Revision paired with a read-only result while its snapshot was captured.</summary>
+    public ProjectRevision? CapturedRevision { get; init; }
+}
 
 /// <summary>
 /// Checked exception thrown by an <see cref="ICommandExecutionTarget"/> to reject a command with a specific
@@ -560,7 +564,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
             return _revisionState.SwitchDocument(outcome.NewDocumentId, outcome.NewDocumentInitialRevision);
 
         if (!outcome.AdvancesRevision)
-            return currentRevision;
+            return outcome.CapturedRevision ?? currentRevision;
 
         return _revisionState.Advance(outcome.MutationKind);
     }

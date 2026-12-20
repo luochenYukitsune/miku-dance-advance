@@ -20,11 +20,12 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
     private readonly EditorProjectWorkspace _workspace;
     private readonly PluginHostInfo _hostInfo;
     private readonly IExportCommandRunner? _exportRunner;
-    private (ProjectRevisionState State, long Expected)? RevisionGuard { get; init; }
+    private (ProjectRevisionState State, long? Expected)? RevisionGuard { get; init; }
+    internal ProjectRevision? ObservedRevision { get; private set; }
     internal object EditOrigin { get; private init; } = new();
 
     // Keep the target on this execution, including when UI dispatch is delayed or loses ExecutionContext.
-    internal EditorWorkspaceCommandHostAdapter ForRevision(ProjectRevisionState state, long expected) =>
+    internal EditorWorkspaceCommandHostAdapter ForRevision(ProjectRevisionState state, long? expected) =>
         new(_workspace, _hostInfo, _exportRunner) { EditOrigin = EditOrigin, RevisionGuard = (state, expected) };
 
     public EditorWorkspaceCommandHostAdapter(
@@ -48,7 +49,8 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(callerId);
         ArgumentNullException.ThrowIfNull(capabilities);
-        return _workspace.CreateScopedWorkspaceService(new PluginServiceScope(callerId, _hostInfo, capabilities));
+        return _workspace.CreateScopedWorkspaceService(
+            new PluginServiceScope(callerId, _hostInfo, capabilities), VerifyRevision);
     }
 
     public CommandHostEditBaseline CaptureActiveEditBaseline(
@@ -353,8 +355,12 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
 
     private void VerifyRevision()
     {
-        if (RevisionGuard is { } guard && guard.State.Revision != guard.Expected)
+        if (RevisionGuard is not { } guard)
+            return;
+        var observed = guard.State.Current;
+        if (guard.Expected is long expected && observed.Revision != expected)
             throw new CommandRejectedException(new CommandError(
                 CommandErrorCode.RevisionConflict, "The workspace changed before the command reached its owner."));
+        ObservedRevision = observed;
     }
 }
