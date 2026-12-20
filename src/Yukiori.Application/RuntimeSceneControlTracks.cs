@@ -10,6 +10,7 @@
 
 using System.Numerics;
 using Yukiori.Animation;
+using Yukiori.Core;
 using Yukiori.Formats;
 
 namespace Yukiori.Application;
@@ -27,7 +28,40 @@ internal readonly record struct RuntimeCameraPoseData(
     int ParentModelIndex = -1,
     int ParentBoneIndex = 0,
     bool IgnoreParentRotation = false,
-    Vector2 ViewOffset = default);
+    Vector2 ViewOffset = default)
+{
+    // Inverse of native Ry * Rx * Rz, using row vectors.
+    private Matrix4x4 Rotation => Matrix4x4.CreateRotationZ(-Angle.Z)
+        * Matrix4x4.CreateRotationX(-Angle.X) * Matrix4x4.CreateRotationY(-Angle.Y);
+
+    internal float CameraDepth => ParentModelIndex >= 0 ? LookAt.Z : Distance;
+
+    internal Vector3 KeyframeLookAt => ParentModelIndex >= 0 ? LookAt
+        : LookAt + Vector3.TransformNormal(new Vector3(ViewOffset, 0), Rotation);
+
+    internal SceneCamera CreateCamera(Matrix4x4? parent)
+    {
+        var rotation = Rotation;
+        var eye = ParentModelIndex >= 0
+            ? Vector3.TransformNormal(LookAt, rotation)
+            : LookAt + Vector3.TransformNormal(new Vector3(ViewOffset, Distance), rotation);
+        var forward = Vector3.TransformNormal(Vector3.UnitZ, rotation);
+        var up = Vector3.TransformNormal(Vector3.UnitY, rotation);
+        if (parent is { } matrix)
+        {
+            if (IgnoreParentRotation) eye += matrix.Translation;
+            else
+            {
+                eye = Vector3.Transform(eye, matrix);
+                forward = Vector3.TransformNormal(forward, matrix);
+                up = Vector3.TransformNormal(up, matrix);
+            }
+        }
+        float distance = MathF.Max(.01f, MathF.Abs(CameraDepth));
+        return new(eye, eye + forward, up, 2 * distance * MathF.Tan(Fov * MathF.PI / 360),
+            .1f, 10000, Perspective ? Fov : null, LeftHanded: true);
+    }
+}
 
 /// <summary>Neutral runtime light channel sample decoupled from timeline-layer PMM pose wrappers.</summary>
 internal readonly record struct RuntimeLightPoseData(Vector3 Color, Vector3 Direction);

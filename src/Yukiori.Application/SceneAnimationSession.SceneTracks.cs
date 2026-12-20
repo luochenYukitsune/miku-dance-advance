@@ -4,10 +4,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Numerics;
+
 namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
 {
+    /// <summary>Resolves an explicit saved/draft camera parent against the latest solved actor poses. Does not
+    /// advance time or step physics; throws if <see cref="IsFaulted"/> is true. If
+    /// <see cref="HasPendingPreviewLeaves"/> is true, completes pending preview leaves and publishes the updated
+    /// snapshot, which may throw deferred sampling exceptions and set <see cref="IsFaulted"/>. Call
+    /// <see cref="FlushPendingPreviewLeaves"/> first for explicit completion timing or cancellation.</summary>
+    public Matrix4x4? ResolveCameraParentTransform(PmmCameraPose pose)
+        => ResolveCameraParentByIndex(pose.ParentModelIndex, pose.ParentBoneIndex);
+
     /// <summary>Captured scene VMD bytes. Retained character records do not extend the scene clock.</summary>
     public SceneMotionAsset? SceneMotion { get { RequireAlive(); return sceneMotion; } }
     /// <summary>Authored parent-local pose at the shared clock. Resolved world camera is exposed separately.</summary>

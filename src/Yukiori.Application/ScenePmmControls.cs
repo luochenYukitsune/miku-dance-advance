@@ -83,12 +83,7 @@ public sealed partial class ScenePmmControlState : IRuntimeSceneControlTrackProv
             return pose.NoiseEnabled ? noise.Current : pose.WorldGravity;
         }
 
-        public RuntimeCameraPoseData CameraDataAt(double frame)
-        {
-            var pose = state.CameraAt(frame);
-            return new(pose.LookAt, pose.Angle, pose.Distance, pose.Fov, pose.Perspective,
-                pose.ParentModelIndex, pose.ParentBoneIndex, pose.IgnoreParentRotation, pose.ViewOffset);
-        }
+        public RuntimeCameraPoseData CameraDataAt(double frame) => state.CameraAt(frame).ToRuntime();
 
         public ScenePmmCameraParent? CameraParentAt(double frame) => state.CameraParentAt(frame);
 

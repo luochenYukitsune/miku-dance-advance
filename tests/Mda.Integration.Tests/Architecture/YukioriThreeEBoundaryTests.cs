@@ -296,7 +296,6 @@ public sealed class YukioriThreeEBoundaryTests
     [
         // Runtime -> shared value DTOs currently declared in upper files
         ("RuntimeSceneObject.cs", "ModelRole"),
-        ("SceneAnimationSession.CameraParent.cs", "PmmCameraPose"),
         ("SceneAnimationSession.RenderInputs.cs", "ModelPurpose"),
         ("SceneAnimationSession.RenderInputs.cs", "OfflineExportModelPose"),
         ("SceneAnimationSession.cs", "ModelPurpose"),
@@ -466,6 +465,22 @@ public sealed class YukioriThreeEBoundaryTests
             .ToArray();
         Assert.True(staleNamespaceAllowlist.Length == 0,
             $"Stale FrozenCompatNamespaceAllowlist entry(s) should be removed:\n  {string.Join("\n  ", staleNamespaceAllowlist)}");
+    }
+
+    [Fact]
+    public void RuntimeCameraCannotCallTimelinePoseEvenWithTheCompatibilityOverload()
+    {
+        var result = EvaluateSyntheticDag(
+        [
+            ("PmmSceneTracks.cs", LogicalModule.Timeline,
+                "public record struct PmmCameraPose { public int CreateCamera() => 1; }"),
+            ("SceneAnimationSession.SceneTracks.cs", LogicalModule.Timeline,
+                "public partial class SceneAnimationSession { public int ResolveCameraParentTransform(PmmCameraPose pose) => 0; }"),
+            ("SceneAnimationSession.CameraParent.cs", LogicalModule.Runtime,
+                "public partial class SceneAnimationSession { public int Camera => new PmmCameraPose().CreateCamera(); }")
+        ], FrozenCompatAllowlist, FrozenCompatNamespaceAllowlist);
+
+        Assert.Contains("Runtime/SceneAnimationSession.CameraParent.cs -> Timeline.PmmCameraPose", result.Violations);
     }
 
     [Fact]
