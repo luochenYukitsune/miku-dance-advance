@@ -138,6 +138,31 @@ public sealed class CommandIdempotencyLedgerTests
     }
 
     [Fact]
+    public void EvictedCommandCannotReacquireLeaseOrReplaceACompletedCommand()
+    {
+        var ledger = new CommandIdempotencyLedger(maxCompletedEntries: 1);
+        var scopes = CommandScopeSet.Of("scene.write");
+        foreach (string id in new[] { "first", "second" })
+        {
+            var lease = ledger.Acquire(id, "original", "caller", scopes);
+            ledger.Complete(id, lease.LeaseId,
+                CommandResultEnvelope.Success(CommandProtocolVersion.V1, id, new ProjectRevision(id, 0), "{}", FixedUtc));
+        }
+
+        foreach (string hash in new[] { "original", "changed" })
+        {
+            var retired = ledger.Acquire("first", hash, "caller", scopes);
+            Assert.Equal(CommandLedgerAcquisitionKind.RejectedConflict, retired.Kind);
+            Assert.Equal(CommandErrorCode.IdempotencyConflict, retired.Error!.Code);
+        }
+
+        Assert.Equal(CommandLedgerAcquisitionKind.ReplayedCompleted,
+            ledger.Acquire("second", "original", "caller", scopes).Kind);
+        Assert.Equal(1, ledger.CompletedCount);
+        Assert.Equal(0, ledger.InFlightCount);
+    }
+
+    [Fact]
     public void BoundedEvictionOnlyEvictsOldestCompletedAndNeverEvictsInFlight()
     {
         var ledger = new CommandIdempotencyLedger(maxCompletedEntries: 2);

@@ -71,7 +71,6 @@ public sealed class CommandIpcServer : IAsyncDisposable
     private readonly ICommandSessionAuthenticator _authenticator;
     private readonly CommandIpcServerOptions _options;
     private readonly TimeProvider _timeProvider;
-    private readonly CompletedCommandTracker _completedTracker;
     private readonly ConcurrentDictionary<string, SessionContext> _sessions = new(StringComparer.Ordinal);
     private readonly Lock _lifecycleLock = new();
     private CancellationTokenSource? _acceptCts;
@@ -94,7 +93,7 @@ public sealed class CommandIpcServer : IAsyncDisposable
         _options = options ?? new CommandIpcServerOptions();
         _options.Validate();
         _timeProvider = _options.TimeProvider ?? TimeProvider.System;
-        _completedTracker = new CompletedCommandTracker(_options.TrackedCompletedCommandCapacity);
+        _coordinator.Ledger.ConfigureRetirementWindow(_options.TrackedCompletedCommandCapacity);
     }
 
     public string TransportKind => _listener.TransportKind;
@@ -794,17 +793,6 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 return;
             }
 
-            if (!string.IsNullOrWhiteSpace(envelope.CommandId) &&
-                _server._coordinator.TryGetCompletedReceipt(
-                    envelope.CommandId,
-                    principal.CallerId,
-                    principal.GrantedScopes,
-                    out _,
-                    out _))
-            {
-                _server._completedTracker.RecordCompleted(principal.CallerId, envelope.CommandId);
-            }
-
             CommandWireReceiptDto dto = CommandWireReceiptDto.FromEnvelope(result);
             await SendSuccessAsync(request.Id, dto, commandCt).ConfigureAwait(false);
         }
@@ -829,7 +817,6 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 out CommandResultEnvelope? receipt,
                 out CommandError? error))
             {
-                _server._completedTracker.RecordCompleted(principal.CallerId, req.CommandId);
                 await SendSuccessAsync(
                     request.Id,
                     new CommandWireReceiptResponse(
@@ -863,7 +850,7 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 return;
             }
 
-            bool wasPruned = _server._completedTracker.WasRecordedCompleted(principal.CallerId, req.CommandId);
+            bool wasPruned = _server._coordinator.Ledger.WasPruned(principal.CallerId, req.CommandId);
             await SendSuccessAsync(
                 request.Id,
                 new CommandWireReceiptResponse(
@@ -1463,42 +1450,6 @@ public sealed class CommandIpcServer : IAsyncDisposable
 
             _stopCts.Dispose();
             _signal.Dispose();
-        }
-    }
-
-    private sealed class CompletedCommandTracker
-    {
-        private readonly Lock _gate = new();
-        private readonly int _capacity;
-        private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
-        private readonly Queue<string> _order = new();
-
-        public CompletedCommandTracker(int capacity) => _capacity = capacity;
-
-        public void RecordCompleted(string callerId, string commandId)
-        {
-            string key = $"{callerId}\u001f{commandId}";
-            lock (_gate)
-            {
-                if (!_seen.Add(key))
-                    return;
-
-                _order.Enqueue(key);
-                while (_order.Count > _capacity)
-                {
-                    string oldest = _order.Dequeue();
-                    _seen.Remove(oldest);
-                }
-            }
-        }
-
-        public bool WasRecordedCompleted(string callerId, string commandId)
-        {
-            string key = $"{callerId}\u001f{commandId}";
-            lock (_gate)
-            {
-                return _seen.Contains(key);
-            }
         }
     }
 }
