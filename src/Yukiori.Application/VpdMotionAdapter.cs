@@ -137,10 +137,12 @@ public static class VpdMotionAdapter
             if (count != 1) throw new ArgumentException($"VPD {kind} '{name}' matches multiple PMX records; index fallback is forbidden.", nameof(model));
             return true;
         }
-        byte[] linear = PmmMotionAdapter.ConvertBoneInterpolation(
-            [20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107]);
-        var bones = sourceBones.Where(b => Matched(b.BoneName, boneCounts, "bone")).Select(b => new VmdBoneKeyframe
-        { BoneName = b.BoneName, Frame = frame, Translation = b.Translation, Rotation = b.Rotation, Interpolation = linear }).ToArray();
+        var bones = sourceBones.Where(b => Matched(b.BoneName, boneCounts, "bone"))
+            .Select(b => new VmdBoneKeyframe
+            {
+                BoneName = b.BoneName, Frame = frame, Translation = b.Translation, Rotation = b.Rotation,
+                Interpolation = MmdBoneMotionAdapter.LinearInterpolation
+            }).ToArray();
         var morphs = sourceMorphs.Where(m => Matched(m.MorphName, morphCounts, "morph")).Select(m => new VmdMorphKeyframe
         { MorphName = m.MorphName, Frame = frame, Weight = m.Weight }).ToArray();
         if (bones.Length == 0 && morphs.Length == 0)

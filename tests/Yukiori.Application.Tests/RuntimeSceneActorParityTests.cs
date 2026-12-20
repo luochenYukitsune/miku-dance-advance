@@ -20,15 +20,40 @@ public sealed class RuntimeSceneActorParityTests
     [Fact]
     public void NeutralRealtimeInputAndTimelineSessionMatchHandComputedPoseAndMorphs()
     {
+        AssertDriverParity(ModelWithKinematicBody(), SharedPhysicsFixture.Motion(4, new(8, 0, 0)).BoneKeyframes,
+        [
+            new() { MorphName = "lift", Weight = 0 }, new() { MorphName = "lift", Frame = 4, Weight = 1 },
+            new() { MorphName = "tint", Weight = 1 }, new() { MorphName = "tint", Frame = 4, Weight = 0 }
+        ]);
+    }
+
+    [Fact]
+    public void VpdKeysFollowTheSameLinearPoseAndMorphTrajectoryOnBothDrivers()
+    {
         var model = ModelWithKinematicBody();
+        VmdMotion Key(uint frame, float x, float lift) => VpdMotionAdapter.Convert(new VpdPose
+        {
+            Bones = [new() { BoneName = "root", Translation = new(x, 0, 0) }],
+            Morphs =
+            [
+                new() { Index = 0, MorphName = "lift", Weight = lift },
+                new() { Index = 1, MorphName = "tint", Weight = 1 - lift }
+            ]
+        }, model, frame);
+
+        var start = Key(0, 0, 0);
+        var end = Key(4, 8, 1);
+        AssertDriverParity(model, [.. start.BoneKeyframes, .. end.BoneKeyframes],
+            [.. start.MorphKeyframes, .. end.MorphKeyframes]);
+    }
+
+    private static void AssertDriverParity(
+        PmxModel model, IReadOnlyList<VmdBoneKeyframe> bones, IReadOnlyList<VmdMorphKeyframe> morphs)
+    {
         var motion = new VmdMotion
         {
-            BoneKeyframes = SharedPhysicsFixture.Motion(4, new(8, 0, 0)).BoneKeyframes,
-            MorphKeyframes =
-            [
-                new() { MorphName = "lift", Weight = 0 }, new() { MorphName = "lift", Frame = 4, Weight = 1 },
-                new() { MorphName = "tint", Weight = 1 }, new() { MorphName = "tint", Frame = 4, Weight = 0 }
-            ],
+            BoneKeyframes = bones,
+            MorphKeyframes = morphs,
             IkKeyframes = [new() { Visible = true }, new() { Frame = 1, Visible = false }, new() { Frame = 3, Visible = true }],
             CameraKeyframes = [new() { Frame = 40, ViewAngle = 30 }]
         };

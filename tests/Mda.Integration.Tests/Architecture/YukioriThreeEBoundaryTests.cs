@@ -345,9 +345,6 @@ public sealed class YukioriThreeEBoundaryTests
         ("SceneModelShadingPolicy.cs", "ModelPurpose"),
         ("SceneModelShadingPolicy.cs", "ModelRole"),
 
-        // Runtime -> Timeline VMD/PMM keyframe adapter helper (explicitly tracked separately from pure value DTOs)
-        ("VpdMotionAdapter.cs", "PmmMotionAdapter"),
-
         // Runtime -> intentional Wave-1 backward-compatible EditableSceneObject/SceneCompositionEditor/PMM-control overloads
         // (runtime paths are separately guarded to be 100% editor-free)
         ("SceneAnimationSession.CoupledSoftBodies.cs", "EditableSceneObject"),
@@ -440,6 +437,9 @@ public sealed class YukioriThreeEBoundaryTests
         foreach (string mcpFile in mcpFiles)
             Assert.Equal(LogicalModule.Editing, seen[mcpFile]);
         Assert.Equal(LogicalModule.Runtime, seen["CharacterFrozenAttachmentReprojector.cs"]);
+        Assert.Equal(LogicalModule.Runtime, seen["VpdMotionAdapter.cs"]);
+        Assert.Equal(LogicalModule.Runtime, seen["MmdBoneMotionAdapter.cs"]);
+        Assert.Equal(LogicalModule.Timeline, seen["PmmMotionAdapter.cs"]);
         Assert.Equal(LogicalModule.Projects, seen["ProjectPhysicsSettings.cs"]);
     }
 
@@ -512,6 +512,23 @@ public sealed class YukioriThreeEBoundaryTests
             .ToArray();
         Assert.True(staleNamespaceAllowlist.Length == 0,
             $"Stale FrozenCompatNamespaceAllowlist entry(s) should be removed:\n  {string.Join("\n  ", staleNamespaceAllowlist)}");
+    }
+
+    [Theory]
+    [InlineData("VpdMotionAdapter")]
+    [InlineData("MmdBoneMotionAdapter")]
+    public void RuntimeBoneInterpolationCannotCallTheTimelineAdapter(string runtimeType)
+    {
+        string file = runtimeType + ".cs";
+        var result = EvaluateSyntheticDag(
+        [
+            ("PmmMotionAdapter.cs", LogicalModule.Timeline,
+                "public static class PmmMotionAdapter { public static byte[] ConvertBoneInterpolation(byte[] bytes) => bytes; }"),
+            (file, LogicalModule.Runtime,
+                $"public static class {runtimeType} {{ public static byte[] Linear => PmmMotionAdapter.ConvertBoneInterpolation([]); }}")
+        ], FrozenCompatAllowlist, FrozenCompatNamespaceAllowlist);
+
+        Assert.Contains($"Runtime/{file} -> Timeline.PmmMotionAdapter", result.Violations);
     }
 
     [Fact]

@@ -213,6 +213,65 @@ public sealed class PmaPluginExtensionConversionTests : IDisposable
         Assert.False(File.Exists(pmcPath));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Missing_plugin_data_survives_edit_and_save_as_with_another_plugin_present(bool classic)
+    {
+        const string key = "plugin.sample.notes.memo";
+        const string resource = "render-resources/plugins/sample.notes/data/note.bin";
+        const string neighbor = "plugin.sample.notes.extra.memo";
+        const string otherFile = "render-resources/plugins/sample.notes.extra/data/note.bin";
+        var memo = JsonSerializer.Deserialize<JsonElement>(
+            """{"version":7,"text":"雪❄","future":[null,{},false,9007199254740993,{"case":"A","Case":"B"}]}""");
+        byte[] bytes = [0, 255, 0, 128, 42];
+        string modern = Path.Combine(_directory, "source.pma");
+        string source = classic ? Path.Combine(_directory, "source.pmc") : modern;
+        string copy = Path.Combine(_directory, "copy" + Path.GetExtension(source));
+        using (var project = Fixture())
+        {
+            PmaProjectStore.Save(modern, project, Options() with
+            {
+                OptionalExtensions = new Dictionary<string, JsonElement>
+                {
+                    [key] = memo, [neighbor] = JsonSerializer.SerializeToElement("before")
+                },
+                AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>
+                {
+                    [resource] = bytes, [otherFile] = new byte[] { 1 }
+                }
+            }, Token);
+            if (classic)
+                PmaProjectStore.ConvertPackage(modern, source, _directory, Token,
+                    prepareMissingClassicToons: _ => DefaultToon(project.Objects[0].Id));
+        }
+
+        // No plugin assembly is loaded. Supply only the changed neighbor, never replay the missing data.
+        using (var opened = Open(source, "edit"))
+        {
+            opened.Session.Edit(edit => edit.Settings = edit.Settings with { Width = 1920 }, Token);
+            var updates = Options() with
+            {
+                OptionalExtensions = new Dictionary<string, JsonElement> { [neighbor] = JsonSerializer.SerializeToElement("after") },
+                AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { [otherFile] = new byte[] { 2 } }
+            };
+            if (classic) PmcProjectStore.Save(copy, opened.Session, updates, Token);
+            else PmaProjectStore.Save(copy, opened.Session, updates, Token);
+        }
+
+        AssertEmptyRequiredExtensions(copy);
+        using var reopened = Open(copy, "reopen");
+        Assert.Equal(1920, reopened.Session.Settings.Width);
+        Assert.True(JsonElement.DeepEquals(memo, reopened.OptionalExtensions[key]));
+        Assert.Equal(bytes, reopened.ReadResource(resource));
+        Assert.Equal("after", reopened.OptionalExtensions[neighbor].GetString());
+        Assert.Equal(new byte[] { 2 }, reopened.ReadResource(otherFile));
+
+        PmaLoadedProject Open(string path, string cache) => classic
+            ? PmcProjectStore.Load(path, Path.Combine(_directory, cache), LoadAsset, new TrackingPhysics(), cancellationToken: Token)
+            : PmaProjectStore.Load(path, Path.Combine(_directory, cache), LoadAsset, new TrackingPhysics(), cancellationToken: Token);
+    }
+
     private static void AssertEmptyRequiredExtensions(string packagePath)
     {
         using var zip = ZipFile.OpenRead(packagePath);

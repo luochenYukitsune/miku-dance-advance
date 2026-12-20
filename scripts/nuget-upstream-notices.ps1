@@ -224,6 +224,24 @@ function Copy-NuGetUpstreamNotices([string]$PayloadRoot, [string]$RepoRoot) {
     return $files
 }
 
+function Get-PublishedNuGetLibraries([object]$Deps) {
+    foreach ($entry in $Deps.libraries.PSObject.Properties | Sort-Object Name) {
+        if ($entry.Value.type -notin @('package', 'runtimepack')) { continue }
+        $separator = $entry.Name.LastIndexOf('/')
+        if ($separator -lt 1 -or $separator -eq $entry.Name.Length - 1) {
+            throw "Invalid published package identity: $($entry.Name)"
+        }
+        [pscustomobject]@{
+            id = $entry.Name.Substring(0, $separator) -replace '^runtimepack\.', ''
+            version = $entry.Name.Substring($separator + 1)
+            publishedLibraryType = $entry.Value.type
+            inventorySource = 'Mda.App.deps.json'
+            runtimeTarget = $Deps.runtimeTarget.name
+            contentHash = if ($entry.Value.PSObject.Properties['sha512']) { $entry.Value.sha512 } else { $null }
+        }
+    }
+}
+
 function Export-NuGetPackageNotices {
     [CmdletBinding()]
     param(
@@ -251,12 +269,9 @@ function Export-NuGetPackageNotices {
         Copy-Item -LiteralPath $Src -Destination $Dst
     }
 
-    $packageNotices = foreach ($entry in $Deps.libraries.PSObject.Properties | Sort-Object Name) {
-        if ($entry.Value.type -notin @('package', 'runtimepack')) { continue }
-        $separator = $entry.Name.LastIndexOf('/')
-        if ($separator -lt 1) { throw "Invalid published package identity: $($entry.Name)" }
-        $packageId = $entry.Name.Substring(0, $separator) -replace '^runtimepack\.', ''
-        $packageVersion = $entry.Name.Substring($separator + 1)
+    $packageNotices = foreach ($library in Get-PublishedNuGetLibraries $Deps) {
+        $packageId = $library.id
+        $packageVersion = $library.version
         $directory = if ($pkgRoot) {
             [IO.Path]::GetFullPath((Join-Path (Join-Path $pkgRoot $packageId.ToLowerInvariant()) $packageVersion)).TrimEnd('\', '/')
         } else {
@@ -302,15 +317,14 @@ function Export-NuGetPackageNotices {
         $upstreamLicensePaths = @(if ($upstream) { $upstream.LicensePaths })
         $upstreamNoticePaths = @(if ($upstream) { $upstream.NoticePaths })
         $upstreamCompanionPaths = @(if ($upstream) { $upstream.CompanionPaths })
-        $contentHash = if ($entry.Value.PSObject.Properties.Name -contains 'sha512') { $entry.Value.sha512 } else { $null }
 
         [ordered]@{
             id = $packageId
             version = $packageVersion
-            publishedLibraryType = $entry.Value.type
-            inventorySource = 'Mda.App.deps.json'
-            runtimeTarget = $Deps.runtimeTarget.name
-            contentHash = $contentHash
+            publishedLibraryType = $library.publishedLibraryType
+            inventorySource = $library.inventorySource
+            runtimeTarget = $library.runtimeTarget
+            contentHash = $library.contentHash
             collectedLicenseFiles = $licenses.Count
             collectedNoticeFiles = $notices.Count
             collectedMetadataFiles = $metadata.Count
@@ -338,11 +352,47 @@ function Export-NuGetPackageNotices {
     New-Item -ItemType Directory -Force -Path $nugetNoticeRoot | Out-Null
     [IO.File]::WriteAllText(
         (Join-Path $nugetNoticeRoot 'package-notices.json'),
-        (@($packageNotices) | ConvertTo-Json -Depth 15),
+        (ConvertTo-Json -InputObject @($packageNotices) -Depth 15),
         [Text.UTF8Encoding]::new($false)
     )
     & $copyNoOverwrite (Join-Path $root 'src/Mda.App/packages.lock.json') (Join-Path $nugetNoticeRoot 'packages.lock.json')
     return @($packageNotices)
+}
+
+# Re-read the staged dependency list. Checking only the rows supplied by the
+# inventory cannot detect an omitted package or a stale inventory from another RID.
+function Get-VerifiedNuGetNoticeInventory([string]$Directory) {
+    $depsPath = Join-Path $Directory 'Mda.App.deps.json'
+    $inventoryPath = Join-Path $Directory 'licenses/NuGet/package-notices.json'
+    foreach ($path in $depsPath, $inventoryPath) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing distribution file: $path" }
+    }
+    $deps = Get-Content -LiteralPath $depsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $expected = @{}
+    foreach ($library in Get-PublishedNuGetLibraries $deps) {
+        $key = "$($library.id)/$($library.version)"
+        if ($expected.ContainsKey($key)) { throw "Duplicate published NuGet library: $key" }
+        $expected[$key] = $library
+    }
+    if (-not $expected.Count) { throw 'No published NuGet libraries in Mda.App.deps.json' }
+
+    $records = Get-Content -LiteralPath $inventoryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $seen = @{}
+    foreach ($row in $records) {
+        $key = "$($row.id)/$($row.version)"
+        if ($seen.ContainsKey($key)) { throw "Duplicate NuGet inventory entry: $key" }
+        $seen[$key] = $true
+        if (-not $expected.ContainsKey($key)) { throw "Unexpected NuGet inventory entry: $key" }
+        foreach ($field in 'publishedLibraryType', 'inventorySource', 'runtimeTarget', 'contentHash') {
+            if (-not [object]::Equals($expected[$key].$field, $row.$field)) {
+                throw "NuGet inventory mismatch for $key ($field)"
+            }
+        }
+    }
+    foreach ($key in $expected.Keys) {
+        if (-not $seen.ContainsKey($key)) { throw "Missing NuGet inventory entry: $key" }
+    }
+    return $records
 }
 
 function Assert-NuGetUpstreamNotices([string]$Directory, [string]$RepoRoot) {
@@ -405,36 +455,33 @@ function Assert-NuGetUpstreamNotices([string]$Directory, [string]$RepoRoot) {
         }
     }
 
-    $packageNoticesPath = Join-Path $resolvedDirectory 'licenses/NuGet/package-notices.json'
-    if (Test-Path -LiteralPath $packageNoticesPath -PathType Leaf) {
-        $records = @(Get-Content -LiteralPath $packageNoticesPath -Raw -Encoding UTF8 | ConvertFrom-Json)
-        $upstreamIndex = Get-NuGetUpstreamPackageIndex $manifest
-        foreach ($row in $records) {
-            $key = ([string]$row.id).ToLowerInvariant() + '/' + [string]$row.version
-            if (-not $upstreamIndex.ContainsKey($key)) { continue }
-            $expected = $upstreamIndex[$key]
-            if ([string]$row.upstreamSupplementId -cne $expected.UpstreamId) {
-                throw "package-notices.json missing or mismatched upstreamSupplementId for $($row.id)/$($row.version)"
+    $records = Get-VerifiedNuGetNoticeInventory $resolvedDirectory
+    $upstreamIndex = Get-NuGetUpstreamPackageIndex $manifest
+    foreach ($row in $records) {
+        $key = ([string]$row.id).ToLowerInvariant() + '/' + [string]$row.version
+        if (-not $upstreamIndex.ContainsKey($key)) { continue }
+        $expected = $upstreamIndex[$key]
+        if ([string]$row.upstreamSupplementId -cne $expected.UpstreamId) {
+            throw "package-notices.json missing or mismatched upstreamSupplementId for $($row.id)/$($row.version)"
+        }
+        if ([int]$row.upstreamLicenseFiles -lt @($expected.LicensePaths).Count -or [bool]$row.missingLicenseText) {
+            throw "package-notices.json failed dual-column license coverage for $($row.id)/$($row.version)"
+        }
+        if ([int]$row.upstreamNoticeFiles -lt @($expected.NoticePaths).Count) {
+            throw "package-notices.json missing upstream notice count for $($row.id)/$($row.version)"
+        }
+        $recordedLicenses = @($row.upstreamLicensePaths)
+        foreach ($expectedPath in $expected.LicensePaths) {
+            if ($recordedLicenses -cnotcontains $expectedPath -or
+                -not (Test-Path -LiteralPath (Join-Path $resolvedDirectory $expectedPath) -PathType Leaf)) {
+                throw "package-notices.json missing staged upstream license path ($expectedPath) for $($row.id)/$($row.version)"
             }
-            if ([int]$row.upstreamLicenseFiles -lt @($expected.LicensePaths).Count -or [bool]$row.missingLicenseText) {
-                throw "package-notices.json failed dual-column license coverage for $($row.id)/$($row.version)"
-            }
-            if ([int]$row.upstreamNoticeFiles -lt @($expected.NoticePaths).Count) {
-                throw "package-notices.json missing upstream notice count for $($row.id)/$($row.version)"
-            }
-            $recordedLicenses = @($row.upstreamLicensePaths)
-            foreach ($expectedPath in $expected.LicensePaths) {
-                if ($recordedLicenses -cnotcontains $expectedPath -or
-                    -not (Test-Path -LiteralPath (Join-Path $resolvedDirectory $expectedPath) -PathType Leaf)) {
-                    throw "package-notices.json missing staged upstream license path ($expectedPath) for $($row.id)/$($row.version)"
-                }
-            }
-            $recordedNotices = @($row.upstreamNoticePaths)
-            foreach ($expectedPath in $expected.NoticePaths) {
-                if ($recordedNotices -cnotcontains $expectedPath -or
-                    -not (Test-Path -LiteralPath (Join-Path $resolvedDirectory $expectedPath) -PathType Leaf)) {
-                    throw "package-notices.json missing staged upstream notice path ($expectedPath) for $($row.id)/$($row.version)"
-                }
+        }
+        $recordedNotices = @($row.upstreamNoticePaths)
+        foreach ($expectedPath in $expected.NoticePaths) {
+            if ($recordedNotices -cnotcontains $expectedPath -or
+                -not (Test-Path -LiteralPath (Join-Path $resolvedDirectory $expectedPath) -PathType Leaf)) {
+                throw "package-notices.json missing staged upstream notice path ($expectedPath) for $($row.id)/$($row.version)"
             }
         }
     }
