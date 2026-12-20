@@ -349,7 +349,13 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
         WeakReference[] alcWeakRefs = VerifyBundledCatalogsAndCaptureWeakAlcsNoInlining(releasedService);
         Assert.Equal(3, alcWeakRefs.Length);
 
+        // A diagnostic export can still be hashing files when the editor releases the plugins.
+        var modules = ExportDiagnosticSession.CaptureManagedModulePaths();
+        Assert.Contains(modules, module => module.Location is not null &&
+            module.Location.StartsWith(validBundle + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+
         await releasedService.DisposeAsync();
+        Assert.Empty(releasedService.Styles);
         Assert.Empty(releasedService.CurrentStyleCatalog.Styles);
         Assert.Empty(releasedService.CurrentPostProcessCatalog.Effects);
         Assert.Empty(releasedService.CurrentSkyCatalog.Environments);
@@ -360,6 +366,7 @@ public sealed class EditorPluginServiceHardeningTests : IDisposable
 
         bool allCollected = WaitForAllCollected(alcWeakRefs, maxRounds: 30, keepAliveTarget: releasedService);
         Assert.True(allCollected, "All 3 bundled style plugin collectible ALCs must be GC-collected after DisposeAsync even while EditorPluginService remains referenced.");
+        GC.KeepAlive(modules);
         GC.KeepAlive(releasedService);
     }
 
