@@ -62,7 +62,17 @@ public sealed class ProjectRightsInspection
         return SharePackageRightsPlanner.CreatePlan(Records, SaveAudienceMode.PublicSharePackage, excluded, language);
     }
 
-    internal void RequireCurrent(SceneProjectSession session, CancellationToken token)
+    /// <summary>Carry document edits forward only for assets whose content keys still match.</summary>
+    public ProjectRightsInspection WithCreditsFrom(ProjectRightsInspection previous)
+    {
+        ArgumentNullException.ThrowIfNull(previous);
+        var saved = previous.Records.ToDictionary(r => r.AssetKey, StringComparer.Ordinal);
+        var current = Records.Select(record => saved.TryGetValue(record.AssetKey, out var credit)
+            ? credit with { AssetKind = record.AssetKind } : record);
+        return new(current.ToArray(), Models, Motions, Media, SceneMotion);
+    }
+
+    public void RequireCurrent(SceneProjectSession session, CancellationToken token)
     {
         var current = SceneProjectRightsInspector.Inspect(session, cancellationToken: token);
         if (!Matches(Models, current.Models) || !Matches(Motions, current.Motions)

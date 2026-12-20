@@ -107,13 +107,17 @@ public static class PmaAssetRightsExtension
             if (backups.Contains(entry.AssetKey)) assets.Add(entry);
             assets.Add(entry with { AssetKey = key });
         }
-        return archive with
+        return WithAssets(archive, assets);
+    }
+
+    internal static RightsArchiveDocument WithAssets(RightsArchiveDocument archive,
+        IReadOnlyList<RightsArchiveAssetEntry> assets)
+        => archive with
         {
             Assets = assets,
             Summary = new(assets.Count, assets.Count(a => a.Terms.HasAnyRestrictionReminder),
                 assets.Count(a => a.Terms.AreAllUnknown), assets.Count(a => a.ReviewedByUser))
         };
-    }
 
     private static RightsArchiveDocument Parse(JsonElement value)
     {
@@ -143,11 +147,7 @@ public static class PmaSharePackageExporter
     public static PmaRightsExport SavePrivateCopy(string destination, SceneProjectSession session,
         ProjectRightsInspection review, CreditExportOptions? credits = null, CancellationToken cancellationToken = default)
     {
-        review.RequireCurrent(session, cancellationToken);
-        var records = PrivateRecords(session, review, cancellationToken);
-        var plan = SharePackageRightsPlanner.CreatePlan(records, SaveAudienceMode.PrivateComplete,
-            language: credits?.Language ?? CreditLanguage.ZhCn);
-        var result = Render(records, plan, credits);
+        var result = PreparePrivate(session, review, credits, cancellationToken);
         var options = new PmaSaveOptions
         {
             OptionalExtensions = new Dictionary<string, JsonElement>
@@ -158,6 +158,40 @@ public static class PmaSharePackageExporter
         using var snapshot = PmaProjectStore.CaptureSnapshot(session, options, cancellationToken);
         snapshot.SaveNewCopy(destination, cancellationToken);
         return result;
+    }
+
+    /// <summary>Prepare a reviewed archive for the host's complete save, retaining its other extensions and resources.</summary>
+    public static JsonElement PreparePrivateArchive(SceneProjectSession session, ProjectRightsInspection review,
+        CreditLanguage language, CancellationToken cancellationToken = default)
+    {
+        var result = PreparePrivate(session, review, new(Language: language), cancellationToken);
+        var encoded = PmaAssetRightsExtension.Encode(result.ArchiveJson);
+        if (session.PmaRetention?.Extensions.TryGetValue(PmaAssetRightsExtension.ExtensionName, out var value) != true)
+            return encoded;
+
+        // Corrections describe active assets. Keep dormant backup credits and the
+        // recipient's missing list when editing an already filtered package.
+        var previous = RightsExportFormatter.DeserializeArchiveJson(value.GetRawText());
+        var updated = RightsExportFormatter.DeserializeArchiveJson(encoded.GetRawText());
+        var active = updated.Assets.Select(item => item.AssetKey).ToHashSet(StringComparer.Ordinal);
+        var reviewed = review.Records.Select(item => item.AssetKey).ToHashSet(StringComparer.Ordinal);
+        if (previous.Assets.Any(item => active.Contains(item.AssetKey) && !reviewed.Contains(item.AssetKey)))
+            throw new InvalidDataException("A portable model already has a separate credit.");
+        var entries = updated.Assets.Concat(previous.Assets.Where(item => !active.Contains(item.AssetKey))).ToArray();
+        var plan = previous.SharePackagePlan is { MissingAssetManifest.Count: > 0 } prior
+            ? prior : updated.SharePackagePlan;
+        var archive = PmaAssetRightsExtension.WithAssets(updated with { SharePackagePlan = plan }, entries);
+        return PmaAssetRightsExtension.Encode(RightsExportFormatter.SerializeArchiveJson(archive));
+    }
+
+    private static PmaRightsExport PreparePrivate(SceneProjectSession session, ProjectRightsInspection review,
+        CreditExportOptions? credits, CancellationToken token)
+    {
+        review.RequireCurrent(session, token);
+        var records = PrivateRecords(session, review, token);
+        var plan = SharePackageRightsPlanner.CreatePlan(records, SaveAudienceMode.PrivateComplete,
+            language: credits?.Language ?? CreditLanguage.ZhCn);
+        return Render(records, plan, credits);
     }
 
     /// <summary>Publishes a new native PMA from selected scene assets only. Does not share private notes,
