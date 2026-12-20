@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import hmac
+import io
 from pathlib import Path
 import queue
 import sys
@@ -353,6 +354,78 @@ class _InMemoryMockIpcServer:
             err["details"] = details
         frame = {"type": FRAME_TYPE_RESPONSE, "id": req_id, "ok": False, "error": err}
         transport.write_line(encode_ndjson_frame(frame))
+
+
+class StreamWriteTests(unittest.TestCase):
+    def test_short_writes_complete_utf8_frame_and_lf_before_flush(self) -> None:
+        class ShortWriter(io.RawIOBase):
+            def __init__(self) -> None:
+                self.output = bytearray()
+                self.flushed: list[bytes] = []
+
+            def writable(self) -> bool:
+                return True
+
+            def write(self, data: bytes | memoryview) -> int:
+                chunk = data[:3]
+                self.output.extend(chunk)
+                return len(chunk)
+
+            def flush(self) -> None:
+                self.flushed.append(bytes(self.output))
+
+        # Three-byte writes split the four-byte character and leave LF for the last write.
+        frame = '{"x":"😀"}'.encode("utf-8")
+        with ShortWriter() as writer:
+            transport = StreamTransport(writer, leave_open=True)
+            transport.write_line(frame, max_bytes=len(frame))
+            self.assertEqual(frame + b"\n", writer.output)
+            self.assertEqual([frame + b"\n"], writer.flushed)
+
+    def test_no_progress_or_invalid_count_stops_after_partial_write(self) -> None:
+        for count in (0, None, -1, 6):
+            with self.subTest(count=count):
+                writer = mock.Mock(spec=io.RawIOBase)
+                writer.write.side_effect = [3, count]
+                with self.assertRaises(YukioriTransportError) as result:
+                    StreamTransport(writer).write_line(b'{"x":1}')
+                self.assertEqual(ERROR_TRANSPORT_CLOSED, result.exception.code)
+                self.assertTrue(result.exception.retryable)
+                self.assertEqual([mock.call(b'{"x":1}\n'), mock.call(b'":1}\n')], writer.write.call_args_list)
+                writer.flush.assert_not_called()
+
+    def test_partial_write_error_preserves_cause_without_resending(self) -> None:
+        failure = BrokenPipeError("write interrupted")
+        writer = mock.Mock(spec=io.RawIOBase)
+        writer.write.side_effect = [3, failure]
+        with self.assertRaises(YukioriTransportError) as result:
+            StreamTransport(writer).write_line(b'{"x":1}')
+        self.assertIs(failure, result.exception.__cause__)
+        self.assertEqual(ERROR_TRANSPORT_CLOSED, result.exception.code)
+        self.assertEqual(2, writer.write.call_count)
+        writer.flush.assert_not_called()
+
+    def test_unwritable_stream_reports_transport_error(self) -> None:
+        closed = io.BytesIO()
+        closed.close()
+        with io.BufferedReader(io.BytesIO()) as reader, io.RawIOBase() as raw:
+            for stream, cause in ((reader, io.UnsupportedOperation), (raw, NotImplementedError), (closed, ValueError)):
+                with self.subTest(stream=type(stream).__name__):
+                    with self.assertRaises(YukioriTransportError) as result:
+                        StreamTransport(stream).write_line(b"{}")
+                    self.assertEqual(ERROR_TRANSPORT_CLOSED, result.exception.code)
+                    self.assertIsInstance(result.exception.__cause__, cause)
+
+    def test_flush_error_propagates_after_complete_line(self) -> None:
+        writer = mock.Mock(spec=io.BufferedIOBase)
+        writer.write.side_effect = [2, 1]
+        failure = OSError("flush failed")
+        writer.flush.side_effect = failure
+        with self.assertRaises(YukioriTransportError) as result:
+            StreamTransport(writer).write_line(b"{}")
+        self.assertIs(failure, result.exception.__cause__)
+        self.assertEqual([mock.call(b"{}\n"), mock.call(b"\n")], writer.write.call_args_list)
+        writer.flush.assert_called_once_with()
 
 
 class ProtocolAndClientTests(unittest.TestCase):

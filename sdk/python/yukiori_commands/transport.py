@@ -151,9 +151,17 @@ class StreamTransport(Transport):
                 if isinstance(self._write_obj, socket.socket):
                     self._write_obj.sendall(payload)
                 else:
-                    self._write_obj.write(payload)
+                    # Raw streams may accept only a prefix, even part of a UTF-8 character.
+                    remaining = memoryview(payload)
+                    while remaining:
+                        written = self._write_obj.write(remaining)
+                        if written is None or written == 0:
+                            raise OSError("Stream write made no progress.")
+                        if written < 0 or written > len(remaining):
+                            raise OSError("Stream returned an invalid write count.")
+                        remaining = remaining[written:]
                     self._write_obj.flush()
-            except OSError as exc:
+            except (OSError, ValueError, NotImplementedError) as exc:
                 raise YukioriTransportError(
                     ERROR_TRANSPORT_CLOSED,
                     "Transport write failed.",
