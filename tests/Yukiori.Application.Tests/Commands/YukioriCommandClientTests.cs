@@ -50,6 +50,96 @@ public sealed class YukioriCommandClientTests
         Assert.Equal(1, result.Revision!.Value.Revision);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LostNewSceneReceiptIsHistoricalEvenAfterReconnect(bool expireWindow)
+    {
+        var target = new DelegateTarget((ctx, _) => ValueTask.FromResult(new CommandTargetOutcome(
+            "{}", MutationKind: RevisionMutationKind.SwitchDocument, NewDocumentId: ctx.Envelope.CommandId)));
+        var rights = CommandScopeSet.Of("scene.write");
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("start"),
+            new CommandIdempotencyLedger(expireWindow ? 1 : 3));
+        await using var listener = new DropAfterFirstSubmitResponseListener();
+        string token = CommandSessionToken.Generate();
+        var auth = new TokenCommandSessionAuthenticator(token, new CommandSessionPrincipal("caller", rights));
+        await using var server = new CommandIpcServer(coordinator, listener, auth,
+            new CommandIpcServerOptions { TrackedCompletedCommandCapacity = 1 });
+        await server.StartAsync(Ct);
+        int connections = 0;
+        await using var client = new YukioriCommandClient(async ct =>
+        {
+            if (++connections == 2)
+            {
+                foreach (string id in new[] { "B", "C" })
+                {
+                    var next = await coordinator.SubmitAsync(
+                        new CommandEnvelope(CommandProtocolVersion.V1, id, "scene.new", "caller", rights), ct);
+                    Assert.True(next.Succeeded);
+                }
+            }
+            return listener.ConnectClient();
+        }, new YukioriCommandClientOptions { MaxIdempotentRetryAttempts = 1 });
+
+        await client.ConnectAsync(token, Ct);
+        // Fill the receipt and retired-id queues before losing the response. In both
+        // cases the recovery window rotates, but a retained A must still be replayed.
+        for (int i = 0; i < coordinator.Ledger.MaxCompletedEntries + 1; i++)
+        {
+            string id = $"prior-{i}";
+            var lease = coordinator.Ledger.Acquire(id, id, "caller", rights);
+            coordinator.Ledger.Complete(id, lease.LeaseId, CommandResultEnvelope.Failure(
+                CommandProtocolVersion.V1, id, new CommandError(CommandErrorCode.Cancelled, "Fixture"),
+                coordinator.RevisionState.Current, DateTimeOffset.UtcNow));
+        }
+        var reply = await client.NewSceneAsync(new CommandCallOptions("A"), Ct);
+        if (expireWindow)
+        {
+            Assert.False(reply.Succeeded);
+            Assert.Equal(CommandErrorCode.SnapshotResyncRequired, reply.Error!.Code);
+        }
+        else
+        {
+            Assert.True(reply.ReplayedFromLedger);
+            Assert.Equal(new ProjectRevision("A", 0), reply.Revision);
+        }
+        Assert.Equal(2, connections);
+        Assert.Equal(3, coordinator.EventStream.LatestSequence);
+        Assert.Equal(new ProjectRevision("C", 0), coordinator.RevisionState.Current);
+        Assert.Equal(coordinator.RevisionState.Current, client.RevisionGuard.LastApplied);
+    }
+
+    [Fact]
+    public async Task LocalQueueOverflowReportsMissingSwitchInsteadOfSilentlySkippingIt()
+    {
+        using var coordinator = new UnifiedCommandCoordinator(
+            new DelegateTarget((_, _) => ValueTask.FromResult(new CommandTargetOutcome("{}"))),
+            new ProjectRevisionState("A"));
+        await using var listener = new InMemoryCommandTransportListener();
+        string token = CommandSessionToken.Generate();
+        var auth = new TokenCommandSessionAuthenticator(token,
+            new CommandSessionPrincipal("observer", CommandScopeSet.Of("scene.read")));
+        await using var server = new CommandIpcServer(coordinator, listener, auth);
+        await server.StartAsync(Ct);
+        await using var client = new YukioriCommandClient(listener.ConnectClient(),
+            new YukioriCommandClientOptions { ClientEventBufferCapacity = 1 });
+        await client.ConnectAsync(token, Ct);
+        await using var sub = await client.SubscribeEventsAsync(cancellationToken: Ct);
+        var switched = coordinator.RevisionState.SwitchDocument("B");
+        coordinator.EventStream.Publish("new", "scene.new", switched, RevisionMutationKind.SwitchDocument, "{}", DateTimeOffset.UtcNow);
+        var edited = coordinator.RevisionState.Advance();
+        coordinator.EventStream.Publish("add", "character.add", edited, RevisionMutationKind.Apply, "{}", DateTimeOffset.UtcNow);
+        await WaitUntilAsync(() => client.RevisionGuard.LastApplied == edited, Ct);
+        // The same read loop can only deliver this barrier after enqueueing the edit.
+        await client.PingAsync(Ct);
+        await using var notes = sub.ReadAllAsync(Ct).GetAsyncEnumerator(Ct);
+        Assert.True(await notes.MoveNextAsync());
+        Assert.True(notes.Current.IsResyncRequired);
+        Assert.Equal(2, notes.Current.LatestSequence);
+        Assert.Null(notes.Current.Event);
+        Assert.Equal(2, (await client.ReplayEventsSinceAsync(0, cancellationToken: Ct)).Events.Count);
+    }
+
     [Fact]
     public async Task Client_EventSubscriptionLateResponseGuardFiltersStaleAndDuplicateRevisionsAndResetsOnDocumentSwitch()
     {

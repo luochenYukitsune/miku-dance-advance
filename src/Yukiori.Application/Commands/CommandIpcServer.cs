@@ -73,6 +73,8 @@ public sealed class CommandIpcServer : IAsyncDisposable
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<string, SessionContext> _sessions = new(StringComparer.Ordinal);
     private readonly Lock _lifecycleLock = new();
+    private readonly Lock _documentGate = new();
+    private int _activeSubmissions;
     private CancellationTokenSource? _acceptCts;
     private Task? _acceptLoopTask;
     private Task? _stopTask;
@@ -94,6 +96,55 @@ public sealed class CommandIpcServer : IAsyncDisposable
         _options.Validate();
         _timeProvider = _options.TimeProvider ?? TimeProvider.System;
         _coordinator.Ledger.ConfigureRetirementWindow(_options.TrackedCompletedCommandCapacity);
+    }
+
+    /// <summary>Optional identity source for an editor that can replace its document outside IPC.</summary>
+    public Func<string>? HostDocumentId { get; init; }
+
+    /// <summary>Call on host document changes. A scene.new notification can arrive before its
+    /// command commits, so reconcile again when the last submission leaves instead of double-publishing.</summary>
+    public void RefreshHostDocument()
+    {
+        if (HostDocumentId is null)
+            return;
+        lock (_documentGate)
+        {
+            if (_activeSubmissions != 0 || _coordinator.Ledger.InFlightCount != 0)
+                return;
+            string id = HostDocumentId();
+            if (_coordinator.RevisionState.DocumentId == id)
+                return;
+            var revision = _coordinator.RevisionState.SwitchDocument(id);
+            _coordinator.EventStream.Publish(Guid.NewGuid().ToString("N"), "scene.documentChanged",
+                revision, RevisionMutationKind.SwitchDocument, null, _timeProvider.GetUtcNow());
+        }
+    }
+
+    private async Task<CommandResultEnvelope> SubmitAsync(CommandEnvelope envelope, CancellationToken ct)
+    {
+        if (HostDocumentId is null)
+            return await _coordinator.SubmitAsync(envelope, ct).ConfigureAwait(false);
+
+        lock (_documentGate)
+            _activeSubmissions++;
+        try
+        {
+            return await _coordinator.SubmitAsync(envelope, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_documentGate)
+                _activeSubmissions--;
+            RefreshHostDocument();
+        }
+    }
+
+    private CommandWireHead CaptureHead()
+    {
+        // Read the sequence first: never pair an older document with a later switch event.
+        long sequence = _coordinator.EventStream.LatestSequence;
+        ProjectRevision current = _coordinator.RevisionState.Current;
+        return new(current.DocumentId, current.Revision, sequence, _coordinator.Ledger.RecoveryWindow);
     }
 
     public string TransportKind => _listener.TransportKind;
@@ -567,7 +618,8 @@ public sealed class CommandIpcServer : IAsyncDisposable
                     _principal = principal;
                     await timerCancelCts.CancelAsync().ConfigureAwait(false);
 
-                    ProjectRevision current = _server._coordinator.RevisionState.Current;
+                    _server.RefreshHostDocument();
+                    CommandWireHead current = _server.CaptureHead();
                     var helloResponse = new CommandWireHelloResponse(
                         _sessionId,
                         CommandTransportProtocol.ProtocolVersion,
@@ -575,7 +627,10 @@ public sealed class CommandIpcServer : IAsyncDisposable
                         principal.GrantedScopes.Scopes,
                         current.DocumentId,
                         current.Revision,
-                        _server._coordinator.EventStream.LatestSequence);
+                        current.LatestEventSequence)
+                    {
+                        RecoveryWindow = current.RecoveryWindow
+                    };
 
                     await SendSuccessAsync(request.Id, helloResponse, _forceCancelCts.Token).ConfigureAwait(false);
                     return true;
@@ -665,6 +720,7 @@ public sealed class CommandIpcServer : IAsyncDisposable
                     continue;
                 }
 
+                _server.RefreshHostDocument();
                 switch (request.Op)
                 {
                     case CommandWireOps.Hello:
@@ -777,12 +833,18 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 submit.DocumentId,
                 submit.ExpectedRevision,
                 payloadJson,
-                _server._timeProvider.GetUtcNow());
+                _server._timeProvider.GetUtcNow())
+            {
+                RetryDocumentId = submit.RetryDocumentId
+            };
 
             CommandResultEnvelope result;
+            var ledger = _server._coordinator.Ledger;
+            if (submit.RetryWindow is not null)
+                ledger.BeginRetry(submit.CommandId, submit.RetryWindow);
             try
             {
-                result = await _server._coordinator.SubmitAsync(envelope, commandCt).ConfigureAwait(false);
+                result = await _server.SubmitAsync(envelope, commandCt).ConfigureAwait(false);
             }
             catch (ObjectDisposedException)
             {
@@ -792,8 +854,16 @@ public sealed class CommandIpcServer : IAsyncDisposable
                     commandCt).ConfigureAwait(false);
                 return;
             }
+            finally
+            {
+                if (submit.RetryWindow is not null)
+                    ledger.EndRetry(submit.CommandId);
+            }
 
-            CommandWireReceiptDto dto = CommandWireReceiptDto.FromEnvelope(result);
+            CommandWireReceiptDto dto = CommandWireReceiptDto.FromEnvelope(result) with
+            {
+                CurrentHead = _server.CaptureHead()
+            };
             await SendSuccessAsync(request.Id, dto, commandCt).ConfigureAwait(false);
         }
 
@@ -1036,12 +1106,12 @@ public sealed class CommandIpcServer : IAsyncDisposable
 
         private Task HandlePingAsync(CommandWireRequestFrame request, CancellationToken ct)
         {
-            ProjectRevision current = _server._coordinator.RevisionState.Current;
+            CommandWireHead current = _server.CaptureHead();
             var response = new CommandWirePingResponse(
                 _server._timeProvider.GetUtcNow(),
                 current.DocumentId,
                 current.Revision,
-                _server._coordinator.EventStream.LatestSequence);
+                current.LatestEventSequence);
 
             return SendSuccessAsync(request.Id, response, ct);
         }

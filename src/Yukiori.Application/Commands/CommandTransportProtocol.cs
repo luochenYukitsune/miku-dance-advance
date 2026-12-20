@@ -240,7 +240,10 @@ public sealed record CommandWireHelloResponse(
     IReadOnlyList<string> GrantedScopes,
     string DocumentId,
     long Revision,
-    long LatestEventSequence);
+    long LatestEventSequence)
+{
+    public string? RecoveryWindow { get; init; }
+}
 
 public sealed record CommandWireSubmitRequest(
     string CommandId,
@@ -248,7 +251,13 @@ public sealed record CommandWireSubmitRequest(
     string? DocumentId = null,
     long? ExpectedRevision = null,
     JsonElement? Payload = null,
-    IReadOnlyList<string>? RequestedScopes = null);
+    IReadOnlyList<string>? RequestedScopes = null)
+{
+    public string? RetryDocumentId { get; init; }
+    public string? RetryWindow { get; init; }
+}
+
+public sealed record CommandWireHead(string DocumentId, long Revision, long LatestEventSequence, string RecoveryWindow);
 
 public sealed record CommandWireReceiptDto(
     string ProtocolVersion,
@@ -261,6 +270,9 @@ public sealed record CommandWireReceiptDto(
     CommandWireError? Error,
     DateTimeOffset CompletedAtUtc)
 {
+    // Historical results and current host state serve different purposes.
+    public CommandWireHead? CurrentHead { get; init; }
+
     public static CommandWireReceiptDto FromEnvelope(CommandResultEnvelope envelope)
     {
         ArgumentNullException.ThrowIfNull(envelope);

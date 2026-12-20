@@ -325,6 +325,130 @@ public sealed class HostCommandIpcEndToEndTests : IDisposable
         await service.StopAsync(Ct);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetryingNewScenePreservesAuthoredActorHistoryAndCurrentProjection(bool evict)
+    {
+        using var workspace = CreateWorkspace();
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await service.StartAsync(Ct);
+        await using var client = new YukioriCommandClient(listener.ConnectClient());
+        var first = await client.ConnectAsync(service.PrimarySessionToken, Ct);
+        var options = new CommandCallOptions(CommandId: "new");
+        var created = await client.NewSceneAsync(options, Ct);
+        Assert.True(created.Succeeded);
+        string document = workspace.DocumentId.ToString("D");
+        Assert.NotEqual(first.DocumentId, document);
+        Assert.Equal(new ProjectRevision(document, 0), created.Revision);
+        var added = await client.AddCharacterAsync(WriteMinimalRiggedPmx("retained.pmx"), name: "Retained",
+            role: "Character", cancellationToken: Ct);
+        Assert.True(added.Succeeded);
+        var actor = Assert.Single(workspace.Session!.Objects);
+        long undoId = workspace.TopUndoEntryId;
+        Assert.True(workspace.CanUndo);
+        if (evict)
+        {
+            for (int i = 0; i < CommandIdempotencyLedger.DefaultMaxCompletedEntries - 1; i++)
+                Assert.True((await client.ListCharactersAsync(new CommandCallOptions($"list-{i}"), Ct)).Succeeded);
+        }
+
+        Assert.Equal(evict, (await client.GetReceiptAsync("new", Ct)).Pruned);
+        var retry = await client.NewSceneAsync(options, Ct);
+        Assert.Equal(!evict, retry.Succeeded);
+        Assert.Equal(!evict, retry.ReplayedFromLedger);
+        if (evict)
+            Assert.Equal(CommandErrorCode.IdempotencyConflict, retry.Error!.Code);
+        else
+            Assert.Equal(created.Revision, retry.Revision);
+        var conflict = await client.SubmitAsync("scene.new", "{\"unexpected\":true}", commandId: "new", cancellationToken: Ct);
+        Assert.Equal(CommandErrorCode.IdempotencyConflict, conflict.Error!.Code);
+        Assert.Equal(document, workspace.DocumentId.ToString("D"));
+        Assert.Equal(new ProjectRevision(document, 1), client.RevisionGuard.LastApplied);
+        Assert.Equal(client.RevisionGuard.LastApplied, service.Coordinator.RevisionState.Current);
+        Assert.Equal(2, service.Coordinator.EventStream.LatestSequence);
+        Assert.Equal(actor.Id, Assert.Single(workspace.Session.Objects).Id);
+        Assert.Equal(undoId, workspace.TopUndoEntryId);
+        Assert.True(workspace.CanUndo);
+        Assert.True((await client.UndoSceneAsync(cancellationToken: Ct)).Succeeded);
+        Assert.True(workspace.CanRedo);
+        Assert.Equal(3, service.Coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task OldReceiptReturnsHistoryWhileSnapshotAndExternalReplacementFollowCurrentDocument()
+    {
+        using var workspace = CreateWorkspace();
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await service.StartAsync(Ct);
+        await using var writer = new YukioriCommandClient(listener.ConnectClient());
+        await using var observer = new YukioriCommandClient(listener.ConnectClient());
+        await writer.ConnectAsync(service.PrimarySessionToken, Ct);
+        await observer.ConnectAsync(service.PrimarySessionToken, Ct);
+        var options = new CommandCallOptions("first");
+        var first = await writer.NewSceneAsync(options, Ct);
+        var second = await writer.NewSceneAsync(cancellationToken: Ct);
+        Assert.True(first.Succeeded && second.Succeeded);
+        Assert.NotEqual(first.Revision, second.Revision);
+        var replay = await writer.NewSceneAsync(options, Ct);
+        Assert.True(replay.ReplayedFromLedger);
+        Assert.Equal(first.Revision, replay.Revision);
+        Assert.Equal(second.Revision, writer.RevisionGuard.LastApplied);
+        Assert.True((await observer.GetSceneSnapshotAsync(cancellationToken: Ct)).Succeeded);
+        Assert.Equal(second.Revision, observer.RevisionGuard.LastApplied);
+
+        workspace.New();
+        var external = new ProjectRevision(workspace.DocumentId.ToString("D"), 0);
+        Assert.NotEqual(second.Revision, external);
+        await using var caughtUp = await observer.SubscribeEventsAsync(lastSeenSequence: 0, cancellationToken: Ct);
+        Assert.Equal(external, observer.RevisionGuard.LastApplied);
+        Assert.Equal(external, (await writer.PingAsync(Ct)).Revision);
+        Assert.Equal(external, writer.RevisionGuard.LastApplied);
+        var snapshot = await observer.GetSceneSnapshotAsync(new CommandCallOptions(DocumentId: external.DocumentId), Ct);
+        Assert.True(snapshot.Succeeded);
+        Assert.Equal(external, snapshot.Revision);
+        await using var fresh = new YukioriCommandClient(listener.ConnectClient());
+        Assert.Equal(external.DocumentId, (await fresh.ConnectAsync(service.PrimarySessionToken, Ct)).DocumentId);
+        var events = (await fresh.ReplayEventsSinceAsync(0, cancellationToken: Ct)).Events;
+        Assert.Equal(3, events.Count);
+        Assert.Equal(external, events[^1].Revision);
+        Assert.All(events, evt => Assert.Equal(RevisionMutationKind.SwitchDocument, evt.MutationKind));
+    }
+
+    [Fact]
+    public async Task DisconnectedWriterCannotApplyUnboundNewToAnotherDocument()
+    {
+        using var workspace = CreateWorkspace();
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await service.StartAsync(Ct);
+        StreamCommandTransportChannel? initial = null;
+        await using var writer = new YukioriCommandClient(_ =>
+        {
+            var channel = listener.ConnectClient();
+            initial ??= channel;
+            return ValueTask.FromResult<ICommandTransportChannel>(channel);
+        }, new YukioriCommandClientOptions { MaxIdempotentRetryAttempts = 1 });
+        await writer.ConnectAsync(service.PrimarySessionToken, Ct);
+        await initial!.DisposeAsync();
+        await WaitUntilAsync(() => !writer.IsConnected, Ct);
+        await using var other = new YukioriCommandClient(listener.ConnectClient());
+        await other.ConnectAsync(service.PrimarySessionToken, Ct);
+        Assert.True((await other.NewSceneAsync(cancellationToken: Ct)).Succeeded);
+        var current = workspace.DocumentId;
+        Assert.True((await other.AddCharacterAsync(WriteMinimalRiggedPmx("other.pmx"),
+            name: "Other", role: "Character", cancellationToken: Ct)).Succeeded);
+        var retry = await writer.NewSceneAsync(new CommandCallOptions("uncertain"), Ct);
+        Assert.Equal(CommandErrorCode.RevisionConflict, retry.Error!.Code);
+        Assert.Equal(current, workspace.DocumentId);
+        Assert.Single(workspace.Session!.Objects);
+        Assert.True(workspace.CanUndo);
+        Assert.Equal(new ProjectRevision(current.ToString("D"), 1), writer.RevisionGuard.LastApplied);
+        Assert.Equal(2, service.Coordinator.EventStream.LatestSequence);
+    }
+
     private EditorProjectWorkspace CreateWorkspace() =>
         new(EditorModernRenderEngine.Instance)
         {

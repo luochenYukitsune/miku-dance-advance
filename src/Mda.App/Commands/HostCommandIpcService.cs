@@ -44,6 +44,7 @@ public sealed class HostCommandIpcServiceOptions
 public sealed class HostCommandIpcService : IAsyncDisposable
 {
     private readonly bool _ownsCoordinator;
+    private EditorProjectWorkspace? _workspace;
     private int _disposed;
 
     private HostCommandIpcService(
@@ -93,13 +94,22 @@ public sealed class HostCommandIpcService : IAsyncDisposable
 
         try
         {
-            return CreateForCoordinator(coordinator, listener, effective, ownsCoordinator: true);
+            var service = CreateBoundService(coordinator, listener, effective, hostAdapter);
+            service._workspace = workspace;
+            workspace.Changed += service.OnWorkspaceChanged;
+            return service;
         }
         catch
         {
             coordinator.Dispose();
             throw;
         }
+    }
+
+    private void OnWorkspaceChanged(object? sender, EventArgs args)
+    {
+        if (Server.IsRunning)
+            Server.RefreshHostDocument();
     }
 
     public static HostCommandIpcService CreateForAdapter(
@@ -120,7 +130,7 @@ public sealed class HostCommandIpcService : IAsyncDisposable
 
         try
         {
-            return CreateForCoordinator(coordinator, listener, effective, ownsCoordinator: true);
+            return CreateBoundService(coordinator, listener, effective, hostAdapter);
         }
         catch
         {
@@ -172,7 +182,12 @@ public sealed class HostCommandIpcService : IAsyncDisposable
         UnifiedCommandCoordinator coordinator,
         ICommandTransportListener listener,
         HostCommandIpcServiceOptions? options = null,
-        bool ownsCoordinator = false)
+        bool ownsCoordinator = false) =>
+        CreateBoundService(coordinator, listener, options, null, ownsCoordinator);
+
+    private static HostCommandIpcService CreateBoundService(
+        UnifiedCommandCoordinator coordinator, ICommandTransportListener listener,
+        HostCommandIpcServiceOptions? options, ICommandHostAdapter? host, bool ownsCoordinator = true)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(listener);
@@ -201,7 +216,10 @@ public sealed class HostCommandIpcService : IAsyncDisposable
             TimeProvider = effective.TimeProvider
         };
 
-        var server = new CommandIpcServer(coordinator, listener, authenticator, serverOptions);
+        var server = new CommandIpcServer(coordinator, listener, authenticator, serverOptions)
+        {
+            HostDocumentId = host is null ? null : () => host.DocumentId.ToString("D")
+        };
         return new HostCommandIpcService(coordinator, server, primaryToken, ownsCoordinator);
     }
 
@@ -219,6 +237,8 @@ public sealed class HostCommandIpcService : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        if (_workspace is not null)
+            _workspace.Changed -= OnWorkspaceChanged;
         await Server.DisposeAsync().ConfigureAwait(false);
         if (_ownsCoordinator)
             Coordinator.Dispose();

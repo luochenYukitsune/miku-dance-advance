@@ -133,6 +133,9 @@ public sealed class YukioriCommandClient : IAsyncDisposable
     private readonly TimeProvider _timeProvider;
     private readonly Lock _stateLock = new();
     private readonly Lock _revisionGuardLock = new();
+    private long _headEpoch;
+    private long _headSequence;
+    private string? _recoveryWindow;
     private readonly SemaphoreSlim _reconnectLock = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly ConcurrentDictionary<string, PendingRequest> _pendingRequests = new(StringComparer.Ordinal);
@@ -217,6 +220,9 @@ public sealed class YukioriCommandClient : IAsyncDisposable
     /// Submits a command envelope to the IPC server. Automatically generates a stable UUID <c>commandId</c>
     /// when omitted, and when configured with a channel factory and <see cref="YukioriCommandClientOptions.MaxIdempotentRetryAttempts"/>,
     /// reconnects and retries retryable transport failures while reusing the exact same <c>commandId</c>.
+    /// The returned revision belongs to the original receipt. Consult RevisionGuard for the latest
+    /// observed host state. Do not manually retry an unknown ID after ledger expiry or server restart.
+    /// Supply documentId and expectedRevision when editing a specific snapshot.
     /// </summary>
     public async Task<CommandResultEnvelope> SubmitAsync(
         string commandName,
@@ -260,6 +266,14 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             payloadElement,
             scopeList);
 
+        string? originalDocument;
+        string? originalWindow;
+        lock (_revisionGuardLock)
+        {
+            originalDocument = RevisionGuard.LastApplied?.DocumentId;
+            originalWindow = _recoveryWindow;
+        }
+
         int maxAttempts = _channelFactory is not null ? _options.MaxIdempotentRetryAttempts + 1 : 1;
         YukioriCommandClientException? lastError = null;
 
@@ -273,22 +287,32 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             {
                 ConnectionState conn = EnsureAuthenticatedConnection();
                 attemptEpoch = conn.Epoch;
-                CommandWireResponseFrame response = await SendRequestOnConnectionAsync(
-                    conn,
-                    CommandWireOps.CommandSubmit,
-                    body,
-                    cancellationToken).ConfigureAwait(false);
-                CommandWireReceiptDto dto = ExtractBody<CommandWireReceiptDto>(response);
-                CommandResultEnvelope result = dto.ToEnvelope();
-
-                if (result.Succeeded && result.Revision is { } updated)
+                if (attempt > 0)
                 {
-                    UpdateClientRevisionGuard(
-                        updated,
-                        isSwitchDocument: string.Equals(commandName, "scene.new", StringComparison.Ordinal));
+                    bool legacy = conn.RecoveryWindow is null;
+                    if (legacy != (originalWindow is null) || (legacy && originalDocument != RevisionGuard.LastApplied?.DocumentId))
+                        throw new YukioriCommandClientException(CommandWireErrorCodes.SnapshotResyncRequired,
+                            "Cannot verify the original retry window or document on a legacy connection.");
+                    body = body with { RetryDocumentId = originalDocument, RetryWindow = originalWindow };
                 }
 
-                return result;
+                CommandResultEnvelope? result = null;
+                await SendRequestOnConnectionAsync(
+                    conn, CommandWireOps.CommandSubmit, body, cancellationToken,
+                    onResponseSync: (response, epoch) =>
+                    {
+                        if (!response.Ok)
+                            return;
+                        var dto = ExtractBody<CommandWireReceiptDto>(response);
+                        result = dto.ToEnvelope();
+                        if (dto.CurrentHead is { } head)
+                            ObserveHead(epoch, new ProjectRevision(head.DocumentId, head.Revision),
+                                head.LatestEventSequence, true, head.RecoveryWindow);
+                        else if (result.Succeeded && !result.ReplayedFromLedger && result.Revision is { } updated)
+                            ObserveHead(epoch, updated, null, commandName == "scene.new");
+                    }).ConfigureAwait(false);
+                return result ?? throw new YukioriCommandClientException(
+                    CommandWireErrorCodes.ProtocolError, "Missing command receipt.");
             }
             catch (YukioriCommandClientException ex) when (
                 IsTransportReconnectError(ex) &&
@@ -407,7 +431,10 @@ public sealed class YukioriCommandClient : IAsyncDisposable
                     CommandWireSubscribeResponse dto = ExtractBody<CommandWireSubscribeResponse>(resp);
                     CommandEvent[] replayed = new CommandEvent[dto.ReplayedEvents.Count];
                     for (int i = 0; i < dto.ReplayedEvents.Count; i++)
+                    {
                         replayed[i] = dto.ReplayedEvents[i].ToEvent();
+                        ObserveEvent(connEpoch, replayed[i]);
+                    }
 
                     var subscription = new YukioriEventSubscription(
                         this,
@@ -486,12 +513,17 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ConnectionState conn = EnsureAuthenticatedConnection();
 
-        CommandWireResponseFrame response = await SendRequestOnConnectionAsync(
-            conn,
-            CommandWireOps.Ping,
-            new { },
-            cancellationToken).ConfigureAwait(false);
-        CommandWirePingResponse dto = ExtractBody<CommandWirePingResponse>(response);
+        CommandWirePingResponse? dto = null;
+        await SendRequestOnConnectionAsync(conn, CommandWireOps.Ping, new { }, cancellationToken,
+            onResponseSync: (response, epoch) =>
+            {
+                if (!response.Ok)
+                    return;
+                dto = ExtractBody<CommandWirePingResponse>(response);
+                ObserveHead(epoch, new ProjectRevision(dto.DocumentId, dto.Revision), dto.LatestEventSequence, true);
+            }).ConfigureAwait(false);
+        if (dto is null)
+            throw new YukioriCommandClientException(CommandWireErrorCodes.ProtocolError, "Missing ping response.");
         return new CommandPingResponse(
             dto.ServerTimeUtc,
             new ProjectRevision(dto.DocumentId, dto.Revision),
@@ -686,12 +718,15 @@ public sealed class YukioriCommandClient : IAsyncDisposable
                         retryable: true);
                 }
 
+                conn.RecoveryWindow = hello.RecoveryWindow;
+                lock (_revisionGuardLock)
+                {
+                    _headEpoch = conn.Epoch;
+                    _headSequence = hello.LatestEventSequence;
+                    _recoveryWindow = hello.RecoveryWindow;
+                    RevisionGuard.ResetForDocument(sessionInfo.DocumentId, sessionInfo.Revision);
+                }
                 _sessionInfo = sessionInfo;
-            }
-
-            lock (_revisionGuardLock)
-            {
-                RevisionGuard.ResetForDocument(sessionInfo.DocumentId, sessionInfo.Revision);
             }
 
             return sessionInfo;
@@ -1076,10 +1111,11 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             if (string.Equals(eventFrame.Kind, CommandWireEventKinds.Event, StringComparison.Ordinal) && eventFrame.Event is not null)
             {
                 CommandEvent evt = eventFrame.Event.ToEvent();
-                UpdateClientRevisionGuard(evt.Revision, evt.MutationKind == RevisionMutationKind.SwitchDocument);
-
                 if (_subscriptions.TryGetValue(eventFrame.SubscriptionId, out YukioriEventSubscription? sub))
+                {
+                    ObserveEvent(conn.Epoch, evt);
                     sub.PushEvent(evt);
+                }
             }
             else if (string.Equals(eventFrame.Kind, CommandWireEventKinds.ResyncRequired, StringComparison.Ordinal))
             {
@@ -1094,14 +1130,25 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         }
     }
 
-    private void UpdateClientRevisionGuard(ProjectRevision revision, bool isSwitchDocument)
+    private void ObserveEvent(long epoch, CommandEvent evt) =>
+        ObserveHead(epoch, evt.Revision, evt.Sequence, evt.MutationKind == RevisionMutationKind.SwitchDocument,
+            isEvent: true);
+
+    private void ObserveHead(long epoch, ProjectRevision revision, long? sequence, bool canSwitch,
+        string? recoveryWindow = null, bool isEvent = false)
     {
         lock (_revisionGuardLock)
         {
-            if (isSwitchDocument || !RevisionGuard.LastApplied.HasValue)
+            if (epoch != _headEpoch || sequence < _headSequence || (isEvent && sequence == _headSequence))
+                return;
+            if (RevisionGuard.LastApplied?.DocumentId == revision.DocumentId)
+                RevisionGuard.TryAccept(revision, allowEqualRevision: true);
+            else if (canSwitch)
                 RevisionGuard.ResetForDocument(revision.DocumentId, revision.Revision);
             else
-                _ = RevisionGuard.TryAccept(revision, allowEqualRevision: true);
+                return;
+            _headSequence = sequence ?? _headSequence;
+            _recoveryWindow = recoveryWindow ?? _recoveryWindow;
         }
     }
 
@@ -1147,6 +1194,7 @@ public sealed class YukioriCommandClient : IAsyncDisposable
         }
 
         public long Epoch { get; }
+        public string? RecoveryWindow { get; set; }
         public ICommandTransportChannel Channel { get; }
         public CancellationTokenSource ReadCts { get; }
         public Task? ReadLoopTask { get; set; }
@@ -1204,9 +1252,9 @@ public sealed class YukioriEventSubscription : IAsyncDisposable
         _filterLateRevisions = filterLateRevisions;
         _channel = Channel.CreateBounded<YukioriEventNotification>(new BoundedChannelOptions(bufferCapacity)
         {
-            SingleReader = true,
+            SingleReader = false,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropOldest
+            FullMode = BoundedChannelFullMode.Wait
         });
 
         for (int i = 0; i < replayedEvents.Count; i++)
@@ -1261,7 +1309,7 @@ public sealed class YukioriEventSubscription : IAsyncDisposable
             }
         }
 
-        _channel.Writer.TryWrite(new YukioriEventNotification(
+        Enqueue(new YukioriEventNotification(
             SubscriptionId,
             IsResyncRequired: false,
             Event: evt));
@@ -1269,13 +1317,24 @@ public sealed class YukioriEventSubscription : IAsyncDisposable
 
     internal void PushResync(string reason, long? latestSequence, long? oldestRetainedSequence)
     {
-        _channel.Writer.TryWrite(new YukioriEventNotification(
+        Enqueue(new YukioriEventNotification(
             SubscriptionId,
             IsResyncRequired: true,
             Event: null,
             ResyncReason: reason,
             LatestSequence: latestSequence,
             OldestRetainedSequence: oldestRetainedSequence));
+    }
+
+    private void Enqueue(YukioriEventNotification item)
+    {
+        // The connection read loop is the sole producer. Keep it nonblocking but
+        // make a local overrun visible even when the transport itself is healthy.
+        if (_channel.Writer.TryWrite(item))
+            return;
+        _channel.Reader.TryRead(out _);
+        _channel.Writer.TryWrite(new YukioriEventNotification(SubscriptionId, true, null,
+            "Client event buffer overflow. Resync from snapshot.", item.Event?.Sequence ?? item.LatestSequence));
     }
 
     internal void CompleteChannel() => _channel.Writer.TryComplete();
