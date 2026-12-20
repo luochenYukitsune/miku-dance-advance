@@ -20,7 +20,7 @@ public partial class EditorWindow
 
     private Task ImportModelAsync() => ImportModelAsync(null);
 
-    private async Task<bool> ImportModelAsync(string? requestedPath)
+    private async Task<bool> ImportModelAsync(string? requestedPath, EditorLibraryModel? libraryModel = null)
     {
         if (_shell is not { IsBusy: false } shell) return false;
         var document = shell.Workspace.DocumentId;
@@ -48,7 +48,11 @@ public partial class EditorWindow
             if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
             SceneAnimationModelAsset? prepared = null;
             await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
-                prepared = await Task.Run(() => EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token), token));
+                prepared = await Task.Run(() =>
+                {
+                    libraryModel?.Verify(token);
+                    return EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token);
+                }, token));
             if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
             if (prepared is not { } model) continue;
             var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting ?? SceneLightingSnapshot.Empty,
@@ -70,6 +74,9 @@ public partial class EditorWindow
             var workingFocus = shell.SceneInspector.CameraPose.LookAt;
             await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
             {
+                token.ThrowIfCancellationRequested();
+                if (libraryModel is not null)
+                    await Task.Run(() => libraryModel.Verify(token), token);
                 token.ThrowIfCancellationRequested();
                 // Workspace commit and its physics preparation cannot be interrupted safely.
                 shell.CanCancelOperation = false;
