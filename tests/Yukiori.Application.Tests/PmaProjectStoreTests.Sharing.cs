@@ -181,6 +181,120 @@ public sealed partial class PmaProjectStoreTests
     }
 
     [Fact]
+    public void SharePrivateCopyPreservesDormantCreditOnlyInCompleteArchive()
+    {
+        using var project = Fixture(out _, out var id);
+        var first = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string raw = first.ModelKeys[id];
+        var reviewed = first.Revise(new AssetRightsOverride(raw, Authors: ["Dormant"],
+            Terms: new(TermPolicyState.Prohibited), UserNote: "Unshared"));
+        string path = Path.Combine(directory, "prior.pma");
+        PmaSharePackageExporter.SavePrivateCopy(path, project, reviewed, cancellationToken: Token);
+        byte[] before = File.ReadAllBytes(path);
+        using var loaded = Reopen(path);
+        var session = loaded.Session;
+        session.Edit(edit =>
+        {
+            var actor = Assert.Single(edit.Motions);
+            var model = ChangeModel(actor.Model, node => node["Materials"]![0]!["Diffuse"]!["W"] = .875f);
+            edit.Motions[0] = actor with { Model = model };
+        }, Token);
+        var current = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        string variant = current.ModelKeys[id];
+        Assert.NotEqual(raw, variant);
+        var revised = current.Revise(new AssetRightsOverride(variant, Authors: ["Active"], UserNote: "Private"));
+        string copy = Path.Combine(directory, "complete.pma");
+        var result = PmaSharePackageExporter.SavePrivateCopy(copy, session, revised, cancellationToken: Token);
+        CheckComplete(copy, result);
+        using var reopened = Reopen(copy);
+        var fresh = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        string again = Path.Combine(directory, "again.pma");
+        CheckComplete(again, PmaSharePackageExporter.SavePrivateCopy(again, reopened.Session, fresh, cancellationToken: Token));
+
+        string share = Path.Combine(directory, "share.pma");
+        var published = PmaSharePackageExporter.SaveSharePackage(share, reopened.Session, fresh, [], cancellationToken: Token);
+        Assert.DoesNotContain("Dormant", published.CreditSheet.Content);
+        using var shared = Reopen(share);
+        var assets = PmaAssetRightsExtension.Read(shared)!.Assets;
+        Assert.DoesNotContain(assets, a => a.AssetKey == raw || a.Authors.Contains("Dormant") || a.UserNote is not null);
+        Assert.Equal("Active", Assert.Single(assets.Single(a => a.AssetKey == variant).Authors));
+        using var zip = ZipFile.OpenRead(share);
+        Assert.Null(zip.GetEntry("blobs/" + raw["sha256:".Length..]));
+        Assert.Equal(before, File.ReadAllBytes(path));
+
+        void CheckComplete(string file, PmaRightsExport saved)
+        {
+            using var package = Reopen(file);
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(saved.ArchiveJson.Content),
+                package.OptionalExtensions[PmaAssetRightsExtension.ExtensionName]));
+            var backup = Assert.Single(PmaAssetRightsExtension.Read(package)!.Assets, a => a.AssetKey == raw);
+            Assert.Equal("Dormant", Assert.Single(backup.Authors));
+            Assert.Equal(TermPolicyState.Prohibited, backup.Terms.Redistribution);
+            Assert.Equal("Unshared", backup.UserNote);
+            var active = SceneProjectRightsInspector.Inspect(package.Session, cancellationToken: Token);
+            Assert.DoesNotContain(active.Records, r => r.AssetKey == raw || r.Authors.Contains("Dormant"));
+            Assert.Equal("Private", active.Records.Single(r => r.AssetKey == variant).UserNote);
+            using var archive = ZipFile.OpenRead(file);
+            Assert.NotNull(archive.GetEntry("blobs/" + raw["sha256:".Length..]));
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Alias")]
+    public void ShareSplitRefreshesAutomaticNamesWithoutChangingManualCredits(string? alias)
+    {
+        using var project = Fixture(out var model, out var first);
+        string source = Assert.Single(project.Objects).SourcePath;
+        Guid second = default;
+        project.Edit(edit =>
+        {
+            second = edit.Composition.Add("Bravo", source, ModelRole.Character, Rest(model)).Id;
+            edit.Motions.Add(edit.Motions[0] with { ObjectId = second });
+        }, Token);
+        var common = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string key = Assert.Single(common.ModelKeys.Values.Distinct());
+        var original = common.Records.Single(r => r.AssetKey == key);
+        Assert.NotEqual("Bravo", original.DisplayName);
+        var named = alias is null ? common : common.Revise(new AssetRightsOverride(key, DisplayName: alias));
+        var credits = named.Revise(new AssetRightsOverride(key, Authors: ["Before"],
+            Terms: new(TermPolicyState.Conditional)));
+        string prior = Path.Combine(directory, "before-split.pma");
+        PmaSharePackageExporter.SavePrivateCopy(prior, project, credits, cancellationToken: Token);
+        using var before = Reopen(prior);
+        var archived = SceneProjectRightsInspector.Inspect(before.Session, cancellationToken: Token);
+        var variant = ChangeModel(model, node => node["Materials"]![0]!["Diffuse"]!["W"] = .25f);
+        project.Edit(edit => edit.Motions[0] = edit.Motions[0] with { Model = variant }, Token);
+
+        var fresh = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        Assert.Equal("Bravo", fresh.WithCreditsFrom(common).Records.Single(r => r.AssetKey == key).DisplayName);
+        // A deliberate alias can equal the old automatic name. A v1 archive also
+        // lacks a reliable signal that its stored name can be regenerated.
+        var explicitName = common.Revise(new AssetRightsOverride(key, DisplayName: original.DisplayName));
+        Assert.Equal(original.DisplayName, fresh.WithCreditsFrom(explicitName).Records.Single(r => r.AssetKey == key).DisplayName);
+        Assert.Equal(alias ?? original.DisplayName, fresh.WithCreditsFrom(archived).Records.Single(r => r.AssetKey == key).DisplayName);
+        var live = fresh.WithCreditsFrom(credits);
+        Assert.Equal(key, live.ModelKeys[second]);
+        var actor = live.Records.Single(r => r.AssetKey == key);
+        Assert.Equal(alias ?? "Bravo", actor.DisplayName);
+        Assert.Equal("Before", Assert.Single(actor.Authors));
+        Assert.Equal(TermPolicyState.Conditional, actor.Terms.Redistribution);
+        Assert.False(live.Records.Single(r => r.AssetKey == live.ModelKeys[first]).ReviewedByUser);
+        string path = Path.Combine(directory, "both.pma");
+        PmaSharePackageExporter.SavePrivateCopy(path, project, live, cancellationToken: Token);
+        using var loaded = Reopen(path);
+        var next = SceneProjectRightsInspector.Inspect(loaded.Session, cancellationToken: Token);
+        string share = Path.Combine(directory, "one.pma");
+        PmaSharePackageExporter.SaveSharePackage(share, loaded.Session, next, [key], cancellationToken: Token);
+        using var published = Reopen(share);
+        Assert.Equal(first, Assert.Single(published.Session.Objects).Id);
+        var missing = Assert.Single(PmaAssetRightsExtension.Read(published)!.SharePackagePlan!.MissingAssetManifest);
+        Assert.Equal(key, missing.AssetKey);
+        Assert.Equal(alias ?? "Bravo", missing.DisplayName);
+        Assert.Equal("Before", Assert.Single(missing.Authors));
+    }
+
+    [Fact]
     public void ShareLiveEditsInvalidatePriorReviewAndBindTheActualPortableVersion()
     {
         using var project = Fixture(out var model, out var first);

@@ -27,9 +27,13 @@ public sealed class ProjectRightsInspection
     internal IReadOnlyDictionary<Guid, string> Media { get; }
     internal string? SceneMotion { get; }
 
+    // Authorship and review flags do not imply a rename. Preserve explicit names
+    // and archived names whose provenance is absent from the v1 archive.
+    private readonly HashSet<string> preservedNames;
+
     internal ProjectRightsInspection(IReadOnlyList<AssetRightsRecord> records,
         IReadOnlyDictionary<Guid, ModelCredit> models, IReadOnlyDictionary<Guid, string> motions,
-        IReadOnlyDictionary<Guid, string> media, string? sceneMotion)
+        IReadOnlyDictionary<Guid, string> media, string? sceneMotion, IEnumerable<string> preservedNames)
     {
         Records = Array.AsReadOnly(records.ToArray());
         Models = models;
@@ -37,6 +41,7 @@ public sealed class ProjectRightsInspection
         Motions = motions;
         Media = media;
         SceneMotion = sceneMotion;
+        this.preservedNames = preservedNames.ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>Returns another review. The project, original extraction and undo stack remain unchanged.</summary>
@@ -46,7 +51,9 @@ public sealed class ProjectRightsInspection
         var available = Records.Select(r => r.AssetKey).ToHashSet(StringComparer.Ordinal);
         if (changes.Any(change => !available.Remove(change.AssetKey)))
             throw new ArgumentException("Unknown or duplicate asset key.", nameof(changes));
-        return new(RightsCreditAggregator.AggregateRecords(Records, changes), Models, Motions, Media, SceneMotion);
+        var renamed = changes.Where(change => change.DisplayName is not null).Select(change => change.AssetKey);
+        return new(RightsCreditAggregator.AggregateRecords(Records, changes), Models, Motions, Media, SceneMotion,
+            preservedNames.Concat(renamed));
     }
 
     /// <summary>Excluding all owners of a motion removes its bytes and adds it to the missing list.
@@ -70,8 +77,13 @@ public sealed class ProjectRightsInspection
         ArgumentNullException.ThrowIfNull(previous);
         var saved = previous.Records.ToDictionary(r => r.AssetKey, StringComparer.Ordinal);
         var current = Records.Select(record => saved.TryGetValue(record.AssetKey, out var credit)
-            ? credit with { AssetKind = record.AssetKind } : record);
-        return new(current.ToArray(), Models, Motions, Media, SceneMotion);
+            ? credit with
+            {
+                AssetKind = record.AssetKind,
+                DisplayName = previous.preservedNames.Contains(record.AssetKey) ? credit.DisplayName : record.DisplayName
+            } : record).ToArray();
+        var retainedNames = current.Select(record => record.AssetKey).Where(previous.preservedNames.Contains);
+        return new(current, Models, Motions, Media, SceneMotion, preservedNames.Concat(retainedNames));
     }
 
     public void RequireCurrent(SceneProjectSession session, CancellationToken token)
@@ -170,7 +182,7 @@ public static class SceneProjectRightsInspector
                 throw new InvalidDataException("Different assets have the same model credit key.");
         var records = RightsCreditAggregator.Aggregate(inputs);
         if (entries is not null) records = PmaAssetRightsExtension.Restore(records, entries);
-        return new(records, models.AsReadOnly(), motions.AsReadOnly(), media.AsReadOnly(), scene);
+        return new(records, models.AsReadOnly(), motions.AsReadOnly(), media.AsReadOnly(), scene, entries?.Keys ?? []);
 
         string AddMotion(SceneMotionAsset asset)
         {
