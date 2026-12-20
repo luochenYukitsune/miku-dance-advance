@@ -438,7 +438,10 @@ public sealed record CatalogRelocationPlanResult(
 public sealed record CatalogRelocationCommitResult(
     AssetRelocationCommitResult CommitResult,
     AssetCatalogSnapshot Snapshot,
-    IReadOnlyList<string> RelocatedAssetIds);
+    IReadOnlyList<string> RelocatedAssetIds)
+{
+    internal AssetCatalogSnapshot? UndoSnapshot { get; init; }
+}
 
 public sealed record ProjectAssetUsageReport(
     string AssetId,

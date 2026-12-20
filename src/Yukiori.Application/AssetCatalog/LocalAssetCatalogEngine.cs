@@ -476,7 +476,27 @@ public sealed class LocalAssetCatalogEngine
             expectedRevision: current.Revision,
             cancellationToken: cancellationToken);
 
-        return new CatalogRelocationCommitResult(commitResult, committedSnapshot.Snapshot, relocatedAssetIds);
+        return new CatalogRelocationCommitResult(commitResult, committedSnapshot.Snapshot, relocatedAssetIds)
+        {
+            // Restore the preceding contents only against this exact post-commit revision and hash.
+            UndoSnapshot = committedSnapshot.Snapshot with
+            {
+                Roots = current.Roots,
+                Assets = current.Assets,
+                ProjectReferences = current.ProjectReferences
+            }
+        };
+    }
+
+    /// <summary>Undo the last confirmed catalog relocation without moving files or reverting later edits.</summary>
+    public AssetCatalogSnapshot UndoAssetRelocation(
+        CatalogRelocationCommitResult relocation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relocation);
+        var snapshot = relocation.UndoSnapshot
+            ?? throw new ArgumentException("A committed catalog relocation is required.", nameof(relocation));
+        return SnapshotStore.Commit(snapshot with { UpdatedAtUtc = DateTimeOffset.UtcNow },
+            expectedRevision: snapshot.Revision, cancellationToken: cancellationToken).Snapshot;
     }
 
     /// <summary>
@@ -678,10 +698,41 @@ public sealed class LocalAssetCatalogEngine
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assetId);
         AssetCatalogSnapshot current = LoadSnapshot();
-        var rootsById = current.Roots.ToDictionary(r => r.RootId, StringComparer.Ordinal);
-        AssetRecord asset = current.Assets.FirstOrDefault(a => string.Equals(a.AssetId, assetId, StringComparison.Ordinal))
+        return VerifyAsset(current, FindAsset(current, assetId), cancellationToken);
+    }
+
+    /// <summary>Check a selection against one snapshot, including independently indexed dependency bytes.</summary>
+    public (AssetRecord Asset, CatalogProjectReferenceVerification Verification) VerifySelection(
+        string assetId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(assetId);
+        var snapshot = LoadSnapshot();
+        var asset = FindAsset(snapshot, assetId);
+        if (asset.Dependencies.Any(d => d.Status == AssetDependencyStatus.Resolved && !d.ExpectedDigest.HasValue))
+        {
+            var indexed = new Dictionary<string, AssetContentFingerprint>(AssetCatalogFileSystem.PathComparer);
+            foreach (var record in snapshot.Assets)
+                if (record.RootId == asset.RootId) indexed.Add(record.FullPath, record.Digest);
+
+            asset = asset with
+            {
+                Dependencies = asset.Dependencies.Select(d =>
+                    d.Status == AssetDependencyStatus.Resolved && !d.ExpectedDigest.HasValue &&
+                    d.ResolvedFullPath is { } path && indexed.TryGetValue(path, out var digest)
+                        ? d with { ExpectedDigest = digest } : d).ToArray()
+            };
+        }
+        return (asset, VerifyAsset(snapshot, asset, cancellationToken));
+    }
+
+    private static AssetRecord FindAsset(AssetCatalogSnapshot snapshot, string assetId) =>
+        snapshot.Assets.FirstOrDefault(a => a.AssetId == assetId)
             ?? throw new KeyNotFoundException($"Asset '{assetId}' does not exist in catalog.");
 
+    private CatalogProjectReferenceVerification VerifyAsset(
+        AssetCatalogSnapshot current, AssetRecord asset, CancellationToken cancellationToken)
+    {
+        var rootsById = current.Roots.ToDictionary(r => r.RootId, StringComparer.Ordinal);
         Dictionary<string, AssetContentFingerprint>? depDigests = null;
         foreach (AssetDependencyRecord dep in asset.Dependencies)
         {
