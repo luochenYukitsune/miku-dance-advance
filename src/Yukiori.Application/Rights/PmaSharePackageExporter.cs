@@ -1,0 +1,227 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.IO.Compression;
+using System.Text.Json;
+using Yukiori.Formats.Rights;
+
+namespace Yukiori.Application.Rights;
+
+/// <summary>Uses the existing path-free rights archive as an optional PMA extension.
+/// Opening or resaving a package does not require interpreting this extension.</summary>
+public static class PmaAssetRightsExtension
+{
+    public const string ExtensionName = "org.yukiori.asset-rights";
+
+    public static RightsArchiveDocument? Read(PmaLoadedProject package)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        return package.OptionalExtensions.TryGetValue(ExtensionName, out var value) ? Parse(value) : null;
+    }
+
+    internal static IReadOnlyList<AssetRightsRecord> Restore(IReadOnlyList<AssetRightsRecord> records, JsonElement value)
+    {
+        var entries = Parse(value).Assets.ToDictionary(entry => entry.AssetKey, StringComparer.Ordinal);
+        return records.Select(record =>
+        {
+            if (!entries.TryGetValue(record.AssetKey, out var saved)) return record;
+            return new AssetRightsRecord(saved.AssetKey, record.AssetKind, saved.Format, saved.DisplayName,
+                saved.Authors, saved.SourceUrls, saved.LicenseSummary, saved.Origin, saved.Confidence,
+                saved.ReviewedByUser, saved.Terms, saved.Notices, saved.SanitizedExcerpts, saved.UserNote);
+        }).ToArray();
+    }
+
+    private static RightsArchiveDocument Parse(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("schemaVersion", out var version)
+            || version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int number) || number < 1)
+            throw new InvalidDataException("Invalid PMA rights archive.");
+        if (number > RightsExportFormatter.ArchiveSchemaVersion)
+            throw new NotSupportedException("The PMA rights archive requires a newer reader.");
+        return RightsExportFormatter.DeserializeArchiveJson(value.GetRawText());
+    }
+
+    internal static JsonElement Encode(RightsExportResult archive)
+    {
+        var value = JsonSerializer.Deserialize<JsonElement>(archive.Content);
+        _ = Parse(value);
+        return value;
+    }
+}
+
+/// <summary>The preflight, credit sheet and embedded archive describe the same selection.
+/// An advisory record is never permission to redistribute a work.</summary>
+public sealed record PmaRightsExport(SharePackagePreflightPlan Plan, RightsExportResult CreditSheet, RightsExportResult ArchiveJson);
+
+public static class PmaSharePackageExporter
+{
+    /// <summary>Uses the regular complete PMA capture, including retained resources. Never replaces a file.</summary>
+    public static PmaRightsExport SavePrivateCopy(string destination, SceneProjectSession session,
+        ProjectRightsInspection review, CreditExportOptions? credits = null, CancellationToken cancellationToken = default)
+    {
+        review.RequireCurrent(session, cancellationToken);
+        var plan = SharePackageRightsPlanner.CreatePlan(review.Records, SaveAudienceMode.PrivateComplete,
+            language: credits?.Language ?? CreditLanguage.ZhCn);
+        var result = Render(review.Records, plan, credits);
+        var options = new PmaSaveOptions
+        {
+            OptionalExtensions = new Dictionary<string, JsonElement>
+            {
+                [PmaAssetRightsExtension.ExtensionName] = PmaAssetRightsExtension.Encode(result.ArchiveJson)
+            }
+        };
+        using var snapshot = PmaProjectStore.CaptureSnapshot(session, options, cancellationToken);
+        snapshot.SaveNewCopy(destination, cancellationToken);
+        return result;
+    }
+
+    /// <summary>Publishes a new native PMA from selected scene assets only. Does not share private notes,
+    /// raw excerpts, opaque extensions, render resources or the private original-file inventory.</summary>
+    public static PmaRightsExport SaveSharePackage(string destination, SceneProjectSession session,
+        ProjectRightsInspection review, IEnumerable<string> excludedKeys, CreditExportOptions? credits = null,
+        CancellationToken cancellationToken = default)
+    {
+        var plan = review.PlanShare(excludedKeys, credits?.Language ?? CreditLanguage.ZhCn);
+        review.RequireCurrent(session, cancellationToken);
+        var selected = Project(session, review, plan.ExcludedAssetKeys.ToHashSet(StringComparer.Ordinal));
+        var published = PublishedRecords(review, selected, cancellationToken);
+        plan = SharePackageRightsPlanner.CreatePlan(published, SaveAudienceMode.PublicSharePackage,
+            plan.ExcludedAssetKeys, credits?.Language ?? CreditLanguage.ZhCn);
+        var result = Render(published, plan, credits);
+        var extensions = new Dictionary<string, JsonElement>
+        {
+            [PmaAssetRightsExtension.ExtensionName] = PmaAssetRightsExtension.Encode(result.ArchiveJson)
+        };
+        if (selected.RenderingStyles.Serialize() is { } styles)
+            extensions.Add(SceneRenderingStyles.ExtensionName, styles);
+
+        // A share has a fresh identity and no retained aliases. SaveNewCopy owns validation,
+        // collision handling, cancellation and publication, just as for native recovery copies.
+        using var snapshot = new PmaSaveSnapshot(new(selected, new(), [], extensions,
+            Guid.NewGuid(), null, PmaPackageKind.Modern, new()));
+        PublishShare(snapshot, destination, plan.ExcludedAssetKeys, cancellationToken);
+        return result;
+    }
+
+    // An opened package points at a portable edited model. In a fresh share that file
+    // becomes the original source, so its digest must also identify the retained credit.
+    private static AssetRightsRecord[] PublishedRecords(ProjectRightsInspection review, PmaProjectInputs selected,
+        CancellationToken token)
+    {
+        var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var item in selected.Composition.Objects)
+        {
+            string previous = review.ModelKeys[item.Id];
+            string current = SceneProjectRightsInspector.ModelKey(item.SourcePath, token);
+            if (!keys.TryAdd(previous, current) && keys[previous] != current)
+                throw new InvalidDataException("One model credit would identify several different published sources.");
+        }
+        var records = review.Records.Select(record => record with
+        {
+            AssetKey = keys.GetValueOrDefault(record.AssetKey, record.AssetKey),
+            UserNote = null,
+            SanitizedExcerpts = [],
+            AutomaticSnapshot = null
+        }).ToArray();
+        if (records.DistinctBy(record => record.AssetKey).Count() != records.Length)
+            throw new InvalidDataException("Different credits would identify the same published source.");
+        return records;
+    }
+
+    // A kept texture or model may have the exact bytes of a denied asset. In that case
+    // neither including the bytes nor silently breaking the remaining object is safe.
+    private static void PublishShare(PmaSaveSnapshot snapshot, string path, IReadOnlyList<string> excluded, CancellationToken token)
+    {
+        string destination = PmaProjectStore.PackagePath(path, PmaPackageKind.Modern);
+        string stage = Path.Combine(Path.GetDirectoryName(destination)!, $".{Guid.NewGuid():N}.pma");
+        bool ownsStage = false;
+        try
+        {
+            Action publish;
+            try
+            {
+                publish = snapshot.StageNewCopy(stage, destination, disposeAfterSave: true, token);
+                ownsStage = true;
+            }
+            catch (PmaSaveCommittedException error)
+            {
+                ownsStage = true;
+                throw new IOException("Share staging failed before publication.", error);
+            }
+            using (var zip = ZipFile.OpenRead(stage))
+            {
+                foreach (string key in excluded)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (zip.GetEntry("blobs/" + key[SceneProjectRightsInspector.KeyPrefix.Length..]) is not null)
+                        throw new InvalidDataException("An included resource also contains an excluded asset.");
+                }
+            }
+            token.ThrowIfCancellationRequested();
+            publish();
+        }
+        catch (Exception error) when (ownsStage)
+        {
+            try { File.Delete(stage); }
+            catch (Exception cleanup) { error.Data["ShareStageCleanup"] = cleanup; }
+            throw;
+        }
+    }
+
+    private static PmaRightsExport Render(IReadOnlyList<AssetRightsRecord> records,
+        SharePackagePreflightPlan plan, CreditExportOptions? credits)
+        => new(plan, RightsExportFormatter.ExportCredits(records, credits, plan),
+            RightsExportFormatter.ExportArchiveJson(records, plan, credits?.Language ?? CreditLanguage.ZhCn));
+
+    private static PmaProjectInputs Project(SceneProjectSession session, ProjectRightsInspection review,
+        HashSet<string> excluded)
+    {
+        var source = session.CapturePmaSaveInputs();
+        var animation = source.Animation;
+        if (animation.PmmControls is not null || !source.RenderingStyles.IsSupported)
+            throw new NotSupportedException("Sharing cannot safely project embedded PMM controls or opaque rendering styles.");
+        var removed = review.ModelKeys.Where(p => excluded.Contains(p.Value)).Select(p => p.Key).ToArray();
+        if (removed.Length == review.ModelKeys.Count)
+            throw new InvalidOperationException("A share package must retain at least one model.");
+
+        var edit = new SceneProjectEdit(source.Composition, source.Lighting, animation.Motions,
+            animation.OutsideParents, animation.SceneMotion, source.Settings, source.Media)
+        {
+            RenderingStyleState = source.RenderingStyles
+        };
+        foreach (var id in removed) edit.RemoveObject(id);
+        if (removed.Length != 0) session.DetachLightsFromRemovedParents(edit);
+        edit.Motions.RemoveAll(m => excluded.Contains(review.Motions[m.ObjectId]));
+        var bound = edit.Motions.Select(m => m.ObjectId).ToHashSet();
+        bool Connected(Guid child, Guid parent) => bound.Contains(child) && bound.Contains(parent);
+        edit.OutsideParents.RemoveAll(p => !Connected(p.ObjectId, p.ParentObjectId));
+        for (int i = 0; i < edit.Motions.Count; ++i)
+        {
+            var motion = edit.Motions[i];
+            if (motion.Detachment is not { } previous) continue;
+            var parents = previous.OutsideParents.Where(p => Connected(p.ObjectId, p.ParentObjectId)).ToArray();
+            if (parents.Length == previous.OutsideParents.Count) continue;
+            var trimmed = new SceneMotionDetachment(previous.BoneNames, previous.MorphNames, previous.IkNames, parents);
+            edit.Motions[i] = motion with { Detachment = trimmed.IsEmpty ? null : trimmed };
+        }
+
+        return source with
+        {
+            Retained = null,
+            ProjectIdentity = null,
+            RenderingStyles = edit.RenderingStyleState,
+            Media = source.Media.Where(m => !excluded.Contains(review.Media[m.Id])).ToArray(),
+            Animation = animation with
+            {
+                Objects = edit.Composition.Objects,
+                Lighting = edit.Lighting.Snapshot,
+                Motions = edit.Motions,
+                OutsideParents = edit.OutsideParents,
+                SceneMotion = review.SceneMotion is { } key && excluded.Contains(key) ? null : animation.SceneMotion
+            }
+        };
+    }
+}

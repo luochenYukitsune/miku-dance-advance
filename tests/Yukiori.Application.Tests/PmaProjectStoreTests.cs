@@ -17,7 +17,7 @@ using Xunit;
 
 namespace Yukiori.Application.Tests;
 
-public sealed class PmaProjectStoreTests : IDisposable
+public sealed partial class PmaProjectStoreTests : IDisposable
 {
     private readonly string directory = Path.Combine(Path.GetTempPath(), "pma-tests-" + Guid.NewGuid().ToString("N"));
     private static CancellationToken Token => TestContext.Current.CancellationToken;
