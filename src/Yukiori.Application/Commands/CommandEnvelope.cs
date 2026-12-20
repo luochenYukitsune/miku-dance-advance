@@ -315,7 +315,7 @@ public sealed class CommandEnvelope
         return true;
     }
 
-    private static bool ContainsUnpairedSurrogate(string value)
+    internal static bool ContainsUnpairedSurrogate(string value)
     {
         for (int i = 0; i < value.Length; i++)
         {
