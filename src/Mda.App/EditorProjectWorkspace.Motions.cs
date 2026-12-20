@@ -107,9 +107,9 @@ public sealed partial class EditorProjectWorkspace
             new() { AnsiCodePage = oldScene?.AnsiCodePage ?? 932 });
         if (replacements.Count == 0 && sceneAsset is null) return;
         bool clearCamera = sceneAsset is not null
-            && (cameraPose is not null || !EditorSceneInspectorViewModel.CameraTracksEqual(oldScene?.Motion.CameraKeyframes ?? [], sceneAsset.Motion.CameraKeyframes));
+            && (cameraPose is not null || !SceneTrackEquality.CameraTracksEqual(oldScene?.Motion.CameraKeyframes ?? [], sceneAsset.Motion.CameraKeyframes));
         bool clearLight = sceneAsset is not null
-            && (!EditorSceneInspectorViewModel.LightTracksEqual(oldScene?.Motion.LightKeyframes ?? [], sceneAsset.Motion.LightKeyframes)
+            && (!SceneTrackEquality.LightTracksEqual(oldScene?.Motion.LightKeyframes ?? [], sceneAsset.Motion.LightKeyframes)
                 || (HostBridge?.CaptureMainLightDraft() is { } ld
                     && sceneAsset.Motion.LightKeyframes.Any(k => k.Color == ld.Color && k.Direction == ld.Direction)));
         var applyClearSceneDrafts = (clearCamera || clearLight) && HostBridge is not null

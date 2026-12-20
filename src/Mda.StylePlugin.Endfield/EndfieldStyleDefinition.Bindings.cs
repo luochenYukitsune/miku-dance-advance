@@ -6,6 +6,7 @@
 
 using System.Numerics;
 using Yukiori.Plugins.Contracts;
+using static Mda.StylePlugin.Internal.BuiltInStylePluginHelpers;
 
 namespace Mda.StylePlugin.Endfield;
 
@@ -160,7 +161,7 @@ public sealed partial class EndfieldStyleDefinition
                         TryGetSlot(binding, "secondary", out int sSlot) ? sSlot : -1,
                         (float)GetDouble(binding, "transition", 1.0),
                         (float)GetDouble(binding, "offset", 1.0),
-                        GetString(binding, "encoding") ?? "EndfieldRgbCmM",
+                        GetString(binding, "encoding", "EndfieldRgbCmM"),
                         binding.BoneBinding);
                     break;
 
@@ -189,10 +190,10 @@ public sealed partial class EndfieldStyleDefinition
                         TryGetSlot(binding, "normal", out int nSlot) ? nSlot : -1,
                         TryGetSlot(binding, "p", out int pMapSlot) ? pMapSlot : -1,
                         TryGetSlot(binding, "matcap", out int mSlot) ? mSlot : -1,
-                        GetString(binding, "matcapEncoding") ?? "LinearRgb",
+                        GetString(binding, "matcapEncoding", "LinearRgb"),
                         uvInt ? (int)Math.Round(rawUv) : -1,
                         uvInt,
-                        GetString(binding, "generatorRevision"),
+                        GetStringOrNull(binding, "generatorRevision"),
                         GetVector3(binding, "baseColor", new Vector3(0.5f)),
                         GetVector3(binding, "highlightColor", Vector3.Zero),
                         (float)GetDouble(binding, "normalStrength", 2.0),
@@ -313,9 +314,9 @@ public sealed partial class EndfieldStyleDefinition
             (float)GetDouble(binding, "paletteUniformEmissionBlue", 0.0),
             (float)GetDouble(binding, "paletteLightInfluence", 0.0),
             (float)GetDouble(binding, "paletteDensity", 0.0),
-            GetString(binding, "paletteEmissionInputMode") ?? "Uniform",
+            GetString(binding, "paletteEmissionInputMode", "Uniform"),
             emSlot,
-            GetString(binding, "paletteReceivedLightInputMode") ?? "Uniform",
+            GetString(binding, "paletteReceivedLightInputMode", "Uniform"),
             rlSlot);
     }
 
@@ -337,12 +338,12 @@ public sealed partial class EndfieldStyleDefinition
             (float)GetDouble(binding, "baseSaturation", 1.0),
             (float)GetDouble(binding, "baseDetailBlue", 1.0),
             (float)GetDouble(binding, "baseShadowStrength", 1.0),
-            GetString(binding, "baseInputMode") ?? "Uniform",
+            GetString(binding, "baseInputMode", "Uniform"),
             baseSlot,
-            GetString(binding, "baseEncoding") ?? "LinearRgb",
-            GetString(binding, "detailInputMode") ?? "Uniform",
+            GetString(binding, "baseEncoding", "LinearRgb"),
+            GetString(binding, "detailInputMode", "Uniform"),
             detailSlot,
-            GetString(binding, "shadowInputMode") ?? "Uniform",
+            GetString(binding, "shadowInputMode", "Uniform"),
             shadowSlot,
             hasFacing,
             (float)GetDouble(binding, "facingBaseBlend", 0.0),
@@ -350,36 +351,5 @@ public sealed partial class EndfieldStyleDefinition
             hasDir ? TryGetVector3(binding, "baseDirectionalShadowWorldDirection") ?? Vector3.UnitZ : null,
             hasDir ? (float)GetDouble(binding, "baseDirectionalShadowWidth", 0.3) : null,
             hasDir ? (float)GetDouble(binding, "baseDirectionalShadowNormalStrength", 2.0) : null);
-    }
-
-    private static bool TryGetSlot(StyleMaterialBindingData binding, string key, out int slot)
-    {
-        if (binding.TextureSlots is not null && binding.TextureSlots.TryGetValue(key, out slot))
-            return true;
-        slot = -1;
-        return false;
-    }
-
-    private static double GetDouble(StyleMaterialBindingData binding, string key, double fallback)
-        => binding.NumberValues is not null && binding.NumberValues.TryGetValue(key, out double val) ? val : fallback;
-
-    private static bool GetBool(StyleMaterialBindingData binding, string key, bool fallback)
-        => binding.BoolValues is not null && binding.BoolValues.TryGetValue(key, out bool val) ? val : fallback;
-
-    private static string? GetString(StyleMaterialBindingData binding, string key)
-        => binding.StringValues is not null && binding.StringValues.TryGetValue(key, out string? val) ? val : null;
-
-    private static Vector3 GetVector3(StyleMaterialBindingData binding, string key, Vector3 fallback)
-    {
-        if (binding.VectorValues is not null && binding.VectorValues.TryGetValue(key, out var arr) && arr.Length >= 3)
-            return new Vector3(arr[0], arr[1], arr[2]);
-        return fallback;
-    }
-
-    private static Vector3? TryGetVector3(StyleMaterialBindingData binding, string key)
-    {
-        if (binding.VectorValues is not null && binding.VectorValues.TryGetValue(key, out var arr) && arr.Length >= 3)
-            return new Vector3(arr[0], arr[1], arr[2]);
-        return null;
     }
 }

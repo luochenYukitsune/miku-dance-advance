@@ -34,12 +34,15 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
     private ICommand? _replaceModelCommand;
     private IReadOnlyList<EditorElementNode> _allBoneGroups = [];
     private IReadOnlyList<EditorElementNode> _allMorphGroups = [];
+    private EditorModelBrowserStatusSnapshot _statusSnapshot = EditorModelBrowserStatusSnapshot.Empty;
+    private PmxModel? _statusSnapshotModel;
 
     public EditorModelBrowserViewModel() => Observe(this, static model => model.RefreshLocalization());
 
     public ObservableCollection<EditorModelItem> Models { get; } = [];
     public IReadOnlyList<EditorElementNode> BoneGroups { get; private set; } = [];
     public IReadOnlyList<EditorElementNode> MorphGroups { get; private set; } = [];
+    public EditorModelBrowserStatusSnapshot StatusSnapshot => _statusSnapshot;
     public bool HasModels => Models.Count != 0;
     public bool NoModels => !HasModels;
     public bool HasSelectedModel => SelectedModel is not null;
@@ -264,12 +267,226 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SelectedMorphNode));
     }
 
+    /// <summary>
+    /// Applies a pure read-only draft/keyframe/IK status snapshot onto all bone and morph nodes.
+    /// When no model is selected, always resets to <see cref="EditorModelBrowserStatusSnapshot.Empty"/>.
+    /// Passing <see langword="null"/> or <see cref="EditorModelBrowserStatusSnapshot.Empty"/> with a selected model
+    /// restores its static PMX status projection. Snapshots targeting another <see cref="EditorModelItem.ObjectId"/>
+    /// or containing out-of-range bone/morph indices are ignored so foreign state never pollutes the active model.
+    /// Snapshots with a <see langword="null"/> <see cref="EditorModelBrowserStatusSnapshot.ObjectId"/> are normalized
+    /// to the currently selected model's identity.
+    /// </summary>
+    public void ApplyStatusProjection(EditorModelBrowserStatusSnapshot? snapshot)
+    {
+        if (SelectedModel is not { } selected)
+        {
+            ApplyStatusProjectionCore(EditorModelBrowserStatusSnapshot.Empty, null);
+            return;
+        }
+
+        if (snapshot is null || ReferenceEquals(snapshot, EditorModelBrowserStatusSnapshot.Empty))
+        {
+            ApplyStatusProjectionCore(CreateStaticStatusProjection(selected), selected.PmxModel);
+            return;
+        }
+
+        if ((snapshot.ObjectId is { } id && id != selected.ObjectId)
+            || HasOutOfRangeStatusIndices(snapshot, selected.PmxModel))
+        {
+            return;
+        }
+
+        var normalized = snapshot.ObjectId is null
+            ? snapshot with { ObjectId = selected.ObjectId }
+            : snapshot;
+        ApplyStatusProjectionCore(normalized, selected.PmxModel);
+    }
+
+    private void ApplyStatusProjectionCore(EditorModelBrowserStatusSnapshot? snapshot, PmxModel? snapshotModel)
+    {
+        var previousSnapshot = _statusSnapshot;
+        var previousModel = _statusSnapshotModel;
+        var nextSnapshot = snapshot ?? EditorModelBrowserStatusSnapshot.Empty;
+        var nextModel = ReferenceEquals(nextSnapshot, EditorModelBrowserStatusSnapshot.Empty) ? null : snapshotModel;
+        if (ReferenceEquals(previousSnapshot, nextSnapshot)
+            && ReferenceEquals(previousModel, nextModel)
+            && ReferenceEquals(nextSnapshot, EditorModelBrowserStatusSnapshot.Empty))
+        {
+            return;
+        }
+
+        _statusSnapshot = nextSnapshot;
+        _statusSnapshotModel = nextModel;
+        ApplyStatusesToGroups(_allBoneGroups, isBone: true);
+        ApplyStatusesToGroups(_allMorphGroups, isBone: false);
+        if (!ReferenceEquals(BoneGroups, _allBoneGroups)) ApplyGroupRollups(BoneGroups);
+        if (!ReferenceEquals(MorphGroups, _allMorphGroups)) ApplyGroupRollups(MorphGroups);
+        OnPropertyChanged(nameof(StatusSnapshot));
+    }
+
+    /// <summary>Projects current draft, keyframe, and IK status indicators from <paramref name="animation"/> without mutating it.</summary>
+    public void SyncStatusProjection(EditorAnimationViewModel? animation)
+    {
+        if (SelectedModel is not { } selected)
+        {
+            ApplyStatusProjectionCore(EditorModelBrowserStatusSnapshot.Empty, null);
+            return;
+        }
+
+        var snapshot = animation is not null
+            ? EditorModelBrowserStatusProjector.Project(animation, selected.PmxModel, selected.ObjectId)
+            : CreateStaticStatusProjection(selected);
+        ApplyStatusProjectionCore(snapshot, selected.PmxModel);
+    }
+
+    /// <summary>Locates and expands the display group containing the currently selected bone or morph.</summary>
+    public EditorBrowserLocateResult LocateSelectedTarget(bool clearSearchIfHidden = true)
+    {
+        if (HierarchyTab == 0 && SelectedBoneIndex is { } bone) return LocateBone(bone, clearSearchIfHidden);
+        if (HierarchyTab == 1 && SelectedMorphIndex is { } morph) return LocateMorph(morph, clearSearchIfHidden);
+        if (SelectedBoneIndex is { } fallbackBone) return LocateBone(fallbackBone, clearSearchIfHidden);
+        if (SelectedMorphIndex is { } fallbackMorph) return LocateMorph(fallbackMorph, clearSearchIfHidden);
+        return new(false, HierarchyTab, null, null, false);
+    }
+
+    /// <summary>Locates a bone by index, expanding its display group and optionally clearing search when filtered out.</summary>
+    public EditorBrowserLocateResult LocateBone(int index, bool clearSearchIfHidden = true)
+    {
+        if (SelectedModel is null || (uint)index >= (uint)SelectedModel.PmxModel.Bones.Count)
+            return new(false, HierarchyTab, null, null, false);
+
+        var (group, target) = FindGroupAndNode(BoneGroups, index);
+        bool needsClearSearch = target is null && !string.IsNullOrEmpty(BoneSearchText);
+        if (target is null && (!needsClearSearch || !clearSearchIfHidden))
+            return new(false, HierarchyTab, null, null, false);
+
+        bool clearedSearch = false;
+        if (needsClearSearch)
+        {
+            if (FindGroupAndNode(_allBoneGroups, index).Target is null)
+                return new(false, HierarchyTab, null, null, false);
+            BoneSearchText = "";
+            clearedSearch = true;
+            (group, target) = FindGroupAndNode(BoneGroups, index);
+        }
+        if (target is null)
+            return new(false, HierarchyTab, null, null, false);
+
+        IsHierarchyExpanded = true;
+        bool selectionChanged = false;
+        bool wasRefreshing = _refreshing;
+        _refreshing = true;
+        try
+        {
+            if (_hierarchyTab != 0)
+            {
+                HierarchyTab = 0;
+                selectionChanged = true;
+            }
+            if (_selectedBoneIndex != index)
+            {
+                SelectedBoneIndex = index;
+                selectionChanged = true;
+            }
+        }
+        finally { _refreshing = wasRefreshing; }
+
+        if (group is not null) group.IsExpanded = true;
+        if (selectionChanged && !_refreshing) SelectionChanged?.Invoke(this, EventArgs.Empty);
+        return new(true, 0, group, target, clearedSearch);
+    }
+
+    /// <summary>Locates a morph by index, expanding its display group and optionally clearing search when filtered out.</summary>
+    public EditorBrowserLocateResult LocateMorph(int index, bool clearSearchIfHidden = true)
+    {
+        if (SelectedModel is null || (uint)index >= (uint)SelectedModel.PmxModel.Morphs.Count)
+            return new(false, HierarchyTab, null, null, false);
+
+        var (group, target) = FindGroupAndNode(MorphGroups, index);
+        bool needsClearSearch = target is null && !string.IsNullOrEmpty(MorphSearchText);
+        if (target is null && (!needsClearSearch || !clearSearchIfHidden))
+            return new(false, HierarchyTab, null, null, false);
+
+        bool clearedSearch = false;
+        if (needsClearSearch)
+        {
+            if (FindGroupAndNode(_allMorphGroups, index).Target is null)
+                return new(false, HierarchyTab, null, null, false);
+            MorphSearchText = "";
+            clearedSearch = true;
+            (group, target) = FindGroupAndNode(MorphGroups, index);
+        }
+        if (target is null)
+            return new(false, HierarchyTab, null, null, false);
+
+        IsHierarchyExpanded = true;
+        bool selectionChanged = false;
+        bool wasRefreshing = _refreshing;
+        _refreshing = true;
+        try
+        {
+            if (_hierarchyTab != 1)
+            {
+                HierarchyTab = 1;
+                selectionChanged = true;
+            }
+            if (_selectedMorphIndex != index)
+            {
+                SelectedMorphIndex = index;
+                selectionChanged = true;
+            }
+        }
+        finally { _refreshing = wasRefreshing; }
+
+        if (group is not null) group.IsExpanded = true;
+        if (selectionChanged && !_refreshing) SelectionChanged?.Invoke(this, EventArgs.Empty);
+        return new(true, 1, group, target, clearedSearch);
+    }
+
     private void BuildGroups(IReadOnlyList<EditorElementNode>? previousBones = null, IReadOnlyList<EditorElementNode>? previousMorphs = null)
     {
+        bool snapshotChanged = false;
+        if (SelectedModel is null)
+        {
+            if (!ReferenceEquals(_statusSnapshot, EditorModelBrowserStatusSnapshot.Empty) || _statusSnapshotModel is not null)
+            {
+                _statusSnapshot = EditorModelBrowserStatusSnapshot.Empty;
+                _statusSnapshotModel = null;
+                snapshotChanged = true;
+            }
+        }
+        else if (_statusSnapshot.ObjectId != SelectedModel.ObjectId
+            || !ReferenceEquals(_statusSnapshotModel, SelectedModel.PmxModel)
+            || HasOutOfRangeStatusIndices(_statusSnapshot, SelectedModel.PmxModel))
+        {
+            _statusSnapshot = CreateStaticStatusProjection(SelectedModel);
+            _statusSnapshotModel = SelectedModel.PmxModel;
+            snapshotChanged = true;
+        }
         _allBoneGroups = MakeGroups(PmxDisplayTargetType.Bone, previousBones);
         _allMorphGroups = MakeGroups(PmxDisplayTargetType.Morph, previousMorphs);
+        ApplyStatusesToGroups(_allBoneGroups, isBone: true);
+        ApplyStatusesToGroups(_allMorphGroups, isBone: false);
         ApplyBoneFilter();
         ApplyMorphFilter();
+        if (snapshotChanged) OnPropertyChanged(nameof(StatusSnapshot));
+    }
+
+    private static EditorModelBrowserStatusSnapshot CreateStaticStatusProjection(EditorModelItem selected) =>
+        EditorModelBrowserStatusProjector.Project(
+            selected.PmxModel,
+            effectiveMotion: null,
+            currentFrame: 0,
+            objectId: selected.ObjectId);
+
+    private static bool HasOutOfRangeStatusIndices(EditorModelBrowserStatusSnapshot snapshot, PmxModel model)
+    {
+        if (snapshot.BoneStatuses is null || snapshot.MorphStatuses is null) return true;
+        foreach (int boneIndex in snapshot.BoneStatuses.Keys)
+            if ((uint)boneIndex >= (uint)model.Bones.Count) return true;
+        foreach (int morphIndex in snapshot.MorphStatuses.Keys)
+            if ((uint)morphIndex >= (uint)model.Morphs.Count) return true;
+        return false;
     }
 
     private IReadOnlyList<EditorElementNode> MakeGroups(PmxDisplayTargetType type, IReadOnlyList<EditorElementNode>? previous)
@@ -332,9 +549,58 @@ public sealed class EditorModelBrowserViewModel : INotifyPropertyChanged
         {
             var children = Matches(group, search) ? group.Children : group.Children.Where(item => Matches(item, search)).ToArray();
             if (children.Count > 0)
-                result.Add(EditorElementNode.Group(group.Key, group.DisplayName, group.EnglishName, children, true));
+            {
+                var filtered = EditorElementNode.Group(group.Key, group.DisplayName, group.EnglishName, children, true);
+                ApplyGroupRollup(filtered);
+                result.Add(filtered);
+            }
         }
         return result;
+    }
+
+    private void ApplyStatusesToGroups(IReadOnlyList<EditorElementNode> groups, bool isBone)
+    {
+        foreach (var group in groups)
+        {
+            foreach (var child in group.Children)
+            {
+                if (child.Index is not { } index) continue;
+                var status = isBone ? _statusSnapshot.GetBoneStatus(index) : _statusSnapshot.GetMorphStatus(index);
+                child.UpdateStatus(status);
+            }
+            ApplyGroupRollup(group);
+        }
+    }
+
+    private static void ApplyGroupRollups(IReadOnlyList<EditorElementNode> groups)
+    {
+        foreach (var group in groups) ApplyGroupRollup(group);
+    }
+
+    private static void ApplyGroupRollup(EditorElementNode group)
+    {
+        int draftCount = 0;
+        int keyframeCount = 0;
+        int ikCount = 0;
+        foreach (var child in group.Children)
+        {
+            if (child.HasDraft) draftCount++;
+            if (child.HasKeyframeAtCurrentFrame) keyframeCount++;
+            if (child.IsIkBone) ikCount++;
+        }
+        group.UpdateStatus(new EditorElementStatus(draftCount > 0, keyframeCount > 0, false, null), draftCount, keyframeCount, ikCount);
+    }
+
+    private static (EditorElementNode? Group, EditorElementNode? Target) FindGroupAndNode(IReadOnlyList<EditorElementNode> groups, int index)
+    {
+        foreach (var group in groups)
+        {
+            foreach (var child in group.Children)
+            {
+                if (child.Index == index) return (group, child);
+            }
+        }
+        return (null, null);
     }
 
     private static bool Matches(EditorElementNode item, string search) =>
@@ -403,6 +669,10 @@ public sealed record EditorModelItem(Guid ObjectId, string Name, string SourcePa
 public sealed class EditorElementNode : INotifyPropertyChanged
 {
     private bool _isExpanded;
+    private EditorElementStatus _status;
+    private int _draftChildCount;
+    private int _keyframeChildCount;
+    private int _ikChildCount;
     private EditorElementNode(string key, string name, string englishName, int? index, IReadOnlyList<EditorElementNode> children, bool expanded)
     { Key = key; DisplayName = name; EnglishName = englishName; Index = index; Children = children; _isExpanded = expanded; }
     public string Key { get; }
@@ -415,6 +685,16 @@ public sealed class EditorElementNode : INotifyPropertyChanged
     public string GroupCount => IsGroup ? Children.Count.ToString(CultureInfo.CurrentCulture) : "";
     public string ToolTip => string.IsNullOrWhiteSpace(EnglishName) || EnglishName == DisplayName
         ? DisplayName : DisplayName + "\n" + EnglishName;
+    public EditorElementStatus Status => _status;
+    public bool HasDraft => _status.HasDraft;
+    public bool HasKeyframeAtCurrentFrame => _status.HasKeyframeAtCurrentFrame;
+    public bool IsIkBone => _status.IsIkBone;
+    public bool? IsIkEnabledAtCurrentFrame => _status.IsIkEnabledAtCurrentFrame;
+    public EditorElementStatusFlags StatusFlags => _status.Flags;
+    public int DraftChildCount => _draftChildCount;
+    public int KeyframeChildCount => _keyframeChildCount;
+    public int IkChildCount => _ikChildCount;
+    public bool HasStatusIndicator => _status.HasAnyIndicator || _ikChildCount > 0;
     public bool IsExpanded
     {
         get => _isExpanded;
@@ -424,6 +704,30 @@ public sealed class EditorElementNode : INotifyPropertyChanged
             _isExpanded = value;
             PropertyChanged?.Invoke(this, new(nameof(IsExpanded)));
         }
+    }
+    internal void UpdateStatus(EditorElementStatus next, int draftChildren = 0, int keyframeChildren = 0, int ikChildren = 0)
+    {
+        var previous = _status;
+        int prevDraft = _draftChildCount, prevKey = _keyframeChildCount, prevIk = _ikChildCount;
+        bool prevAny = HasStatusIndicator;
+        if (previous == next && prevDraft == draftChildren && prevKey == keyframeChildren && prevIk == ikChildren) return;
+        _status = next;
+        _draftChildCount = draftChildren;
+        _keyframeChildCount = keyframeChildren;
+        _ikChildCount = ikChildren;
+        if (previous != next)
+        {
+            PropertyChanged?.Invoke(this, new(nameof(Status)));
+            if (previous.HasDraft != next.HasDraft) PropertyChanged?.Invoke(this, new(nameof(HasDraft)));
+            if (previous.HasKeyframeAtCurrentFrame != next.HasKeyframeAtCurrentFrame) PropertyChanged?.Invoke(this, new(nameof(HasKeyframeAtCurrentFrame)));
+            if (previous.IsIkBone != next.IsIkBone) PropertyChanged?.Invoke(this, new(nameof(IsIkBone)));
+            if (previous.IsIkEnabledAtCurrentFrame != next.IsIkEnabledAtCurrentFrame) PropertyChanged?.Invoke(this, new(nameof(IsIkEnabledAtCurrentFrame)));
+            if (previous.Flags != next.Flags) PropertyChanged?.Invoke(this, new(nameof(StatusFlags)));
+        }
+        if (prevDraft != draftChildren) PropertyChanged?.Invoke(this, new(nameof(DraftChildCount)));
+        if (prevKey != keyframeChildren) PropertyChanged?.Invoke(this, new(nameof(KeyframeChildCount)));
+        if (prevIk != ikChildren) PropertyChanged?.Invoke(this, new(nameof(IkChildCount)));
+        if (prevAny != HasStatusIndicator) PropertyChanged?.Invoke(this, new(nameof(HasStatusIndicator)));
     }
     internal static EditorElementNode Element(int index, string name, string englishName) => new("element:" + index, name, englishName, index, [], false);
     internal static EditorElementNode Group(string key, string name, string englishName, IReadOnlyList<EditorElementNode> children, bool expanded) => new(key, name, englishName, null, children, expanded);

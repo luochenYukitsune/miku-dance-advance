@@ -4,11 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Yukiori.Core;
-using Yukiori.Plugins.Contracts;
 using Yukiori.Rendering.D3D12;
 
 namespace Yukiori.ViewOutput.D3D12;
@@ -19,7 +17,7 @@ namespace Yukiori.ViewOutput.D3D12;
 public static class D3D12GeneratedMaterialRestore
 {
     // Large enough for every valid preparation, whose complete source texture table is limited to 4096 slots.
-    public const int MaxManifestBytes = 16 * 1024 * 1024;
+    public const int MaxManifestBytes = D3D12GeneratedMaterialShared.MaxManifestBytes;
     private const string ManifestMeaning = "MDA generated auxiliary data; not original game material maps";
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -36,11 +34,7 @@ public static class D3D12GeneratedMaterialRestore
     {
         ArgumentNullException.ThrowIfNull(sourceRest);
         ArgumentNullException.ThrowIfNull(profile);
-        if (manifest.Length is 0 or > MaxManifestBytes)
-            throw Invalid("Generated material manifest exceeds its byte budget or is empty.");
-        Manifest data;
-        try { data = JsonSerializer.Deserialize<Manifest>(manifest, Json) ?? throw Invalid("Missing manifest."); }
-        catch (JsonException error) { throw new InvalidDataException("Malformed generated material manifest.", error); }
+        var data = D3D12GeneratedMaterialShared.DeserializeManifest<Manifest>(manifest, Json);
         if (data.SchemaVersion is not (1 or 2) || !data.IsGenerated || data.Meaning != ManifestMeaning
             || data.ProfileStableId != profile.StableId)
             throw Invalid("Unsupported generated material schema, identity or meaning.");
@@ -52,16 +46,9 @@ public static class D3D12GeneratedMaterialRestore
         var layout = D3D12MaterialBindingLayout.Capture(sourceRest);
         layout.ValidateFingerprint(profile.LayoutFingerprint, profile.LayoutVersion);
         int firstGenerated = source.Textures.Count - 3 * data.Materials.Length;
-        if (firstGenerated < 0 || source.Textures.Count > D3D12GeneratedEndfieldMaterialPreparation.MaxPreparedTextures)
+        if (firstGenerated < 0 || source.Textures.Count > D3D12GeneratedMaterialShared.MaxPreparedTextures)
             throw Invalid("Generated outputs must be an appended, bounded source texture suffix.");
-        // An existing authored diffuse/toon/sphere slot must never become editable generated storage.
-        for (int i = 0; i < source.Materials.Count; i++)
-        {
-            var material = source.Materials[i];
-            if (material.DiffuseTexture >= firstGenerated || material.ToonTexture >= firstGenerated
-                || sourceRest.Surface.Materials[i].SphereTexture >= firstGenerated)
-                throw Invalid("Generated slots overlap original material texture inputs.");
-        }
+        D3D12GeneratedMaterialShared.EnsureNoAuthoredSlotOverlap(sourceRest, firstGenerated);
 
         var rows = profile.Materials.ToDictionary(row => row.LocalMaterialIndex);
         var sourceHashes = new Dictionary<int, string>();
@@ -99,30 +86,17 @@ public static class D3D12GeneratedMaterialRestore
             try { options.Validate(); }
             catch (ArgumentException error) { throw new InvalidDataException("Invalid generated material options.", error); }
             generatedBytes += (long)options.MapSize * options.MapSize * 12;
-            if (generatedBytes > D3D12GeneratedEndfieldMaterialPreparation.MaxGeneratedBytes)
+            if (generatedBytes > D3D12GeneratedMaterialShared.MaxGeneratedBytes)
                 throw Invalid("Generated maps exceed the aggregate pixel budget.");
-            if (row.Role != (kind == D3D12GeneratedPmxSurfaceKind.Hair
-                ? D3D12CharacterMaterialRole.Hair : D3D12CharacterMaterialRole.Body))
+            if (row.Role != D3D12GeneratedMaterialShared.ResolveRole(kind))
                 throw Invalid("Generated surface kind does not match the explicit profile role.");
-            int sourceOrdinal = source.Materials[entry.LocalMaterialIndex].DiffuseTexture;
-            if (entry.SourceSceneTextureOrdinal != sourceOrdinal || sourceOrdinal < -1 || sourceOrdinal >= firstGenerated
-                || entry.SourceUsesWhiteFallback != (sourceOrdinal == -1))
+            D3D12GeneratedMaterialShared.ValidateSourceDiffuseInput(
+                source, entry.LocalMaterialIndex, firstGenerated,
+                entry.SourceSceneTextureOrdinal, entry.SourceWidth, entry.SourceHeight,
+                requireDimensions: data.SchemaVersion == 2, entry.SourceRgbaSha256, sourceHashes,
+                out int sourceOrdinal, out int width, out int height, out string sourceHash);
+            if (entry.SourceUsesWhiteFallback != (sourceOrdinal == -1))
                 throw Invalid("Generated material source ordinal does not match its original diffuse input.");
-            if (sourceOrdinal >= 0 && source.Textures[sourceOrdinal].Kind != SceneTextureKind.Image)
-                throw Invalid("Generated material source must be an original Image.");
-            int width = sourceOrdinal < 0 ? 1 : source.Textures[sourceOrdinal].Width;
-            int height = sourceOrdinal < 0 ? 1 : source.Textures[sourceOrdinal].Height;
-            if (data.SchemaVersion == 2 && (entry.SourceWidth != width || entry.SourceHeight != height)
-                || data.SchemaVersion == 1 && (entry.SourceWidth is not null || entry.SourceHeight is not null))
-                throw Invalid("Generated material source dimensions do not match its original input.");
-            if (!sourceHashes.TryGetValue(sourceOrdinal, out string? sourceHash))
-            {
-                sourceHash = sourceOrdinal < 0 ? Convert.ToHexString(SHA256.HashData(new byte[] { 255, 255, 255, 255 }))
-                    : Convert.ToHexString(SHA256.HashData(source.Textures[sourceOrdinal].Rgba));
-                sourceHashes.Add(sourceOrdinal, sourceHash);
-            }
-            if (entry.SourceRgbaSha256 != sourceHash)
-                throw Invalid("Generated material source RGBA hash does not match the original diffuse input.");
 
             int start = firstGenerated + 3 * index;
             if (entry.Outputs is null || entry.Outputs.Length != 3)

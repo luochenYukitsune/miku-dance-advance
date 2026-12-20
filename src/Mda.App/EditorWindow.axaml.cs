@@ -36,8 +36,10 @@ public partial class EditorWindow : Window
     private (EditorPreviewCapabilities Capabilities, string RequestedAdapter, string? ObservedAdapter, int Width, int Height)? _overrideCachedCapabilities;
 
     public EditorWindow() : this(true) { }
-    public EditorWindow(bool persistPreferences) : this(persistPreferences, null) { }
+    public EditorWindow(bool persistPreferences) : this(persistPreferences, null, null) { }
     internal EditorWindow(bool persistPreferences, EditorPreferences? initialPreferences)
+        : this(persistPreferences, initialPreferences, null) { }
+    internal EditorWindow(bool persistPreferences, EditorPreferences? initialPreferences, string? workspaceLayoutPath)
     {
         _persistPreferences = persistPreferences;
         _recoveryEnabled = persistPreferences || initialPreferences is not null;
@@ -52,6 +54,7 @@ public partial class EditorWindow : Window
             if (args.Key is Key.Enter or Key.Space) { ActivateTrackLight(); args.Handled = true; }
         };
         InitializeAnimationDock();
+        InitializeWorkspaces(workspaceLayoutPath);
         this.FindControl<Expander>("MainLightSection")!.PropertyChanged += (_, args) =>
         {
             if (args.Property == Expander.IsExpandedProperty) RefreshLightingInspector();
@@ -71,6 +74,7 @@ public partial class EditorWindow : Window
         Closed += async (_, _) =>
         {
             CancelStartupPreviewMigrationProbe();
+            FlushWorkspaceLayoutSave(captureCurrent: true);
             var old = _shell;
             AttachShell(null);
             this.FindControl<EditorViewportHost>("SceneViewport")!.Dispose();
@@ -130,7 +134,15 @@ public partial class EditorWindow : Window
         viewport.SnapshotProvider = null; viewport.FrameDecorator = null; viewport.PoseInputPending = null; viewport.PlaybackAdvance = null;
         viewport.MainLightViewport = null; viewport.LightController = null; viewport.BoneController = null;
         DetachCameraController(viewport);
-        if (shell is null || _shell is null) { viewport.SetSelfShadowPose(null); _lightParentContextKey = null; RefreshDockedPluginPanelHost(); RefreshStyleRenderingHosts(); return; }
+        if (shell is null || _shell is null)
+        {
+            viewport.SetSelfShadowPose(null);
+            AttachWorkspaceShell(null);
+            _lightParentContextKey = null;
+            RefreshDockedPluginPanelHost();
+            RefreshStyleRenderingHosts();
+            return;
+        }
         shell.PluginPanels.ActiveDockedPanelContentInvalidated += OnDockedPluginPanelInvalidated;
         shell.StyleInspector.RenderingSectionsInvalidated += OnStyleRenderingSectionsInvalidated;
         shell.SceneInspector.PropertyChanged += OnDockSceneTrackChanged;
@@ -187,6 +199,7 @@ public partial class EditorWindow : Window
         if (Plugins is not null) _shell.AttachPluginService(Plugins);
         RefreshPluginUiSurfaces();
         RefreshStyleRenderingHosts();
+        AttachWorkspaceShell(_shell);
         ApplyTheme(_shell);
         RefreshViewport(this, EventArgs.Empty);
     }
@@ -199,7 +212,13 @@ public partial class EditorWindow : Window
         if (args.PropertyName is null or nameof(EditorShellViewModel.ActivityState)) RefreshActivityPresentation();
         if (args.PropertyName == nameof(EditorShellViewModel.ShowWorldGuides)) RefreshViewport(this, EventArgs.Empty);
         if (args.PropertyName == nameof(EditorShellViewModel.RightInspectorPageIndex)
-            && sender is EditorShellViewModel pageShell) OnInspectorPageChanged(pageShell);
+            && sender is EditorShellViewModel pageShell)
+        {
+            OnInspectorPageChanged(pageShell);
+            pageShell.RefreshWorkspaceModelSummary(refreshMaterials: false);
+        }
+        if (args.PropertyName == nameof(EditorShellViewModel.IsBusy))
+            _shell?.RefreshWorkspaceCommandStates();
         if (args.PropertyName == nameof(EditorShellViewModel.SceneSelectionIndex)) OnSceneSelectionIndexChanged();
         if (args.PropertyName == nameof(EditorShellViewModel.ViewportPickedLightId)) RefreshLightSelectionHandles();
         if (args.PropertyName is nameof(EditorShellViewModel.SceneSelectionIndex) or nameof(EditorShellViewModel.IsPlaying) or nameof(EditorShellViewModel.IsBusy)

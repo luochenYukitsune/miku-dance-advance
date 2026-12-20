@@ -355,13 +355,33 @@ public partial class EditorLightInspector : UserControl
         }
     }
 
-    public bool TryCommit()
+    internal Func<bool>? KeepDraftOnFocusLoss { get; set; }
+
+    internal bool TryPrepareWorkspaceSwitch()
     {
-        if (refreshing || committing || recoveryRestoreDepth != 0 || ViewModel is null) return true;
+        if (ViewModel is null) return true;
+        if (!TryReadLightingDraft(out _)) return false;
+        // A live numeric gesture recovers its starting value. End the preview but retain the edited draft.
+        if (DetachNumericPreview()) PreviewRequested?.Invoke(null);
+        return true;
+    }
+
+    private bool KeepWorkspaceDraft(RoutedEventArgs args) => args.RoutedEvent == LostFocusEvent
+        && KeepDraftOnFocusLoss?.Invoke() == true;
+
+    private bool DetachNumericPreview()
+    {
         pendingNumericBinding = null;
         bool hadNumeric = numericEdit is not null;
         numericEdit = null;
         focusedNumericDraft = null;
+        return hadNumeric;
+    }
+
+    public bool TryCommit()
+    {
+        if (refreshing || committing || recoveryRestoreDepth != 0 || ViewModel is null) return true;
+        bool hadNumeric = DetachNumericPreview();
         CancelActiveParameterEdit();
         try
         {
@@ -435,7 +455,7 @@ public partial class EditorLightInspector : UserControl
     }
     private void CommitInput(object? sender, RoutedEventArgs args)
     {
-        if (refreshing || parameterEdit is not null || groupParameterEdit is not null) return;
+        if (refreshing || parameterEdit is not null || groupParameterEdit is not null || KeepWorkspaceDraft(args)) return;
         bool hadNumeric = numericEdit is not null;
         numericEdit = null;
         focusedNumericDraft = null;
@@ -460,7 +480,11 @@ public partial class EditorLightInspector : UserControl
         }
         return false;
     }
-    private void CommitHexColor(object? sender, RoutedEventArgs args) { if (!refreshing && parameterEdit is null && recoveryRestoreDepth == 0 && sender is TextBox input) ApplyHex(input); }
+    private void CommitHexColor(object? sender, RoutedEventArgs args)
+    {
+        if (!refreshing && parameterEdit is null && recoveryRestoreDepth == 0 && sender is TextBox input && !KeepWorkspaceDraft(args))
+            ApplyHex(input);
+    }
     private void ApplyHex(TextBox input)
     {
         if (ViewModel?.SelectedLight is not { } light) return;

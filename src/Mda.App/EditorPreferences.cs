@@ -24,17 +24,7 @@ public sealed record EditorPreferences
     public const float MaxCameraSensitivity = 3.0f;
     public const float DefaultCameraSensitivity = 1.0f;
     private const int MaximumFileBytes = 512 * 1024;
-    private static readonly object StorageGate = new();
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        AllowDuplicateProperties = false,
-        RespectNullableAnnotations = true,
-        RespectRequiredConstructorParameters = true,
-        MaxDepth = 16
-    };
+    private static JsonSerializerOptions JsonOptions => EditorLocalJsonStorage.StrictJsonOptions;
 
     private readonly float _cameraOrbitSensitivity = DefaultCameraSensitivity;
     private readonly float _cameraPanSensitivity = DefaultCameraSensitivity;
@@ -615,55 +605,11 @@ public sealed record EditorPreferences
         // so opening or applying preferences never creates folders or probes with user files.
     }
 
-    private static byte[]? ReadBounded(string path)
-    {
-        lock (StorageGate)
-        {
-            try
-            {
-                using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (input.Length is < 1 or > MaximumFileBytes) throw new InvalidDataException(EditorLocalization.Text("设置文件大小超出范围。"));
-                using var buffer = new MemoryStream();
-                byte[] block = new byte[8192];
-                while (true)
-                {
-                    int read = input.Read(block, 0, Math.Min(block.Length, MaximumFileBytes + 1 - checked((int)buffer.Length)));
-                    if (read == 0) break;
-                    buffer.Write(block, 0, read);
-                    if (buffer.Length > MaximumFileBytes) throw new InvalidDataException(EditorLocalization.Text("设置文件大小超出范围。"));
-                }
-                return buffer.ToArray();
-            }
-            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
-        }
-    }
+    private static byte[]? ReadBounded(string path) => EditorLocalJsonStorage.ReadBounded(path, MaximumFileBytes);
 
-    private static void WriteAtomic(string path, byte[] bytes)
-    {
-        if (bytes.Length is < 1 or > MaximumFileBytes) throw new InvalidDataException(EditorLocalization.Text("设置文件大小超出范围。"));
-        string destination = Path.GetFullPath(path);
-        string directory = Path.GetDirectoryName(destination)!;
-        lock (StorageGate)
-        {
-            Directory.CreateDirectory(directory);
-            string temporary = Path.Combine(directory, "." + Path.GetFileName(destination) + "." + Guid.NewGuid().ToString("N") + ".tmp");
-            try
-            {
-                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                { output.Write(bytes); output.Flush(flushToDisk: true); }
-                File.Move(temporary, destination, overwrite: true);
-            }
-            finally
-            {
-                try { if (File.Exists(temporary)) File.Delete(temporary); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-        }
-    }
+    private static void WriteAtomic(string path, byte[] bytes) => EditorLocalJsonStorage.WriteAtomic(path, bytes, MaximumFileBytes);
 
-    private static bool IsStorageFailure(Exception error) => error is IOException or InvalidDataException
-        or UnauthorizedAccessException or ArgumentException or NotSupportedException or JsonException or OverflowException;
+    private static bool IsStorageFailure(Exception error) => EditorLocalJsonStorage.IsStorageFailure(error);
 
     private sealed record LocalColor(float R, float G, float B, float A);
     private sealed record LocalOutputSnapshot(int SchemaVersion, string PresetJson, string RequestPresetJson,

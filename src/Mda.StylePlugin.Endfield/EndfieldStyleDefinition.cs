@@ -7,6 +7,7 @@
 using System.Collections.ObjectModel;
 using System.Numerics;
 using Yukiori.Plugins.Contracts;
+using static Mda.StylePlugin.Internal.BuiltInStylePluginHelpers;
 
 namespace Mda.StylePlugin.Endfield;
 
@@ -77,9 +78,6 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
                 [StyleMaterialRole.Face] = new(),
                 [StyleMaterialRole.Eye] = new(),
             });
-
-    private static readonly Vector3 DefaultHeadLocalForward = new(0f, 0f, -1f);
-    private static readonly Vector3 DefaultHeadLocalUp = new(0f, 1f, 0f);
 
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> Modes = CreateMaterialModes();
     private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors = BuildStyleParameters();
@@ -166,17 +164,8 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
         if (context.Bindings is null || context.Bindings.Count == 0)
             return StyleValidationResult.Ok;
 
-        foreach (var b in context.Bindings)
-        {
-            if (b is null)
-                return Error("Material bindings cannot contain null.",
-                    "材质绑定列表不能包含空条目。",
-                    "マテリアルバインディングに null を含めることはできません。");
-            if (!string.Equals(b.StyleId, CanonicalStyleId, StringComparison.Ordinal))
-                return Error($"Binding StyleId '{b.StyleId}' does not match '{CanonicalStyleId}'.",
-                    $"绑定 StyleId “{b.StyleId}”不属于终末地风格。",
-                    $"バインディングの StyleId '{b.StyleId}' は '{CanonicalStyleId}' と一致しません。");
-        }
+        if (ValidateBindingListStyleIds(context.Bindings, CanonicalStyleId, "终末地风格") is { } listError)
+            return listError;
 
         if (!TryParseBindings(context.Bindings, out var parsed, out var parseError))
             return parseError!;
@@ -223,7 +212,7 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
     public override IReadOnlyList<StyleSceneTextureRequest> GetSceneTextureRequests(StyleMaterialBindingContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var active = FilterBindings(context.Bindings);
+        var active = FilterBindings(context.Bindings, CanonicalStyleId);
         if (active.Count == 0 || !TryParseBindings(active, out var parsed, out _))
             return Array.Empty<StyleSceneTextureRequest>();
 
@@ -280,70 +269,17 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
     public override bool RequiresSourceGeometry(StyleMaterialBindingContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var active = FilterBindings(context.Bindings);
+        var active = FilterBindings(context.Bindings, CanonicalStyleId);
         return active.Count > 0 && TryParseBindings(active, out var parsed, out _) && parsed.Matcap is not null;
     }
 
     public override StyleBoneTransformRequest? GetBoneTransformRequest(StyleMaterialBindingContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var active = FilterBindings(context.Bindings);
+        var active = FilterBindings(context.Bindings, CanonicalStyleId);
         if (active.Count == 0 || !TryParseBindings(active, out var parsed, out _) || parsed.FaceSdf is null)
             return null;
 
-        var bone = parsed.FaceSdf.BoneBinding;
-        if (bone is { Mode: StyleBoneTrackingMode.SelectedBone } && !string.IsNullOrWhiteSpace(bone.BoneName))
-        {
-            return new StyleBoneTransformRequest(
-                bone.BoneName.Trim(),
-                bone.LocalForward ?? DefaultHeadLocalForward,
-                bone.LocalUp ?? DefaultHeadLocalUp);
-        }
-
-        return null;
+        return TryCreateSelectedBoneRequest(parsed.FaceSdf.BoneBinding);
     }
-
-    private static List<StyleMaterialBindingData> FilterBindings(IReadOnlyList<StyleMaterialBindingData>? bindings)
-    {
-        var result = new List<StyleMaterialBindingData>();
-        if (bindings is null) return result;
-        foreach (var b in bindings)
-        {
-            if (b is not null && string.Equals(b.StyleId, CanonicalStyleId, StringComparison.Ordinal))
-                result.Add(b);
-        }
-        return result;
-    }
-
-    private static StyleTextureEncoding ParseColorEncoding(string value, out bool isBgr)
-    {
-        isBgr = value is "LinearBgr" or "SrgbBgr";
-        return value is "SrgbRgb" or "Srgb" or "SrgbBgr"
-            ? StyleTextureEncoding.SrgbColor
-            : StyleTextureEncoding.Linear;
-    }
-
-    private static bool TryOrthonormalize(Vector3 rawForward, Vector3 rawRight, out Vector3 forward, out Vector3 right)
-    {
-        forward = default;
-        right = default;
-        if (!IsFinite(rawForward) || !IsFinite(rawRight))
-            return false;
-        float fLen2 = rawForward.LengthSquared(), rLen2 = rawRight.LengthSquared();
-        if (!float.IsFinite(fLen2) || !float.IsFinite(rLen2) || fLen2 < 1e-12f || rLen2 < 1e-12f)
-            return false;
-        forward = Vector3.Normalize(rawForward);
-        var projectedRight = Vector3.Normalize(rawRight);
-        projectedRight -= forward * Vector3.Dot(forward, projectedRight);
-        float pLen2 = projectedRight.LengthSquared();
-        if (!float.IsFinite(pLen2) || pLen2 < 1e-8f)
-            return false;
-        right = Vector3.Normalize(projectedRight);
-        return true;
-    }
-
-    private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
-
-    private static StyleValidationResult Error(string en, string zhCn, string ja) =>
-        StyleValidationResult.Error(LocalizedText.From(en, zhCn: zhCn, en: en, ja: ja));
 }

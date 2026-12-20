@@ -2330,5 +2330,22 @@
   "Mda.Text.FileDrop.Hint.ImportModels": "Release to import {0} model file(s)",
   "Mda.Text.FileDrop.Hint.ImportMotions": "Release to import {0} motion/pose file(s)",
   "Mda.Text.Vpd.EncodingTitle": "Choose VPD file encoding",
-  "Mda.Text.Vpd.EncodingPrompt": "The encoding changes how pose records map to bones or morphs. Check the match counts and examples before choosing.\nUTF-8 matches {0} bones and {1} morphs. {2}\nCP932 matches {3} bones and {4} morphs. {5}"
+  "Mda.Text.Vpd.EncodingPrompt": "The encoding changes how pose records map to bones or morphs. Check the match counts and examples before choosing.\nUTF-8 matches {0} bones and {1} morphs. {2}\nCP932 matches {3} bones and {4} morphs. {5}",
+  "Mda.Text.Workspace.SwitcherName": "Workspace mode",
+  "Mda.Text.Workspace.Menu": "Workspace",
+  "Mda.Text.Workspace.Animation": "Animation",
+  "Mda.Text.Workspace.AnimationTip": "Animation workspace: shows the timeline, bottom animation dock, and compact outline",
+  "Mda.Text.Workspace.ModelEditing": "Model",
+  "Mda.Text.Workspace.ModelEditingTip": "Model editing workspace: widens the right inspection and editing dock and collapses the timeline by default",
+  "Mda.Text.Workspace.SceneAndRendering": "Scene & Render",
+  "Mda.Text.Workspace.SceneAndRenderingTip": "Scene & rendering workspace: focuses on style, materials, and lighting review with the bottom dock collapsed by default",
+  "Mda.Text.Workspace.ResetCurrentLayout": "Reset Current Workspace Layout",
+  "Mda.Text.Workspace.LayoutReadFailed": "Could not read the local layout settings. Restored the default workspace layout without modifying the original file.",
+  "Mda.Text.Workspace.ModelEditing.Header": "Model Editing Dock",
+  "Mda.Text.Workspace.ModelEditing.Description": "Inspect the selected character's structure, materials, and rig settings here; asset editing panels dock in this space.",
+  "Mda.Text.Workspace.ModelEditing.NoModel": "Import or select a model to inspect its structure and material summary.",
+  "Mda.Text.Workspace.ModelEditing.SummaryFormat": "Bones {0} · Morphs {1} · Materials {2}",
+  "Mda.Text.Workspace.ModelEditing.ToggleTimeline": "Toggle Timeline for Pose Check",
+  "Mda.Text.Workspace.ModelEditing.MaterialsHeader": "Material Summary",
+  "Mda.Text.Workspace.ModelEditing.QuickActions": "Model & Rig Actions"
 }

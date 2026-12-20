@@ -6,6 +6,7 @@
 
 using System.Numerics;
 using Yukiori.Plugins.Contracts;
+using static Mda.StylePlugin.Internal.BuiltInStylePluginHelpers;
 
 namespace Mda.StylePlugin.Endfield;
 
@@ -43,7 +44,7 @@ public sealed partial class EndfieldStyleDefinition
                 "FaceSDF 偏移量必须为有限值且位于 [-2, 2]。",
                 "FaceSDF オフセットは [-2, 2] の範囲の有限値である必要があります。");
 
-        return ValidateBoneBinding(face.BoneBinding);
+        return ValidateExplicitFaceBoneBinding(face.BoneBinding);
     }
 
     private static StyleValidationResult ValidateHair(StyleMaterialValidationContext context, ParsedHair hair)
@@ -108,7 +109,7 @@ public sealed partial class EndfieldStyleDefinition
                 "终末地 MatCap 的法线、P 或 MatCap 贴图槽位超出范围。",
                 "エンドフィールド MatCap の法線・P・MatCap テクスチャスロットが範囲外です。");
 
-        if (m.MatcapEncoding is not ("LinearRgb" or "SrgbRgb" or "Srgb" or "LinearBgr" or "SrgbBgr"))
+        if (!IsSupportedMatcapEncoding(m.MatcapEncoding))
             return Error($"Unsupported MatCap encoding '{m.MatcapEncoding}'.",
                 $"不支持的 MatCap 编码“{m.MatcapEncoding}”。",
                 $"未対応の MatCap エンコーディング '{m.MatcapEncoding}' です。");
@@ -289,7 +290,7 @@ public sealed partial class EndfieldStyleDefinition
                 "BaseImage 输入仅支持 'Uniform' 或 'Texture' 模式。",
                 "BaseImage 入力は 'Uniform' または 'Texture' モードのみサポートします。");
 
-        if (b.BaseEncoding is not ("LinearRgb" or "SrgbRgb" or "Srgb" or "LinearBgr" or "SrgbBgr"))
+        if (!IsSupportedMatcapEncoding(b.BaseEncoding))
             return Error($"Unsupported BaseImage encoding '{b.BaseEncoding}'.",
                 $"不支持的 BaseImage 编码“{b.BaseEncoding}”。",
                 $"未対応の BaseImage エンコーディング '{b.BaseEncoding}' です。");
@@ -423,57 +424,6 @@ public sealed partial class EndfieldStyleDefinition
         double shadow = Math.Max(1.0, Math.Max(Magnitude(b.ModelColor), Magnitude(b.ShadowColor)));
         double shadowFactor = Math.Clamp((double)b.ShadowStrength, 0.0, 1.0);
         return contrasted * Magnitude(b.ColorMultiplier) * detail * ((1.0 - shadowFactor) + shadowFactor * shadow);
-    }
-
-    private static StyleValidationResult ValidateBoneBinding(StyleBoneAxisBinding? bone)
-    {
-        if (bone is null)
-            return Error("FaceSDF requires an explicit FixedWorld or SelectedBone BoneBinding.",
-                "FaceSDF 需要显式指定 FixedWorld 或 SelectedBone 骨骼轴向绑定。",
-                "FaceSDF には FixedWorld または SelectedBone のボーン軸バインディングが必要です。");
-
-        if (bone.Mode == StyleBoneTrackingMode.FixedWorld)
-        {
-            if (bone.FixedWorldForward is not { } fwd || bone.FixedWorldRight is not { } right)
-                return Error("FixedWorld FaceSDF requires FixedWorldForward and FixedWorldRight vectors.",
-                    "固定世界坐标模式的 FaceSDF 需要提供前向与右向向量。",
-                    "FixedWorld モードの FaceSDF には前方および右方向ベクトルが必要です。");
-            if (!TryOrthonormalize(fwd, right, out _, out _))
-                return Error("FixedWorld FaceSDF head axes must be finite, nonzero, and non-parallel.",
-                    "FaceSDF 固定世界头部轴向必须为有限、非零且不平行的向量。",
-                    "FixedWorld FaceSDF の頭部軸は有限・非ゼロかつ非平行である必要があります。");
-            return StyleValidationResult.Ok;
-        }
-
-        if (bone.Mode == StyleBoneTrackingMode.SelectedBone)
-        {
-            if (string.IsNullOrWhiteSpace(bone.BoneName))
-                return Error("SelectedBone FaceSDF requires a non-empty BoneName.",
-                    "骨骼追踪模式的 FaceSDF 需要提供非空骨骼名称。",
-                    "SelectedBone モードの FaceSDF には空でないボーン名が必要です。");
-            var localFwd = bone.LocalForward ?? DefaultHeadLocalForward;
-            var localUp = bone.LocalUp ?? DefaultHeadLocalUp;
-            if (!IsValidDirectionPair(localFwd, localUp))
-                return Error("SelectedBone FaceSDF local forward and up axes must be finite, nonzero, and non-parallel.",
-                    "FaceSDF 本地骨骼前向与上向轴必须为有限、非零且不平行的向量。",
-                    "SelectedBone FaceSDF のローカル前方・上方向軸は有限・非ゼロかつ非平行である必要があります。");
-            return StyleValidationResult.Ok;
-        }
-
-        return Error($"Unknown FaceSDF bone tracking mode '{bone.Mode}'.",
-            $"未知的 FaceSDF 骨骼追踪模式“{bone.Mode}”。",
-            $"不明な FaceSDF ボーントラッキングモード '{bone.Mode}' です。");
-    }
-
-    private static bool IsValidDirectionPair(Vector3 a, Vector3 b)
-    {
-        if (!IsFinite(a) || !IsFinite(b))
-            return false;
-        float al2 = a.LengthSquared(), bl2 = b.LengthSquared();
-        if (!float.IsFinite(al2) || !float.IsFinite(bl2) || al2 < 1e-12f || bl2 < 1e-12f)
-            return false;
-        var cross = Vector3.Cross(Vector3.Normalize(a), Vector3.Normalize(b));
-        return float.IsFinite(cross.LengthSquared()) && cross.LengthSquared() >= 1e-8f;
     }
 
     private static bool InRange(Vector3 v, float min, float max)

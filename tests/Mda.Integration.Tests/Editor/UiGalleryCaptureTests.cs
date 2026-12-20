@@ -173,6 +173,34 @@ public sealed class UiGalleryCaptureTests : IAsyncDisposable
                         }
                         return Task.FromResult<Window>(window);
                     });
+                // 三种任务工作空间（默认尺寸 1480×940 与最小安全尺寸 1100×720）；离屏视口保持挂起空白，仅验 UI 排版与三语。
+                foreach (var (mode, slug) in new[]
+                         {
+                             (EditorWorkspaceMode.Animation, "animation"),
+                             (EditorWorkspaceMode.ModelEditing, "model"),
+                             (EditorWorkspaceMode.SceneAndRendering, "scene")
+                         })
+                {
+                    foreach (var (w, h, suffix) in new[] { (1480d, 940d, ""), (1100d, 720d, "-1100") })
+                    {
+                        await Shot($"01-main-ws-{slug}{suffix}", _ =>
+                        {
+                            var window = new EditorWindow(false, new EditorPreferences { Language = language }) { RequestedThemeVariant = variant, Width = w, Height = h };
+                            var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+                            viewport.IsSuspended = true;
+                            var shell = new EditorShellViewModel();
+                            shell.Workspace.PackageCacheDirectory = Path.Combine(scratch, $"ws-{theme}-{slug}{suffix}");
+                            shell.AttachPluginService(pluginService);
+                            window.DataContext = shell;
+                            shell.SelectedThemeIndex = light ? 1 : 0;
+                            window.Show();
+                            Guid leadId = PopulateCreatorProject(shell.Workspace, corpus, pluginService);
+                            shell.RefreshWorkspace(leadId);
+                            shell.RequestWorkspaceMode(mode);
+                            return Task.FromResult<Window>(window);
+                        });
+                    }
+                }
                 await Shot("02-startup", _ => Task.FromResult<Window>(new EditorStartupWindow()));
                 await Shot("03-render-engine", _ => Task.FromResult(EditorRenderEngineSelectionUiProbe.CreateWindow(language, !light, 520, 440)));
                 await Shot("04-preferences", _ => Task.FromResult<Window>(new EditorPreferencesWindow(new EditorPreferences())));

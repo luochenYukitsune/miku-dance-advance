@@ -39,7 +39,7 @@ public partial class EditorWindow
         if (shell.InspectorPage == page) return true;
         if (shell.InspectorPage == EditorInspectorPage.Lighting && !TryCommitInlineLighting()) return false;
         shell.ShowInspectorPage(page);
-        return true;
+        return page != EditorInspectorPage.Lighting || shell.IsLightingPage;
     }
 
     /// <summary>Tab entry. The control is bound one-way: validation runs while the current page is still
@@ -126,10 +126,13 @@ public partial class EditorWindow
             }
             else if (leavingLighting)
             {
-                shell.ViewportPickedLightId = null;
                 lightController?.CancelDrag();
                 lightController?.SetParameterPreview(null);
-                if (shell.SceneSelectionIndex == 2) shell.SceneSelectionIndex = -1;
+                if (!shell.IsModelEditingWorkspace)
+                {
+                    shell.ViewportPickedLightId = null;
+                    if (shell.IsLightInspector) shell.SceneSelectionIndex = -1;
+                }
             }
             shell.RefreshInspectorPages();
             ApplyInspectorPagePresentation(shell);
@@ -363,7 +366,7 @@ public partial class EditorWindow
 
     private void MaterialListDoubleTapped(object? sender, TappedEventArgs args)
     {
-        if (_shell is not { IsBusy: false } shell || !shell.MaterialInspector.CanEdit) return;
+        if (_shell is not { IsBusy: false, SupportsModernLightingWorkspace: true } shell || !shell.MaterialInspector.CanEdit) return;
         if (args.Source is Visual source
             && (source.FindAncestorOfType<Button>() is not null
                 || source.FindAncestorOfType<ScrollBar>() is not null))
