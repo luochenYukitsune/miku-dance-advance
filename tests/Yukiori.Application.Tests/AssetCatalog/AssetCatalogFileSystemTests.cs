@@ -179,8 +179,8 @@ public sealed class AssetCatalogFileSystemTests
     {
         using var ws = new TempCatalogWorkspace("fs-dangling");
 
-        // A-BLK-1: Dangling reparse point (both File.Exists == false AND Directory.Exists == false)
-        // MUST still be detected and rejected without creating directories or lock files.
+        // A-BLK-1: Simulate a reparse point even when neither existence probe sees the entry.
+        // It must be rejected without creating directories or lock files.
         string danglingLink = ws.SubPath("dangling-link");
         string danglingLock = ws.SubPath("dangling-catalog", AssetCatalogFileSystem.CatalogLockFileName);
         Assert.False(Directory.Exists(danglingLink));
@@ -221,22 +221,35 @@ public sealed class AssetCatalogFileSystemTests
         Assert.Throws<AssetCatalogSecurityException>(() =>
             AssetCatalogFileSystem.AcquireCatalogWriteLock(Path.Combine(liveLink, "sub_lock"), TimeSpan.FromMilliseconds(100), cancellationToken: TestContext.Current.CancellationToken, fileAttributeReader: reader));
         Assert.False(Directory.Exists(Path.Combine(liveLink, "sub_lock")));
+    }
 
-        // When OS permits unprivileged file symlinks (POSIX or Windows Developer Mode), also verify real OS dangling symlink detection.
+    [Fact]
+    public void Group02_DanglingFileSymbolicLinkIsRejected()
+    {
+        using var ws = new TempCatalogWorkspace("fs-dangling-link");
         string osDanglingLink = ws.SubPath("os-dangling.link");
         string vanishedFileTarget = ws.SubPath("vanished-target.lock");
+        const int privilegeNotHeld = unchecked((int)0x80070522); // HRESULT_FROM_WIN32(ERROR_PRIVILEGE_NOT_HELD)
         try
         {
             File.CreateSymbolicLink(osDanglingLink, vanishedFileTarget);
-            Assert.False(File.Exists(osDanglingLink));
-            Assert.False(Directory.Exists(osDanglingLink));
-            Assert.True(AssetCatalogFileSystem.IsReparsePoint(osDanglingLink));
-            Assert.Throws<AssetCatalogSecurityException>(() => AssetCatalogFileSystem.EnsureNoReparsePoints(osDanglingLink));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (IOException ex) when (OperatingSystem.IsWindows() && ex.HResult == privilegeNotHeld)
         {
-            // Unprivileged OS symlink creation unavailable on this host; additive reparse-point probe coverage above verified the exact code path.
+            Assert.Skip("Windows denied file symbolic link creation (ERROR_PRIVILEGE_NOT_HELD).");
         }
+
+        // Windows can report File.Exists for the link entry even when its target is absent.
+        Assert.Throws<FileNotFoundException>(() => File.GetAttributes(vanishedFileTarget));
+        Assert.Equal(vanishedFileTarget, new FileInfo(osDanglingLink).LinkTarget);
+        Assert.Equal(FileAttributes.ReparsePoint,
+            File.GetAttributes(osDanglingLink) & (FileAttributes.ReparsePoint | FileAttributes.Directory));
+        Assert.False(Directory.Exists(osDanglingLink));
+        Assert.True(AssetCatalogFileSystem.IsReparsePoint(osDanglingLink));
+        var rejection = Assert.Throws<AssetCatalogSecurityException>(() =>
+            AssetCatalogFileSystem.EnsureNoReparsePoints(osDanglingLink));
+        Assert.Equal(osDanglingLink, rejection.RejectedPath);
+        Assert.Null(rejection.InnerException);
     }
 
     [Fact]
