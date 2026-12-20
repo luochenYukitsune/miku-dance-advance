@@ -5,7 +5,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #requires -Version 7.0
-# Exercise only check, plan, audit and audit-witness. No sampler, clock or machine load queries.
+# Real check and offline records only. Never invoke a sampler or inspect machine load.
+param([switch]$WithSlotPreview)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $dotnet = if ($env:MDA_DOTNET_EXE) { $env:MDA_DOTNET_EXE } else { (Get-Command dotnet -CommandType Application).Source }
@@ -15,6 +16,7 @@ if (!$env:ModernCacheRoot -or ![IO.Path]::IsPathFullyQualified($env:ModernCacheR
 $probe = Join-Path $env:ModernCacheRoot 'seek-cpu/SeekCpu.dll'
 $dir = Join-Path $env:ModernCacheRoot ("schedule-test-" + [guid]::NewGuid().ToString('N'))
 [void](New-Item -Path $dir -ItemType Directory)
+$logs = $dir
 $check = & $dotnet $probe check
 if ($LASTEXITCODE) { throw 'Cannot prepare check fixture.' }
 $passed = [Collections.Generic.List[string]]::new()
@@ -26,8 +28,8 @@ function Write-Records($name, $records) {
     (Get-FileHash -LiteralPath $path).Hash
 }
 
-function Invoke-Case($name, $expected, $arguments) {
-    $lines = @(& $dotnet $probe @arguments 2> "$dir/$name.stderr")
+function Invoke-Case($name, $expected, $arguments, $tool = $probe) {
+    $lines = @(& $dotnet $tool @arguments 2> "$logs/$name.stderr")
     if ($LASTEXITCODE -ne $expected -or $lines.Count -ne [int]($expected -eq 0)) {
         throw "$name expected exit $expected, got $LASTEXITCODE and $($lines.Count) lines"
     }
@@ -169,4 +171,74 @@ $header.processors--
 $sample.run.rows[-1] = @{ stage = 'advance'; x = 16 }
 $entries[11].raw = Write-Records "$token.jsonl" @($header, $sample)
 Invoke-Case 'wrong-pose' 1 ($cmd + (Write-Records 'abba.jsonl' $entries[4..11]))
+
+if ($WithSlotPreview) {
+    $driver = Join-Path $env:ModernCacheRoot 'check-witness/CheckWitness.dll'
+    $inventory = Invoke-Case 'inventory' 0 @('slot-image') $driver
+    if ($inventory.files.images.Count -ne 12 -or $inventory.files.config.path -cne
+        [IO.Path]::ChangeExtension($probe, '.runtimeconfig.json')) { throw 'Inventory' }
+
+    # Isolate synthetic authorizations from both the audit fixtures and any real batch.
+    $dir = (New-Item -Path "$dir/preview" -ItemType Directory).FullName
+    $plan.a = $inventory.image
+    $digest = Write-Records 'plan.json' $plan
+    $sequence = Invoke-Case 'preview-order' 0 @('plan', $dir)
+    $preview = @('preview-slot', $dir, $batch, $digest)
+    $permit = @{ purpose = 'preview-slot'; batch = $batch; plan = $digest; slot = $sequence.slots[0]
+                 inventory = $inventory.inventory; reference = $plan.reference; before = 'quiet'
+                 exclusive = $true; drained = $true; previous = $null; aaDecision = $null }
+    function Test-Preview($case, $index, $approval, $rc = 1) {
+        $pin = Write-Records "$index.approval.json" $approval
+        $result = Invoke-Case $case $rc ($preview + @($index, $pin)) $driver
+        if (!$rc -and ($result.preview -ne $true -or $result.slot.index -ne $index -or
+            ($result.command -join '|') -cne "$probe|sample|single|1" -or
+            ($result.PSObject.Properties.Name -join ',') -cne 'preview,slot,command')) { throw $case }
+    }
+
+    Invoke-Case 'no-explicit-flag' 2 @('capture-slot', $dir, $batch, $digest, 0, $digest) $driver
+    Invoke-Case 'preview-missing' 1 ($preview + @(0, $digest)) $driver
+    Test-Preview 'preview-first' 0 $permit 0
+    Invoke-Case 'preview-wrong-pin' 1 ($preview + @(0, $digest)) $driver
+    foreach ($key in 'purpose','batch','plan','slot','inventory','reference','before','exclusive','drained','previous','aaDecision') {
+        $bad = $permit.Clone()
+        $bad[$key] = @{ purpose = 'capture-slot'; batch = 'E' * 32; plan = $wa; slot = $sequence.slots[1]
+                       inventory = $wb; reference = $digest; before = 'unknown'; exclusive = $false
+                       drained = $false; previous = $wa; aaDecision = $aa }[$key]
+        Test-Preview "preview-$key" 0 $bad
+    }
+    if (@(Get-ChildItem -LiteralPath $dir -Force).Count -ne 2) { throw 'Preview wrote files' }
+
+    $permit.slot = $sequence.slots[1]
+    Test-Preview 'no-predecessor' 1 $permit
+    $event = @{ batch = $batch; plan = $digest; observed = $sequence.slots[0]; token = $entries[0].token }
+    $end = $events[1].Clone()
+    $prior = @{ launch = $event; pid = 1; args = @($probe) + $sequence.sampleArgs; approval = $digest
+                aaDecision = $null; end = $end; stderr = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]@()))
+                witness = Write-Records 'aa.witness.jsonl' @($event, $end) }
+    $permit.previous = Write-Records '0.process.json' $prior
+    Test-Preview 'preview-next' 1 $permit 0
+    $null = Write-Records 'aa.witness.jsonl' @($event)
+    Test-Preview 'preview-truncated' 1 $permit
+    $end.exit = 1
+    $prior.witness = Write-Records 'aa.witness.jsonl' @($event, $end)
+    $permit.previous = Write-Records '0.process.json' $prior
+    Test-Preview 'preview-failed' 1 $permit
+    $permit.slot = $sequence.slots[4]
+    $prefix = foreach ($j in 0..3) {
+        @{ batch = $batch; plan = $digest; observed = $sequence.slots[$j]; token = $entries[$j].token }
+        $events[2 * $j + 1]
+    }
+    $prior.launch = $prefix[6]
+    $prior.end = $prefix[7]
+    $prior.witness = Write-Records 'aa.witness.jsonl' $prefix
+    $permit.previous = Write-Records '3.process.json' $prior
+    Test-Preview 'preview-uncalibrated' 4 $permit
+    $permit.aaDecision = $aa
+    Test-Preview 'preview-transition' 4 $permit 0
+    $null = Write-Records 'aa.witness.jsonl' $prefix[0..6]
+    Test-Preview 'preview-changed-aa' 4 $permit
+    $permit.slot = $sequence.slots[5]
+    Test-Preview 'preview-wrong-image' 5 $permit
+    if ((Get-Content "$logs/preview-wrong-image.stderr" -Raw).Trim() -cne 'Wrong image or inventory.') { throw 'Image gate' }
+}
 [ordered]@{ passed = $passed.Count; failed = 0; skipped = 0; cases = $passed } | ConvertTo-Json -Compress

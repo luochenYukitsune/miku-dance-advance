@@ -16,7 +16,7 @@ using System.Text;
 using System.Text.Json;
 
 // Separate executable and child startup hook. No command, executable or output path comes from the plan.
-internal static class CheckWitness
+internal static partial class CheckWitness
 {
     private static readonly string Tool = typeof(CheckWitness).Assembly.Location;
     private static readonly string Root = Path.GetDirectoryName(Tool)!;
@@ -88,15 +88,21 @@ internal static class CheckWitness
 
     private static Plan Inventory(string batch, string expected)
     {
-        Require(Hex(expected, 64) && Path.GetFileNameWithoutExtension(Host) == "dotnet" &&
-            !Tool.Contains(Path.PathSeparator) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_STARTUP_HOOKS")),
-            "Expected a clean dotnet host and a pinned stdout digest.");
-        string directory = Path.GetDirectoryName(Probe)!;
-        Require(new DirectoryInfo(directory).LinkTarget == null && Directory.GetFileSystemEntries(directory).Length == 13, "Expected a clean probe directory.");
-        var images = Required.Concat(["ICSharpCode.SharpZipLib", "Yukiori.Physics.Bullet"]).Select(PlannedImage).ToArray();
+        Require(Hex(expected, 64), "Expected a pinned stdout digest.");
+        var images = ProbeImages();
         return new(batch, ["check", "check"], expected, Inspect(Host), Inspect(Tool),
             Inspect(Path.ChangeExtension(Tool, ".runtimeconfig.json")),
             Inspect(Path.ChangeExtension(Probe, ".runtimeconfig.json")), images);
+    }
+
+    private static Image[] ProbeImages()
+    {
+        Require(Path.GetFileNameWithoutExtension(Host) == "dotnet" &&
+            !Tool.Contains(Path.PathSeparator) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_STARTUP_HOOKS")),
+            "Expected a clean dotnet host.");
+        string directory = Path.GetDirectoryName(Probe)!;
+        Require(new DirectoryInfo(directory).LinkTarget == null && Directory.GetFileSystemEntries(directory).Length == 13, "Expected a clean probe directory.");
+        return Required.Concat(["ICSharpCode.SharpZipLib", "Yukiori.Physics.Bullet"]).Select(PlannedImage).ToArray();
     }
 
     private static Image LoadedImage(Assembly assembly)
@@ -158,6 +164,24 @@ internal static class CheckWitness
         Require(Hash(loaded) == row.Loaded && loaded.SequenceEqual(Encode(expected)), "Child identity mismatch.");
     }
 
+    private sealed record ProcessResult(int Pid, byte[] Stdout, byte[] Stderr, int Exit);
+
+    private static ProcessResult RunProbe(ProcessStartInfo start, Action<int> started)
+    {
+        using var output = new MemoryStream();
+        using var error = new MemoryStream();
+        using var child = Process.Start(start) ?? throw new InvalidOperationException("Start failed.");
+        var stdout = child.StandardOutput.BaseStream.CopyToAsync(output);
+        var stderr = child.StandardError.BaseStream.CopyToAsync(error);
+        try { started(child.Id); }
+        finally
+        {
+            child.WaitForExit();
+            System.Threading.Tasks.Task.WaitAll(stdout, stderr);
+        }
+        return new(child.Id, output.ToArray(), error.ToArray(), child.ExitCode);
+    }
+
     private static object Capture(string directory, Plan plan, string digest)
     {
         Require(Directory.GetFileSystemEntries(directory).Length == 1, "Batch already used.");
@@ -173,23 +197,15 @@ internal static class CheckWitness
             };
             start.Environment["DOTNET_STARTUP_HOOKS"] = Tool;
             start.Environment["SEEK_CHECK_LAUNCH"] = JsonSerializer.Serialize(context, Json);
-            using var output = new MemoryStream();
-            using var error = new MemoryStream();
-            using var child = Process.Start(start) ?? throw new InvalidOperationException("Start failed.");
-            var launch = context with { Pid = child.Id };
-            var stdout = child.StandardOutput.BaseStream.CopyToAsync(output);
-            var stderr = child.StandardError.BaseStream.CopyToAsync(error);
-            try { Append(witness, launch); }
-            finally
+            var launch = context;
+            var result = RunProbe(start, pid =>
             {
-                child.WaitForExit();
-                System.Threading.Tasks.Task.WaitAll(stdout, stderr);
-            }
+                launch = context with { Pid = pid };
+                Append(witness, launch);
+            });
             string loaded = File.Exists(Sidecar(launch)) ? Hash(File.ReadAllBytes(Sidecar(launch))) : "";
-            var raw = output.ToArray();
-            var diagnostics = error.ToArray();
-            Append(witness, Completion(launch.Token, raw, diagnostics, child.ExitCode, loaded));
-            var row = new Receipt(launch, raw, diagnostics, child.ExitCode, loaded);
+            Append(witness, Completion(launch.Token, result.Stdout, result.Stderr, result.Exit, loaded));
+            var row = new Receipt(launch, result.Stdout, result.Stderr, result.Exit, loaded);
             Append(receipt, row);
             Check(plan, row);
         }
@@ -224,6 +240,7 @@ internal static class CheckWitness
 
     public static int Main(string[] args)
     {
+        if (args is ["slot-image" or "preview-slot" or "capture-slot", ..]) return RunSlot(args);
         if (args is not (["plan" or "capture", _, _] or ["verify", _, _, _, _]))
         {
             Console.Error.WriteLine("CheckWitness plan <batch> <expected-stdout-sha> | capture <batch> <plan-sha> | verify <batch> <plan-sha> <witness-sha> <receipt-sha>");

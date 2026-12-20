@@ -11,27 +11,12 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 // Offline only. A receipt alone cannot attest to which launch produced a stream.
-internal static class Schedule
+internal static partial class Schedule
 {
-    private sealed record Plan(string Cell, string Reference, string A, string B, string Thermal,
-        string Route, string Stage, string Metric, int Count, long Hz, int Aa, int Abba);
-    private sealed record Slot(int Index, int Block, string Kind, string SlotId, string Image);
     private sealed record Entry(Slot Observed, string Plan, string Token, string Raw, int Exit,
         string Thermal, string Reference, string Before, string After, bool Exclusive, bool Drained, string State);
-    private sealed record Launch(string Batch, string Plan, Slot Observed, string Token);
-    private sealed record Completion(string Batch, string Token, string Stdout, int Exit);
-
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        RespectRequiredConstructorParameters = true,
-        RespectNullableAnnotations = true,
-        AllowDuplicateProperties = false
-    };
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     public static int Run(string[] args)
@@ -45,16 +30,13 @@ internal static class Schedule
         }
 
         string folder = args[1];
-        byte[] bytes = File.ReadAllBytes(Path.Combine(folder, "plan.json"));
-        string digest = Convert.ToHexString(SHA256.HashData(bytes));
-        var plan = JsonSerializer.Deserialize<Plan>(bytes, Json) ?? throw new InvalidDataException("Missing plan.");
-        Validate(plan);
+        var (plan, digest) = ReadPlan(folder);
         if (args[0] == "plan")
         {
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 plan = digest,
-                sampleArgs = new[] { "sample", plan.Route, plan.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+                sampleArgs = SampleArgs(plan),
                 slots = Slots(plan, true).Concat(Slots(plan, false))
             }, Json));
             return 0;
@@ -80,32 +62,6 @@ internal static class Schedule
             ? JsonSerializer.Serialize(new { batch, aa, aaWitness, abba, abbaWitness, report }, Json)
             : JsonSerializer.Serialize(report, Json));
         return 0;
-    }
-
-    private static bool Hex(string value, int length) =>
-        value.Length == length && value.All(char.IsAsciiHexDigitUpper);
-
-    private static void Validate(Plan p)
-    {
-        if (!Hex(p.A, 64) || !Hex(p.B, 64) || p.A == p.B || !Hex(p.Cell, 64) || !Hex(p.Reference, 64) ||
-            p.Thermal != "process-hot" || p.Count <= 0 || p.Hz <= 0 ||
-            p.Aa <= 0 || p.Abba <= 0 || (long)p.Aa + p.Abba > int.MaxValue / 4 ||
-            (p.Route, p.Stage) is not (("project", "project.seek") or ("single", "single.seek" or "single.stabilize")) ||
-            p.Metric is not ("meanMs" or "maxMs" or "p50Ms" or "p95Ms" or "p99Ms"))
-            throw new InvalidDataException("Invalid process-hot comparison plan.");
-    }
-
-    private static IEnumerable<Slot> Slots(Plan p, bool calibration)
-    {
-        string[] names = ["A1", "B1", "B2", "A2"];
-        int first = calibration ? 0 : p.Aa;
-        int end = calibration ? p.Aa : p.Aa + p.Abba;
-        for (int block = first; block < end; block++)
-        for (int i = 0; i < names.Length; i++)
-        {
-            string image = calibration || i is 0 or 3 ? p.A : p.B;
-            yield return new Slot(4 * block + i, block, calibration ? "AA" : "ABBA", names[i], image);
-        }
     }
 
     private sealed class Audit(string folder, Plan plan, string digest, string? batch)

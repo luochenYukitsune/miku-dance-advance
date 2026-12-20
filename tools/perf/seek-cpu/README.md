@@ -23,7 +23,7 @@ if ($LASTEXITCODE) { throw 'Check failed' }
 
 ## 独立记录两次非计时 check
 
-需要逐进程来源时，显式运行 `& ./tools/perf/seek-cpu/Build.ps1 -WithCheckWitness`。它另编一个只启动固定 `SeekCpu.dll check` 的程序，兼作子进程加载观察器。运行条件为可信的同一 dotnet、原位不变的独占缓存、没有其他启动钩子。每批固定两个顺序槽，前一进程退出、双流读完且核对成功才会启动下一进程。这里不做采样或计时，不能作为 A/A、ABBA 或 `audit-witness` 的输入。
+需要逐进程来源时，显式运行 `& ./tools/perf/seek-cpu/Build.ps1 -WithCheckWitness`。它另编独立驱动。本节的 `capture` 只启动固定 `SeekCpu.dll check`，驱动兼作此路径的子进程加载观察器。运行条件为可信的同一 dotnet、原位不变的独占缓存、没有其他启动钩子。每批固定两个顺序槽，前一进程退出、双流读完且核对成功才会启动下一进程。这里不做采样或计时，不能作为 A/A、ABBA 或 `audit-witness` 的输入。
 
 按以下三步分别运行。每一步都要求退出码 0。批号是外部登记的一次性 32 位大写十六进制字符串。所有摘要都是原件字节的大写 SHA-256。
 
@@ -182,9 +182,29 @@ if ($LASTEXITCODE) { throw 'Invalid series' }
 
 参数形状错误返回 2，文件、数据或校验失败返回 1，任一失败都不能使用部分输出。成功返回 0，每槽仅取一个进程指标（毫秒），按块列四值、两半差 B1−A1、B2−A2 及其平均 d。AA 单列，不能并入版本差。检查两半方向、首尾漂移和噪声，零分母只报绝对差。一块对照仅查流程，探索建议至少两块。另报各块 d 的中位数和范围、各侧进程中位数和四分位距，按预登记护栏判断。工具不签发性能结论。
 
+## 独立启动端逐槽见证
+
+上面的可选驱动还提供三个独立入口。它们不改变 `check`、`plan`、`sample` 或审计格式。默认构建不生成驱动。先按上节完成资格核验，确定可信宿主、专用目录和不可变的两套构建。用 `dotnet $driver slot-image` 分别导出清单，保留在本地。计划 A、B 各取对应的 `image`（按输出顺序的 12 库及探针配置的文件名与 SHA-256 清单摘要）。`inventory` 另绑定本槽的原位路径、版本、宿主、驱动及配置。仅换目录不能产生 B。摘要不同也不能证明单因素或实载一致。
+
+独立记录方在批目录中提供 `<index>.approval.json`（UTF-8 无 BOM，字段均必填），在目录外固定其原件摘要。批号、计划与许可三者分别从外部记录取值。
+
+|字段|要求|
+|---|---|
+|`purpose`、`batch`、`plan`、`slot`|分别为 `preview-slot` 或 `capture-slot`、批号、计划摘要和完整槽对象|
+|`inventory`、`reference`|本槽驱动的原位清单摘要与已批准的空闲参考摘要|
+|`before`、`exclusive`、`drained`|外部确认本槽前安静、独占且已排空，分别为 `"quiet"`、`true`、`true`|
+|`previous`|第 0 槽为 null，之后为独立确认的紧前槽 `process` 摘要，跨阶段不断链|
+|`aaDecision`|校准期为 null，对照期为同一份独立校准通过记录的摘要。该记录需绑定本批、计划、已封 AA 回执、见证和判读|
+
+只读预演用 `dotnet $driver preview-slot $folder $batch $planSha $index $approvalSha`。它核计划、许可、实物和前序绑定，只返回 `preview`、`slot`、`command`，不启动子进程或产生见证。预演许可不能用于正式启动。`Test-Schedule.ps1 -WithSlotPreview` 增测预演和合成前序，不启动采样。
+
+仅当独立批准本次真实采样时，使用新许可和单独的 `dotnet $driver capture-slot $folder $batch $planSha $index $approvalSha --run-approved-sample`。每次只启动同一宿主、相邻探针及计划推导的参数，不装子进程钩子。批目录内互斥，按同一进程句柄收原始双流和退出，写上述两行见证及 `<index>.process.json`。成功返回标记、PID、进程记录摘要 `process` 和本阶段截至此槽的见证摘要 `witness`。独立持有人须立即保存原件与摘要，核实进程、双流、退出、全程现场和槽后排空，再出回执及下一槽许可。阶段最后的 `witness` 供 `audit-witness` 核对。启动或写入异常、子进程失败、空输出或非空诊断都应停批保留现场，禁止覆盖重试。
+
+驱动只核对外部声明和紧前槽绑定，不签发许可、回执或合格结论。目录锁不能保证全机独占，摘要不能证明外部记录真实、无共同替换或全局唯一。先用非计时入口另核实载，正式槽只查启动前实物，不在计时进程内观测加载或新增诊断。独立记录方还须把关环境、跨目录串行、存储不变及完整证据链。
+
 ## 可选热进程采样
 
-仅在安静环境中全局严格串行运行。每次选一条路径，例如 `dotnet $probe sample project 30` 或 `dotnet $probe sample single 30`。末项是正整数样本数，示例不代表统计门槛。记录提交、CPU、供电、系统与运行时。首行是四组检查。再丢弃一次完整带计时预热，随后每轮用全新会话、无计数转发器，输出一行 JSON。以下为对照计划中已获准的单槽示例。用 PowerShell 7.4+ 保留原生 stdout 字节。先将 `$probe` 指向本槽已核映像，`$hz` 沿用已核计划。保存退出记录后，任何失败立即停止。
+仅在安静环境中全局严格串行运行。每次选一条路径，例如 `dotnet $probe sample project 30` 或 `dotnet $probe sample single 30`。末项是正整数样本数，示例不代表统计门槛。记录提交、CPU、供电、系统与运行时。首行是四组检查。再丢弃一次完整带计时预热，随后每轮用全新会话、无计数转发器，输出一行 JSON。以下仅演示直接调用与报告，缺少逐槽见证，不能单独送入正式对照。用 PowerShell 7.4+ 保留原生 stdout 字节。先将 `$probe` 指向本槽已核映像，`$hz` 沿用已核计划。保存退出记录后，任何失败立即停止。
 
 ```powershell
 $sampleArgs = ($sequence | ConvertFrom-Json).sampleArgs
