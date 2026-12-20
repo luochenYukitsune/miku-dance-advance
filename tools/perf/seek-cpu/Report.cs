@@ -29,7 +29,7 @@ internal static class Report
         return 0;
     }
 
-    internal static JsonElement Read(TextReader input, string route, int count, long frequency, JsonElement expectedChecks, int warmup = 0)
+    internal static JsonElement Read(TextReader input, string route, int count, long frequency, JsonElement expectedChecks, int warmup = 0, int tail = 0)
     {
         using var headerLine = ReadLine(input, 0);
         var header = headerLine.RootElement;
@@ -77,13 +77,14 @@ internal static class Report
         if (input.ReadLine() != null) throw new InvalidDataException("Extra sample data.");
 
         // Validate every row, including the predeclared warm-up prefix. Plain report keeps it.
+        seek.RemoveRange(count - tail, tail);
         seek.RemoveRange(0, warmup);
         stabilize?.RemoveRange(0, warmup);
         var series = new List<object> { Summarize(route == "project" ? "project.seek" : "single.seek", seek, frequency) };
         if (stabilize != null) series.Add(Summarize("single.stabilize", stabilize, frequency));
         return JsonSerializer.SerializeToElement(new
         {
-            route, count = count - warmup, frequency, percentile = "Hyndman-Fan type 7", header, series
+            route, count = count - warmup - tail, frequency, percentile = "Hyndman-Fan type 7", header, series
         });
     }
 

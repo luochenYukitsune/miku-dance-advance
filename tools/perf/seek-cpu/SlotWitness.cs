@@ -80,7 +80,7 @@ internal static partial class CheckWitness
 
             object result = preview
                 ? new { preview, slot, command }
-                : CaptureSlot(folder, record, path, previous, permit, args[5], command, plan.B == null);
+                : CaptureSlot(folder, record, path, previous, permit, args[5], command, plan);
             Console.WriteLine(JsonSerializer.Serialize(result, Json));
             return 0;
         }
@@ -111,7 +111,8 @@ internal static partial class CheckWitness
             Hex(prior.Launch.Token, 32) && prior.Pid > 0 && Hex(prior.Approval, 64) &&
             prior.Args.Length == 4 && prior.Args.Skip(1).SequenceEqual(Schedule.SampleArgs(plan)) &&
             Hex(prior.Witness, 64) && Hex(prior.End.Stdout, 64) &&
-            prior.End == new Schedule.Completion(permit.Batch, prior.Launch.Token, prior.End.Stdout, 0) &&
+            prior.End == new Schedule.Completion(permit.Batch, prior.Launch.Token, prior.End.Stdout, 0,
+                plan.PhaseRows == 0 ? null : Inspect(Path.Combine(folder, prior.Launch.Token + ".exposure.json")).Sha256) &&
             prior.Stderr == Hash([]) && prior.End.Stdout != Hash([]), "Incomplete or failed predecessor.");
         if (slot.Kind == permit.Slot.Kind)
         {
@@ -123,8 +124,9 @@ internal static partial class CheckWitness
     }
 
     private static object CaptureSlot(string folder, string record, string path, string? previous,
-        Approval permit, string approval, string[] command, bool calibrationOnly)
+        Approval permit, string approval, string[] command, Schedule.Plan plan)
     {
+        bool calibrationOnly = plan.B == null;
         using var process = NewFile(record);
         using var witness = previous == null ? NewFile(path) :
             new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
@@ -139,6 +141,9 @@ internal static partial class CheckWitness
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         foreach (var arg in command) start.ArgumentList.Add(arg);
+        start.Environment.Remove(PhaseEvidence.PhaseVariable);
+        if (plan.PhaseRows > 0)
+            start.Environment[PhaseEvidence.PhaseVariable] = plan.PhaseRows.ToString(CultureInfo.InvariantCulture);
         if (calibrationOnly)
         {
             start.WorkingDirectory = folder;
@@ -157,7 +162,15 @@ internal static partial class CheckWitness
         });
         stdout.Write(result.Stdout);
         stderr.Write(result.Stderr);
-        var end = new Schedule.Completion(permit.Batch, token, Hash(result.Stdout), result.Exit);
+        string? exposure = null;
+        if (plan.PhaseRows > 0 && result.Exit == 0)
+        {
+            byte[] sidecar = File.ReadAllBytes(Path.Combine(folder, token + ".exposure.json"));
+            var phase = PhaseEvidence.Read(sidecar, token, plan.Count, plan.PhaseRows, plan.Hz);
+            Require(phase.Pid == result.Pid, "Exposure process mismatch.");
+            exposure = Hash(sidecar);
+        }
+        var end = new Schedule.Completion(permit.Batch, token, Hash(result.Stdout), result.Exit, exposure);
         Append(witness, end);
         string prefix = Seal(witness);
         Append(process, new ProcessRecord(launch, result.Pid, command, approval, permit.AaDecision,

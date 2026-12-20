@@ -296,4 +296,49 @@ function Test-Calibration($name, $rc) {
 Test-Calibration 'only-audit' 0
 $lines[0].run.rows[-2].seekTicks = -1
 Test-Calibration 'only-invalid-warmup' 1
+# Only the middle half-open interval contributes. All seven rows and the sidecar remain required.
+$only.phaseRows = 2
+$null = Write-Records 'plan.json' $only
+Invoke-Case 'phase-count' 1 @('plan',$dir)
+$only.count = $header.samples = 7
+$pin = Write-Records 'plan.json' $only
+$order = Invoke-Case 'phase-plan' 0 @('plan',$dir)
+$lines = foreach ($i in 0..6) {
+    $row = @{ stage = 'sample'; seekTicks = @(900,500,500,2,6,500,500)[$i] }
+    $rows = $pose[0..($pose.Length - 2)] + @($row, $pose[-1])
+    @{ i = $i; frequency = 2000; run = @{ route = 'project'; traced = $false; rows = $rows } }
+}
+$ledger = foreach ($i in 0..3) {
+    $entry = $entries[$i].Clone()
+    $entry.observed = $order.slots[$i]
+    $entry.plan = $pin
+    $entry.raw = Write-Records "$($entry.token).jsonl" (@($header) + $lines)
+    $entry
+}
+$points = foreach ($n in 1,3,5,7) {
+    @{next=$n;before=$n;after=$n;time=$n;idle=$n;kernel=$n;user=$n;processKernel=0;processUser=$n}
+}
+function Test-Phases($name,$rc) {
+    $stream = foreach ($e in $ledger) {
+        @{ batch = $batch; plan = $pin; observed = $e.observed; token = $e.token }
+        $side = @{token=$e.token;pid=1;created=1;hz=2000;processors=2;points=$points}
+        $hash = Write-Records "$($e.token).exposure.json" $side
+        if ($name -eq 'phase-hash') { $hash = $pin }
+        @{ batch = $batch; token = $e.token; stdout = $e.raw; exit = 0; exposure = $hash }
+    }
+    $receipt = Write-Records 'aa.jsonl' $ledger
+    $witness = Write-Records 'aa.witness.jsonl' $stream
+    $cal = Invoke-Case $name $rc @('audit-witness',$dir,$pin,$batch,$receipt,$witness)
+    if (!$rc -and ($cal.measured -ne 2 -or ($cal.report.blocks[0].values -join ',') -cne '2,2,2,2')) {
+        throw 'Phase selection'
+    }
+}
+Test-Phases 'phase-window' 0
+Test-Phases 'phase-hash' 1
+$points[2].next++
+Test-Phases 'phase-shift' 1
+$points[2].next--
+$lines[-1].run.rows[-2].seekTicks = -1
+$ledger[0].raw = Write-Records "$($ledger[0].token).jsonl" (@($header) + $lines)
+Test-Phases 'phase-invalid-tail' 1
 [ordered]@{ passed = $passed.Count; failed = 0; skipped = 0; cases = $passed } | ConvertTo-Json -Compress

@@ -28,7 +28,7 @@ try {
         $witness = Join-Path $env:ModernCacheRoot 'check-witness'
         [void][IO.Directory]::CreateDirectory($witness)
         Copy-Item "$runtime/Yukiori.Physics.Runtime.runtimeconfig.json" -Destination "$witness/CheckWitness.runtimeconfig.json"
-        & $dotnet $compiler -noconfig -nostdlib -nologo -optimize+ -nullable:enable -warnaserror -target:exe "-out:$witness/CheckWitness.dll" @references CheckWitness.cs SlotWitness.cs ProbeIdentity.cs SchedulePlan.cs
+        & $dotnet $compiler -noconfig -nostdlib -nologo -optimize+ -nullable:enable -warnaserror -target:exe "-out:$witness/CheckWitness.dll" @references CheckWitness.cs SlotWitness.cs ProbeIdentity.cs PhaseEvidence.cs SchedulePlan.cs
         if ($LASTEXITCODE) { throw 'Check witness compilation failed.' }
     }
     $libraries = 'Yukiori.Core','Yukiori.Animation','Yukiori.Formats','Yukiori.Application',
@@ -40,7 +40,7 @@ try {
         $references += "-r:$out/$name.dll"
     }
     Copy-Item -LiteralPath "$runtime/Yukiori.Physics.Runtime.runtimeconfig.json" -Destination "$out/SeekCpu.runtimeconfig.json"
-    & $dotnet $compiler -noconfig -nostdlib -nologo -optimize+ -nullable:enable -warnaserror -target:exe "-out:$out/SeekCpu.dll" @references Ball.cs Observed.cs SeekCpu.cs Report.cs ProbeIdentity.cs SchedulePlan.cs Schedule.cs Pose.cs Pair.cs Playback.cs Pendulum.cs Joint.cs Load.cs Open.cs Scrub.cs ExportCpu.cs LongRun.cs
+    & $dotnet $compiler -noconfig -nostdlib -nologo -optimize+ -nullable:enable -warnaserror -target:exe "-out:$out/SeekCpu.dll" @references Ball.cs Observed.cs SeekCpu.cs Report.cs ProbeIdentity.cs PhaseEvidence.cs SchedulePlan.cs Schedule.cs Pose.cs Pair.cs Playback.cs Pendulum.cs Joint.cs Load.cs Open.cs Scrub.cs ExportCpu.cs LongRun.cs
     if ($LASTEXITCODE) { throw 'SeekCpu compilation failed.' }
 }
 finally { Pop-Location }

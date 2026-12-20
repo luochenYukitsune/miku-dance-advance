@@ -283,11 +283,15 @@ internal sealed partial class SeekCpu
 
         string selected = args[1];
         _ = new SeekCpu(false, true).Run(selected); // Discard one complete instrumented sequence.
+        var phases = PhaseEvidence.Recorder.Start(count);
         for (int i = 0; i < count; i++)
         {
+            phases?.Boundary(i);
             var run = new SeekCpu(false, true).Run(selected);
             Console.WriteLine(JsonSerializer.Serialize(new { i, frequency = Stopwatch.Frequency, run }));
         }
+        phases?.Boundary(count);
+        phases?.Save();
         ProbeIdentity.RecordSlot();
         return 0;
     }

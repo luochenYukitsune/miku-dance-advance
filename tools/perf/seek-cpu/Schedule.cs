@@ -65,7 +65,7 @@ internal static partial class Schedule
         {
             Console.WriteLine(JsonSerializer.Serialize(new
             {
-                batch, aa, aaWitness, calibrationOnly = true, plan.Warmup, measured = plan.Count - plan.Warmup, report
+                batch, aa, aaWitness, calibrationOnly = true, plan.Warmup, measured = plan.Measured, report
             }, Json));
             return 0;
         }
@@ -116,20 +116,27 @@ internal static partial class Schedule
             if (witness?.ReadLine() != null) throw new InvalidDataException($"Extra witness event in {phase}.");
         }
 
-        private static void VerifyPair(TextReader witness, string batchId, Slot slot, Entry entry)
+        private void VerifyPair(TextReader witness, string batchId, Slot slot, Entry entry)
         {
             // Require a completed launch before the next slot. Distinct launches can emit identical bytes.
             var launch = JsonSerializer.Deserialize<Launch>(witness.ReadLine() ?? "null", Json);
             var completion = JsonSerializer.Deserialize<Completion>(witness.ReadLine() ?? "null", Json);
+            string? exposure = null;
+            if (plan.PhaseRows > 0)
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(folder, entry.Token + ".exposure.json"));
+                exposure = Convert.ToHexString(SHA256.HashData(bytes));
+                PhaseEvidence.Read(bytes, entry.Token, plan.Count, plan.PhaseRows, plan.Hz);
+            }
             if (launch != new Launch(batchId, entry.Plan, slot, entry.Token) ||
-                completion != new Completion(batchId, entry.Token, entry.Raw, entry.Exit))
+                completion != new Completion(batchId, entry.Token, entry.Raw, entry.Exit, exposure))
                 throw new InvalidDataException($"Witness mismatch at slot {slot.Index}.");
         }
 
         private double ReadMetric(Entry entry)
         {
             using var raw = Open(entry.Token + ".jsonl", entry.Raw);
-            var report = Report.Read(raw, plan.Route, plan.Count, plan.Hz, checks, plan.Warmup);
+            var report = Report.Read(raw, plan.Route, plan.Count, plan.Hz, checks, plan.Skip, plan.PhaseRows);
             var current = report.GetProperty("header");
             header ??= current;
             if (!JsonElement.DeepEquals(header.Value, current))

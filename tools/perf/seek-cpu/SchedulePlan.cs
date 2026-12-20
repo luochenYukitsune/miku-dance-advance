@@ -16,12 +16,17 @@ using System.Text.Json.Serialization;
 internal static partial class Schedule
 {
     internal sealed record Plan(string Cell, string Reference, string A, string? B, string Thermal,
-        string Route, string Stage, string Metric, int Count, long Hz, int Aa, int Abba, int Warmup = 0);
+        string Route, string Stage, string Metric, int Count, long Hz, int Aa, int Abba, int Warmup = 0, int PhaseRows = 0)
+    {
+        internal int Skip => Warmup + PhaseRows;
+        internal int Measured => Count - Skip - PhaseRows;
+    }
     internal sealed record Slot(int Index, int Block, string Kind, string SlotId, string Image);
     internal sealed record Launch(string Batch, string Plan, Slot Observed, string Token);
-    internal sealed record Completion(string Batch, string Token, string Stdout, int Exit);
+    internal sealed record Completion(string Batch, string Token, string Stdout, int Exit,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Exposure = null);
 
-    private static readonly JsonSerializerOptions Json = new()
+    internal static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -48,7 +53,9 @@ internal static partial class Schedule
     private static void Validate(Plan p)
     {
         bool arms = p.B == null ? p.Abba == 0 : p.Abba > 0 && Hex(p.B, 64) && p.A != p.B;
-        if (!arms || p.Warmup < 0 || p.Warmup >= p.Count || (p.B != null && p.Warmup != 0) ||
+        bool phases = p.PhaseRows == 0 || (p.B == null && p.PhaseRows > 0 && p.Warmup > 0 &&
+            p.Count == (long)p.Warmup + 3L * p.PhaseRows && p.Route == "project" && p.Metric == "p50Ms");
+        if (!phases || !arms || p.Warmup < 0 || p.Warmup >= p.Count || (p.B != null && p.Warmup != 0) ||
             !Hex(p.A, 64) || !Hex(p.Cell, 64) || !Hex(p.Reference, 64) ||
             p.Thermal != "process-hot" || p.Count <= 0 || p.Hz <= 0 ||
             p.Aa <= 0 || (long)p.Aa + p.Abba > int.MaxValue / 4 ||
