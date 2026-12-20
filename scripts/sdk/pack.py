@@ -324,6 +324,8 @@ def copy_sample(kit, plugin):
         source = HERE / "sample" / (file + ".cs")
         shutil.copyfile(source, kit / "sample" / source.name)
     if plugin:
+        for name in ("NotesPlugin.cs", "notes.json"):
+            shutil.copyfile(HERE / "sample" / name, kit / "sample" / name)
         for name in ("HelloPlugin.cs", "mda-plugin.json"):
             shutil.copyfile(REPO / "examples/Mda.HelloPlugin" / name, kit / "sample" / name)
 

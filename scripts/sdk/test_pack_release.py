@@ -359,7 +359,7 @@ def stage_sample_kit(kit, *, plugin=False):
     (kit / "Host.cs").write_text("// host\n", encoding="utf-8")
     sources = {name for names in verify.SOURCE.values() for name in names}
     for name in sources:
-        if name == "HelloPlugin" and not plugin:
+        if name in ("HelloPlugin", "NotesPlugin") and not plugin:
             continue
         (sample / f"{name}.cs").write_text(f"// {name}\n", encoding="utf-8")
 
@@ -394,6 +394,7 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
                         ("Bullet", {"Yukiori.Application": release_version, "Yukiori.Physics.Bullet": release_version}),
                         ("Plugin", {"Yukiori.Plugins": release_version}),
                         (verify.HELLO, {"Yukiori.Plugins.Contracts": release_version}),
+                        (verify.NOTES, {"Yukiori.Plugins.Contracts": release_version}),
                     ):
                         csproj, direct = verify.project(base / "proj" / profile, profile, versions=versions)
                         self.assertEqual(direct, expected_refs)
@@ -412,6 +413,7 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
                     ("Cpu", {"Yukiori.Application": "1.0.0"}),
                     ("Plugin", {"Yukiori.Plugins": "1.0.0"}),
                     (verify.HELLO, {"Yukiori.Plugins.Contracts": "3.0.0"}),
+                    (verify.NOTES, {"Yukiori.Plugins.Contracts": "3.0.0"}),
                 ):
                     csproj, direct = verify.project(base / "proj" / profile, profile, versions=None)
                     self.assertEqual(direct, expected_refs)

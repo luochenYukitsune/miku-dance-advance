@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "sample.notes",
+  "name": "Notes",
+  "version": "1.0.0",
+  "entryAssembly": "Sample.Notes.dll",
+  "entryType": "Sample.Notes.NotesPlugin",
+  "apiVersion": 3,
+  "minimumHostVersion": "0.1.0",
+  "dependencies": [],
+  "capabilities": ["editor.commands", "storage.project"]
+}
