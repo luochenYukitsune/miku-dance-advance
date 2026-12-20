@@ -83,4 +83,56 @@ Assert-Span 'separate classes' @($lo,$run,$hi) $true
 Assert-Span 'run spread' @($lo,$run,$hi,@{kind='run';pct=31.99}) $false
 Assert-Span 'post run' @(@{kind='idle';pct=13.74},@{kind='idle';pct=6.44},$run,@{kind='idle';pct=24.87}) $false
 Assert-Span 'full prefix' @($lo,$run,$hi,@{kind='run';pct=32.01},@{kind='idle';pct=26}) $false
-@{passed=8+$bad.Count; failed=0; skipped=0; rejected=@($bad.Keys)} | ConvertTo-Json -Compress
+
+# 37,500,000 ticks over two processors: the individual ratios are repeating decimals.
+function Exact-Point($ticks, $busy) {
+    @{time=100000000L+$ticks; qpc=$ticks; hz=10000000; processors=2
+      kernel=2L*$ticks; user=0; idle=2L*$ticks-$busy
+      runner=(Worker 1 10 0); receiver=(Worker 2 20 0)}
+}
+$edges = 0
+foreach ($key in 'kernel','time') {
+    $limit = if ($key -eq 'kernel') { 750000 } else { 375000 }
+    foreach ($sign in -1,1) {
+        foreach ($step in -1,0,1) {
+            $w = @{kind='idle'; left=(Exact-Point 0 0); right=(Exact-Point 18750000 26406250)}
+            $w.right[$key] += $sign*($limit+$step)
+            $actual = & $measure -Windows @($w)
+            $expected = if ($step -le 0) { 'accounted' } else { 'unknown' }
+            if ($actual.state -cne $expected) { throw "$key $sign $step" }
+            $edges++
+        }
+    }
+}
+foreach ($factor in 1,2,100000) {
+    foreach ($reverse in $true,$false) {
+        foreach ($offset in -1,0,1) {
+            $lo = @{ticks=18750000L; busy=26406250L}
+            $hi = @{ticks=18750000L*$factor; busy=30156250L*$factor+$offset}
+            if ($reverse) { $lo,$hi = $hi,$lo }
+            $middle = Exact-Point $lo.ticks $lo.busy
+            $end = Exact-Point ($lo.ticks+$hi.ticks) ($lo.busy+$hi.busy)
+            $actual = & $measure -Windows @(
+                @{kind='idle'; left=(Exact-Point 0 0); right=$middle}
+                @{kind='idle'; left=$middle; right=$end}
+            )
+            if ($actual.Count -ne 2 -or $actual[-1].withinSpan -ne ($offset -le 0) -or
+                [math]::Sign($actual[-1].spanPoints-10) -ne $offset) { throw "ratio $factor $reverse $offset" }
+            $edges++
+        }
+    }
+}
+# The same non-terminating percentages across two complete driver/child pairs.
+$prev = Exact-Point 0 0
+$running = foreach ($charge in 26406250,30156250) {
+    $n = $prev.qpc + 18750000
+    $next = Exact-Point $n (2*$prev.qpc - $prev.idle + $charge + 1250000)
+    @{kind='run'; left=$prev; right=$next
+      driver=(Worker 3 ($prev.time+1) 312500 ($next.time-1))
+      child=(Worker 4 ($prev.time+2) 937500 ($next.time-2))}
+    $prev = $next
+}
+$actual = & $measure -Windows $running
+if ($actual.Count -ne 2 -or !$actual[-1].withinSpan -or $actual[-1].spanPoints -ne 10) { throw 'run limit' }
+
+@{passed=9+$bad.Count+$edges; failed=0; skipped=0; rejected=@($bad.Keys)} | ConvertTo-Json -Compress

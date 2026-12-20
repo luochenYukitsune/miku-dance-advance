@@ -29,11 +29,17 @@ function Get-Delta($a, $b) {
     $delta
 }
 
+# Compare 100 ns counts to the QPC ratio before any time conversion.
+function Test-TimeBase([bigint]$ticks, [bigint]$hz, [bigint]$expected) {
+    [bigint]::Abs($ticks * $hz - $expected) * 100 -le $expected * 2
+}
+
 try {
     $fields = @('time','qpc','hz','processors','idle','kernel','user')
     $last = $null
     $ranges = @{}
     $maxSpanPoints = 10
+    $scale = [bigint]::Pow(10, 26)
     $withinSpan = $true
     $results = foreach ($w in $Windows) {
         $a, $b = $w.left, $w.right
@@ -53,9 +59,9 @@ try {
         # Windows kernel includes idle. All CPU counters and FILETIMEs are in 100 ns units.
         $capacity = ([decimal]$b.kernel - $a.kernel) + ($b.user - $a.user)
         $elapsed = ($b.qpc - $a.qpc) / [double]$a.hz
-        $expected = $elapsed * 1e7
-        if ([math]::Abs($capacity / $a.processors / $expected - 1) -gt 0.02 -or
-            [math]::Abs(($b.time - $a.time) / $expected - 1) -gt 0.02) { throw 'Inconsistent time bases' }
+        $expected = ([bigint]$b.qpc - $a.qpc) * 10000000
+        if (!(Test-TimeBase $capacity $a.hz ($expected * $a.processors)) -or
+            !(Test-TimeBase ($b.time - $a.time) $a.hz $expected)) { throw 'Inconsistent time bases' }
         $busy = $capacity - ($b.idle - $a.idle)
         $runner = Get-Delta $a.runner $b.runner
         $receiver = Get-Delta $a.receiver $b.receiver
@@ -75,19 +81,22 @@ try {
         $other = $busy - $driver - $child - $runner - $receiver
         if ($other -lt 0) { throw 'CPU overdraw' }
         # Running and idle windows keep separate ranges. A later reading cannot cure a failed prefix.
-        $pct = 100 * $other / $capacity
-        if (!$ranges.ContainsKey($w.kind)) { $ranges[$w.kind] = @{low=$pct; high=$pct} }
+        $ratio = @{n=[bigint]$other; d=[bigint]$capacity}
+        if (!$ranges.ContainsKey($w.kind)) { $ranges[$w.kind] = @{low=$ratio; high=$ratio} }
         $range = $ranges[$w.kind]
-        $range.low = [Math]::Min($range.low, $pct)
-        $range.high = [Math]::Max($range.high, $pct)
-        $span = $range.high - $range.low
-        $withinSpan = $withinSpan -and $span -le $maxSpanPoints
+        if ($ratio.n * $range.low.d -lt $range.low.n * $ratio.d) { $range.low = $ratio }
+        if ($ratio.n * $range.high.d -gt $range.high.n * $ratio.d) { $range.high = $ratio }
+        $num = ($range.high.n * $range.low.d - $range.low.n * $range.high.d) * 100
+        $den = $range.high.d * $range.low.d
+        $withinSpan = $withinSpan -and $num -le $den * $maxSpanPoints
+        # Round the difference once for display, upward so an excess never prints as the limit.
+        $span = [decimal][bigint]::Divide($num * $scale + $den - 1, $den) / [decimal]$scale
         $last = $b
         [pscustomobject]@{
             state='accounted'; kind=$w.kind; elapsed=$elapsed; capacitySeconds=$capacity/1e7
             totalPct=100*$busy/$capacity; childSeconds=$child/1e7; driverSeconds=$driver/1e7
             runnerSeconds=$runner/1e7; receiverSeconds=$receiver/1e7; helperSeconds=($runner+$receiver)/1e7
-            residualPct=$pct; spanPoints=$span; withinSpan=$withinSpan
+            residualPct=100*$other/$capacity; spanPoints=$span; withinSpan=$withinSpan
         }
     }
     $results
