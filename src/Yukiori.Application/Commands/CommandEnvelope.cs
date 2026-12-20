@@ -201,7 +201,10 @@ public sealed class CommandEnvelope
     public string CommandName { get; }
     public string CallerId { get; }
     public CommandScopeSet Scopes { get; }
-    public string? DocumentId { get; }
+    // Reconnection must constrain a new execution without changing the original request hash.
+    internal string? ExplicitDocumentId { get; }
+    internal string? RetryDocumentId { get; init; }
+    public string? DocumentId => ExplicitDocumentId ?? RetryDocumentId;
     public long? ExpectedRevision { get; }
     public string PayloadJson { get; }
     public DateTimeOffset IssuedAtUtc { get; }
@@ -222,7 +225,7 @@ public sealed class CommandEnvelope
         CommandName = commandName ?? string.Empty;
         CallerId = callerId ?? string.Empty;
         Scopes = scopes ?? CommandScopeSet.Empty;
-        DocumentId = documentId;
+        ExplicitDocumentId = documentId;
         ExpectedRevision = expectedRevision;
         PayloadJson = payloadJson ?? "{}";
         IssuedAtUtc = issuedAtUtc ?? DateTimeOffset.UtcNow;
