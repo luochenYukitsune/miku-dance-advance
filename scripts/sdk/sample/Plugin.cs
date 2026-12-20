@@ -4,7 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
+using System.Text.Json;
 using Yukiori.Plugins;
 using Yukiori.Plugins.Contracts;
 
@@ -39,5 +41,81 @@ internal static class Example
         if (!disabled.Succeeded || !unloading || manager.Extensions.GetExtensions<IPluginCommand>(capability).Any())
             throw new InvalidOperationException("Plugin unload or command withdrawal failed.");
         Console.WriteLine("PASS hello-enable-execute-disable");
+        await CheckNotesAsync(root);
+    }
+
+    private const string Notes = "sample.notes";
+
+    private static async Task CheckNotesAsync(string root)
+    {
+        var backend = new InMemoryPluginProjectStorageBackend();
+        List<string> events = [];
+        ScopedPluginProjectStorage? granted = null;
+        await using var manager = new PluginManager(new(new(0, 1, 21), 3, "en"),
+            [new(PluginCapabilities.EditorCommands, typeof(IPluginCommand)), new(PluginCapabilities.StorageProject)],
+            [new(typeof(IPluginProjectStorage), [PluginCapabilities.StorageProject],
+                scope => granted = new ScopedPluginProjectStorage(backend, scope.PluginId))],
+            entry => events.Add(entry.Message));
+        var scan = await manager.RefreshAsync([root]);
+        if (!scan.Succeeded || granted != null || events.Count != 0 ||
+            manager.Plugins.Single(p => p.Id == Notes).State != PluginState.Disabled)
+            throw new InvalidOperationException(scan.Diagnostic ?? "Discovery should not start Notes.");
+
+        foreach (int api in new[] { 1, 2 })
+        {
+            var declaredId = $"legacy-{api}";
+            var rejected = manager.Plugins.Single(p => Path.GetFileName(p.Directory) == declaredId);
+            if (rejected.State != PluginState.Incompatible ||
+                rejected.Diagnostic?.Contains($"Unsupported plugin apiVersion {api}.") != true ||
+                !rejected.Diagnostic.Contains("recompile the plugin for API 3") ||
+                (await manager.EnableAsync(declaredId)).Succeeded)
+                throw new InvalidOperationException($"Missing API {api} rejection or migration advice.");
+        }
+        Console.WriteLine("PASS legacy-manifests-rejected");
+
+        var context = SaveAndDisable(manager, backend);
+        if (granted is null || !events.SequenceEqual(["start", "stop", "dispose"]) ||
+            manager.Plugins.Single(p => p.Id == Notes).State != PluginState.Disabled ||
+            manager.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands).Any())
+            throw new InvalidOperationException("Notes lifecycle or command withdrawal failed.");
+        Host.Throws<ObjectDisposedException>(() => granted.ReadExtensionJsonAsync("memo").GetAwaiter().GetResult());
+
+        // Only the test forces collection. A normal host releases references and lets the GC run.
+        for (int i = 0; i < 12 && context.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        GC.KeepAlive(manager);
+        if (context.IsAlive) throw new InvalidOperationException("Notes context is still rooted.");
+        Console.WriteLine("PASS notes-storage-release");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference SaveAndDisable(PluginManager manager, InMemoryPluginProjectStorageBackend backend)
+    {
+        var enabled = manager.EnableAsync(Notes).GetAwaiter().GetResult();
+        if (!enabled.Succeeded) throw new InvalidOperationException(enabled.Diagnostic);
+        var command = manager.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands).Single();
+        var context = AssemblyLoadContext.GetLoadContext(command.Value.GetType().Assembly);
+        if (manager.Plugins.Single(p => p.Id == Notes).State != PluginState.Active ||
+            command.PluginId != Notes || command.RegistrationId != "save" || context is not { IsCollectible: true })
+            throw new InvalidOperationException("Unexpected Notes command or load context.");
+
+        var input = new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null);
+        Host.Throws<OperationCanceledException>(() =>
+            command.Value.ExecuteAsync(input, new CancellationToken(true)).GetAwaiter().GetResult());
+        if (backend.ExtensionsSnapshot.Count != 0 || backend.ResourcesSnapshot.Count != 0)
+            throw new InvalidOperationException("Canceled save left project data.");
+        var saved = command.Value.ExecuteAsync(input, CancellationToken.None).GetAwaiter().GetResult();
+        var disabled = manager.DisableAsync(Notes).GetAwaiter().GetResult();
+        if (!disabled.Succeeded) throw new InvalidOperationException(disabled.Diagnostic);
+        var memo = JsonSerializer.Deserialize<JsonElement>(backend.ExtensionsSnapshot["plugin.sample.notes.memo"]);
+        if (saved.Message != "saved" || memo.GetProperty("version").GetInt32() != 7 ||
+            memo.GetProperty("text").GetString() != "雪❄" ||
+            !backend.ResourcesSnapshot["render-resources/plugins/sample.notes/data/note.bin"]
+                .SequenceEqual(new byte[] { 0, 255, 0, 128, 42 }))
+            throw new InvalidOperationException("Plugin project payload changed.");
+        return new WeakReference(context);
     }
 }
