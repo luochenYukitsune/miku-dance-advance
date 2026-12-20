@@ -68,9 +68,13 @@ public static class PmmMotionAdapter
         string?[] morphNames = ResolveNames(source.MorphNames, model.Morphs.Select(m => m.Name), "morph", diagnostics);
         if (source.BoneStates.Count != boneNames.Length || source.MorphStates.Count != morphNames.Length || source.ConstraintStates.Count != source.ConstraintBoneIndices.Count)
             throw new InvalidDataException("PMM saved state counts differ from the model name/constraint tables.");
-        byte[] linear = ConvertBoneInterpolation([20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107]);
         var bones = source.BoneStates.Select((state, i) => (state, name: boneNames[i], raw: source.BoneNames[i])).Where(p => p.name is not null)
-            .Select(p => new VmdBoneKeyframe { BoneName = p.name!, OriginalName = OriginalName(p.raw, p.name!), Frame = 0, Translation = p.state.Translation, Rotation = p.state.Rotation, Interpolation = linear }).ToArray();
+            .Select(p => new VmdBoneKeyframe
+            {
+                BoneName = p.name!, OriginalName = OriginalName(p.raw, p.name!), Frame = 0,
+                Translation = p.state.Translation, Rotation = p.state.Rotation,
+                Interpolation = MmdBoneMotionAdapter.LinearInterpolation
+            }).ToArray();
         var morphs = source.MorphStates.Select((state, i) => (state, name: morphNames[i], raw: source.MorphNames[i])).Where(p => p.name is not null)
             .Select(p => new VmdMorphKeyframe { MorphName = p.name!, OriginalName = OriginalName(p.raw, p.name!), Frame = 0, Weight = p.state.Weight }).ToArray();
         var ik = new VmdIkKeyframe { Frame = 0, Visible = source.Visible,
@@ -115,15 +119,7 @@ public static class PmmMotionAdapter
     {
         ArgumentNullException.ThrowIfNull(pmm);
         if (pmm.Count != 16 || pmm.Any(b => b > 127)) throw new InvalidDataException("PMM bone interpolation requires 16 control bytes in [0,127].");
-        var canonical = new byte[16];
-        for (int channel = 0; channel < 4; channel++)
-            for (int coordinate = 0; coordinate < 4; coordinate++)
-                canonical[4 * coordinate + channel] = pmm[4 * channel + coordinate];
-        // VMD stores the matrix plus three progressively shifted redundant blocks.
-        var result = new byte[64];
-        for (int block = 0; block < 4; block++)
-            for (int i = 0; i < 16 - block; i++) result[16 * block + i] = canonical[i + block];
-        return result;
+        return MmdBoneMotionAdapter.EncodeBoneCurves(pmm);
     }
 
     private static uint Frame(PmmKeyframe key)
