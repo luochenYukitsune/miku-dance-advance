@@ -248,8 +248,15 @@ public partial class EditorWindow
         var preferences = _preferences;
         var format = shell.Workspace.ProjectFormat;
         EditorFileOpenRequest? request = null;
+        EditorProjectWorkspace.PreparedOpen? candidate = null;
         await ExecuteAsync(EditorLocalization.Text("正在打开工程…"), async token =>
-            request = await Task.Run(() => EditorFileOpenRequest.PrepareProject(path, preferences, format, token), token));
+        {
+            var selected = await Task.Run(() => EditorFileOpenRequest.PrepareProject(path, preferences, format, token), token);
+            if (selected.Kind == EditorFileOpenKind.Project)
+                candidate = await Task.Run(() => shell.Workspace.PrepareOpen(selected.FullPath, token), token);
+            request = selected;
+        });
+        using var prepared = candidate;
         if (request is null || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
         if (request.Kind == EditorFileOpenKind.Pmm)
         {
@@ -258,35 +265,31 @@ public partial class EditorWindow
             else if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
             return openedPmm;
         }
-        if (!await CheckUnsavedAsync())
+        if (prepared is null) return false;
+        bool savedOverCandidate = false;
+        if (!await CheckUnsavedAsync(saved => savedOverCandidate =
+            string.Equals(saved, request.FullPath, StringComparison.OrdinalIgnoreCase)))
         {
             if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
             return false;
         }
         if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
-        return await OpenProjectPathAsync(request.FullPath);
-    }
 
-    private async Task<bool> OpenProjectPathAsync(string path)
-    {
-        if (_shell is not { } shell) return false;
-        if (Path.GetExtension(path).Equals(".pmm", StringComparison.OrdinalIgnoreCase))
-        {
-            bool openedPmm = await OpenPmmAsync(path);
-            if (openedPmm) RememberOpenedOrSavedProject(path);
-            return openedPmm;
-        }
         bool committed = false;
         shell.CancelPendingScrub();
         await ExecuteAsync(EditorLocalization.Text("正在打开工程…"), async token =>
         {
-            await Task.Run(() => shell.Workspace.Open(path, token), token);
+            // Saving over the file being reopened supersedes the previously prepared snapshot.
+            if (savedOverCandidate)
+                await Task.Run(() => shell.Workspace.Open(request.FullPath, token), token);
+            else
+                await Task.Run(() => prepared.Adopt(token), token);
             shell.RefreshWorkspace();
             shell.CurrentFrame = (int)shell.Workspace.Session!.CurrentFrame;
             shell.OperationStatus = shell.Workspace.NeedsUpgradeCopy
                 ? EditorLocalization.Text("Mda.Text.Project.UpgradeOpened")
                 : EditorLocalization.Text("工程已打开。");
-            RememberOpenedOrSavedProject(path);
+            RememberOpenedOrSavedProject(request.FullPath);
             committed = true;
         });
         return committed;
@@ -354,7 +357,7 @@ public partial class EditorWindow
         _shell.Workspace.New(); _shell.CurrentFrame = 0; _shell.OperationStatus = EditorLocalization.Text("新建空工程。");
     }
 
-    private async Task<bool> CheckUnsavedAsync()
+    private async Task<bool> CheckUnsavedAsync(Action<string>? onSaved = null)
     {
         if (_shell is not { } shell || !CommitPendingInlineLighting()
             || !await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: shell.HasProject)) return false;
@@ -364,7 +367,10 @@ public partial class EditorWindow
         if (answer == 0 || shell.Workspace.DocumentId != document) return false;
         if (answer == 1) return true;
         await SaveProjectAsync(false);
-        return shell.Workspace.DocumentId == document && !shell.Workspace.IsDirty && !shell.SceneInspector.HasLightDraft;
+        if (shell.Workspace.DocumentId != document || shell.Workspace.IsDirty || shell.SceneInspector.HasLightDraft)
+            return false;
+        if (shell.Workspace.ProjectPath is { } saved) onSaved?.Invoke(saved);
+        return true;
     }
 
     private async void CheckClosing(object? sender, WindowClosingEventArgs args)

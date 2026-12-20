@@ -542,6 +542,42 @@ public sealed class EditorRecentProjectsAndIoTests : IAsyncDisposable
         }, Token).WaitAsync(TimeSpan.FromSeconds(35), Token);
 
     [Fact]
+    public async Task ReopeningCurrentProjectAfterSavingUsesTheNewSnapshotAndCancelKeepsTheOldSession()
+        => await _session.Dispatch(async () =>
+        {
+            string path = CreatePackage(Path.Combine(_directory, "reopen"), "original.pma");
+            var (window, shell) = CreateEditor("zh-CN");
+            using (shell)
+            try
+            {
+                window.SetRecentProjectsStore(new EditorRecentProjectsStore(
+                    Path.Combine(_directory, "reopen-recent.json"), persistToDisk: true));
+                Assert.True(await window.OpenRecentProjectAsync(path).WaitAsync(Timeout, Token));
+                var previous = shell.Workspace.Session;
+                var actor = Assert.Single(shell.Workspace.Motions);
+                shell.Workspace.CommitMotion(actor.ObjectId, new()
+                {
+                    ModelName = "actor",
+                    BoneKeyframes = [new() { BoneName = "root", Frame = 17 }]
+                });
+                Task<bool> cancelled = window.OpenRecentProjectAsync(path);
+                ClickCloseOrCancel(await WaitForDialogAsync(window));
+                Assert.False(await cancelled.WaitAsync(Timeout, Token));
+                Assert.Same(previous, shell.Workspace.Session);
+                Assert.True(shell.Workspace.IsDirty);
+
+                Task<bool> reopen = window.OpenRecentProjectAsync(path);
+                ClickConfirm(await WaitForDialogAsync(window));
+                Assert.True(await reopen.WaitAsync(Timeout, Token));
+                Assert.NotSame(previous, shell.Workspace.Session);
+                Assert.False(shell.Workspace.IsDirty);
+                Assert.Equal(17u, Assert.Single(Assert.Single(shell.Workspace.Motions).Motion.BoneKeyframes).Frame);
+            }
+            finally { CloseEditor(window); }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(40), Token);
+
+    [Fact]
     public async Task OpeningIncompatibleOrCorruptRecentProjectRejectsBeforePromptingToDiscardDraftsAndPreservesCurrentSession()
         => await _session.Dispatch(async () =>
         {
@@ -618,6 +654,9 @@ public sealed class EditorRecentProjectsAndIoTests : IAsyncDisposable
                 Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
                 AssertModernSessionIntact();
 
+                await AssertDigestFailureBeforeDiscardAsync(window, modernPackage);
+                AssertModernSessionIntact();
+
                 // 1c) Missing recent project shows missing-file prompt (not draft prompt) and preserves all drafts when canceled.
                 Task<bool> openMissingTask = window.OpenRecentProjectAsync(missingPackage);
                 var missingDialog = await WaitForDialogAsync(window);
@@ -663,6 +702,10 @@ public sealed class EditorRecentProjectsAndIoTests : IAsyncDisposable
                 classicShell.SceneInspector.CameraCenterX = 9m;
 
                 Guid classicDoc = classicShell.Workspace.DocumentId;
+                await AssertDigestFailureBeforeDiscardAsync(classicWindow, classicPackage);
+                Assert.Equal(classicDoc, classicShell.Workspace.DocumentId);
+                Assert.Equal(9m, classicShell.SceneInspector.CameraCenterX);
+                Assert.True(classicShell.SceneInspector.HasCameraDraft);
                 Task<bool> openModernTask = classicWindow.OpenRecentProjectAsync(modernPackage);
                 var reverseDialog = await WaitForDialogAsync(classicWindow);
                 Assert.Equal(EditorLocalization.Text("操作失败"), reverseDialog.Title);
@@ -1025,6 +1068,26 @@ public sealed class EditorRecentProjectsAndIoTests : IAsyncDisposable
                 CloseEditor(window);
             }
         }, Token).WaitAsync(TimeSpan.FromSeconds(45), Token);
+
+    private async Task AssertDigestFailureBeforeDiscardAsync(EditorWindow window, string package)
+    {
+        using (var zip = ZipFile.Open(package, ZipArchiveMode.Update))
+        {
+            using var blob = zip.Entries.First(e => e.FullName.StartsWith("blobs/", StringComparison.Ordinal)).Open();
+            int first = blob.ReadByte();
+            Assert.NotEqual(-1, first);
+            blob.Position = 0;
+            blob.WriteByte((byte)(first ^ 1));
+        }
+        // Archive structure and lengths still pass routing. The full loader must run before draft prompts.
+        Assert.NotEmpty(PmaProjectStore.InspectPackageFormat(package, cancellationToken: Token));
+        var open = window.OpenRecentProjectAsync(package);
+        var dialog = await WaitForDialogAsync(window);
+        string? title = dialog.Title;
+        ClickCloseOrCancel(dialog);
+        Assert.False(await open.WaitAsync(Timeout, Token));
+        Assert.Equal(EditorLocalization.Text("操作失败"), title);
+    }
 
     private string CreateMinimalNativePackage(string targetDir, string fileName, string format)
     {

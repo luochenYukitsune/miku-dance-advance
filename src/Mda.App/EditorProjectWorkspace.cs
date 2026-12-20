@@ -899,6 +899,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private void OpenCore(string path, Action<SceneProjectSession>? validateCandidate, bool recovered, CancellationToken token,
         bool notifyChanged = true, string? recoveredUpgradePath = null)
     {
+        using var prepared = PrepareOpen(path, token, validateCandidate);
+        prepared.Adopt(token, recovered, notifyChanged, recoveredUpgradePath);
+    }
+
+    internal PreparedOpen PrepareOpen(string path, CancellationToken token,
+        Action<SceneProjectSession>? validateCandidate = null)
+    {
         ObjectDisposedException.ThrowIf(disposed, this);
         RequireNoActivePluginTransaction();
         string fullPath = ProjectFormat.RequirePath(path);
@@ -916,13 +923,55 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             ValidateProjectMetadata(loaded.Metadata, loaded.Package.Session);
             drafts = EditorPoseDraftPackage.Read(loaded.Package);
             validateCandidate?.Invoke(loaded.Package.Session);
-            token.ThrowIfCancellationRequested(); CloseContent();
+            token.ThrowIfCancellationRequested();
+            return new PreparedOpen(this, fullPath, loaded, drafts);
         }
         catch (Exception error)
         {
             EditorProjectPersistence.DisposeFailedCandidate(loaded.Package, error);
             throw;
         }
+    }
+
+    // Keeps the fully validated package alive across the editor's unsaved-change dialogs.
+    internal sealed class PreparedOpen(EditorProjectWorkspace owner, string fullPath,
+        EditorProjectLoadedCandidate loaded, EditorPoseDraftPackage drafts) : IDisposable
+    {
+        private bool ownsPackage = true;
+
+        internal void Adopt(CancellationToken token, bool recovered = false, bool notifyChanged = true,
+            string? recoveredUpgradePath = null)
+        {
+            ObjectDisposedException.ThrowIf(!ownsPackage, this);
+            try
+            {
+                ObjectDisposedException.ThrowIf(owner.disposed, owner);
+                owner.RequireNoActivePluginTransaction();
+                token.ThrowIfCancellationRequested();
+                owner.CloseContent();
+            }
+            catch (Exception error)
+            {
+                ownsPackage = false;
+                EditorProjectPersistence.DisposeFailedCandidate(loaded.Package, error);
+                throw;
+            }
+
+            ownsPackage = false;
+            owner.PublishOpen(fullPath, loaded, drafts, recovered, notifyChanged, recoveredUpgradePath);
+        }
+
+        public void Dispose()
+        {
+            if (!ownsPackage) return;
+            ownsPackage = false;
+            loaded.Package.Dispose();
+        }
+    }
+
+    private void PublishOpen(string fullPath, EditorProjectLoadedCandidate loaded, EditorPoseDraftPackage drafts,
+        bool recovered, bool notifyChanged, string? recoveredUpgradePath)
+    {
         // All schemas, renderer metadata and mapping dictionaries were prepared before old owners
         // were released. Publication only transfers complete references and does no renderer binding.
         package = loaded.Package; Session = loaded.Package.Session; OpenedPoseDrafts = drafts;
