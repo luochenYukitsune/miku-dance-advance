@@ -160,9 +160,6 @@ public sealed record ConvertedPmxModelPackage(
 /// with zero runtime or serialization dependency on the importing plugin.</summary>
 public static class PluginAssetInterchangeConverters
 {
-    private static readonly byte[] DefaultBoneLinearInterpolation = PmmMotionAdapter.ConvertBoneInterpolation(
-        [20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107]);
-
     private static readonly byte[] DefaultCameraLinearInterpolation = Enumerable.Repeat((byte)20, 24).ToArray();
 
     /// <summary>Adapts a legacy <see cref="NeutralImportedMesh"/> payload into <see cref="NeutralMeshConversionInput"/>.</summary>
@@ -312,10 +309,12 @@ public static class PluginAssetInterchangeConverters
                 throw new ArgumentException("Bone keyframe requires a non-empty BoneName.", nameof(motion));
             ValidateFinite(k.Translation, nameof(k.Translation));
             ValidateQuaternion(k.Rotation, k.BoneName);
-            byte[] interp = k.Interpolation.Length == 64
-                ? k.Interpolation.ToArray()
-                : (k.Interpolation.Length == 0 ? DefaultBoneLinearInterpolation
-                    : throw new ArgumentException($"Bone keyframe '{k.BoneName}' interpolation must be empty or 64 bytes.", nameof(motion)));
+            IReadOnlyList<byte> interp = k.Interpolation.Length switch
+            {
+                0 => MmdBoneMotionAdapter.LinearInterpolation,
+                64 => k.Interpolation.ToArray(),
+                _ => throw new ArgumentException($"Bone keyframe '{k.BoneName}' interpolation must be empty or 64 bytes.", nameof(motion))
+            };
             boneKeys.Add(new VmdBoneKeyframe
             {
                 BoneName = k.BoneName,
