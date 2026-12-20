@@ -807,6 +807,47 @@ public sealed class GltfVrmRoundtripTests
         }
     }
 
+    [Theory]
+    [InlineData(GltfContainerFormat.Json)]
+    [InlineData(GltfContainerFormat.Glb)]
+    public void FailedFileExportKeepsPreviousBytesAndRemovesTemporaryOutput(GltfContainerFormat format)
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(directory.FullName, "model");
+            GltfDocument doc = GltfReader.Read(BuildIndependentRichGlb().Item1);
+            var options = new GltfWriteOptions { Format = format };
+            GltfWriter.WriteFile(path, doc, options);
+            byte[] original = File.ReadAllBytes(path);
+            Assert.True(original.Length > 8);
+            Assert.Throws<InvalidDataException>(() => GltfWriter.WriteFile(path, doc, options with { MaxOutputBytes = 8 }));
+            Assert.Equal(original, File.ReadAllBytes(path));
+            Assert.Equal(path, Assert.Single(Directory.GetFiles(directory.FullName)));
+            GltfWriter.WriteFile(path, doc with { Asset = doc.Asset with { Generator = "replacement" } }, options);
+            Assert.Equal("replacement", GltfReader.Read(path).Asset.Generator);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void StandaloneJsonRequiresAResolvableBufferEvenWhenEmbeddingIsDisabled()
+    {
+        GltfDocument doc = new()
+        {
+            Asset = new GltfAsset { Version = "2.0" },
+            Buffers = [new GltfBuffer { ByteLength = 4, Data = [1, 2, 3, 4] }],
+        };
+        var external = new GltfWriteOptions { EmbedBinaryAsDataUri = false };
+        GltfDocument loaded = GltfReader.Read(GltfWriter.ToGlbBytes(doc, external));
+        Assert.Throws<InvalidDataException>(() => GltfWriter.ToJsonBytes(loaded, external));
+        Assert.Throws<InvalidDataException>(() => GltfWriter.ToJsonBytes(
+            doc with { Buffers = [new GltfBuffer { ByteLength = 4 }] }));
+        var linked = doc with { Buffers = [new GltfBuffer { ByteLength = 4, Uri = "buffer.bin" }] };
+        Assert.Equal("buffer.bin", GltfReader.Read(GltfWriter.ToJsonBytes(linked, external)).Buffers[0].Uri);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, GltfReader.Read(GltfWriter.ToJsonBytes(loaded)).Buffers[0].Data);
+    }
+
     [Fact]
     public void WriteGlbHandlesSecondaryMemoryBuffersExplicitlyWithoutSilentDataLoss()
     {

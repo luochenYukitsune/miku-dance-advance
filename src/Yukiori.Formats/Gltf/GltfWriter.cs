@@ -59,8 +59,26 @@ public static class GltfWriter
     public static void WriteFile(string path, GltfDocument document, GltfWriteOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        using FileStream stream = File.Create(path);
-        Write(stream, document, options);
+        string destination = Path.GetFullPath(path);
+        string temporary = Path.Combine(Path.GetDirectoryName(destination)!, Path.GetRandomFileName());
+        var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (output)
+            {
+                Write(output, document, options);
+                output.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, destination, overwrite: true);
+        }
+        catch
+        {
+            // Preserve the original validation, write or publication failure.
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     private static void WriteJsonCore(Stream stream, GltfDocument document, GltfWriteOptions options)
@@ -75,20 +93,6 @@ public static class GltfWriter
 
     private static void WriteGlbCore(Stream stream, GltfDocument document, GltfWriteOptions options)
     {
-        for (int i = 1; i < document.Buffers.Count; i++)
-        {
-            GltfBuffer secondary = document.Buffers[i];
-            if (secondary.Uri is null)
-            {
-                if (!options.EmbedBinaryAsDataUri)
-                    throw new InvalidDataException($"GLB buffers[{i}] has no URI; only buffers[0] may use the GLB BIN chunk when EmbedBinaryAsDataUri is false.");
-                if (secondary.Data is null)
-                    throw new InvalidDataException($"GLB buffers[{i}] has no URI and no binary data to embed as a data URI.");
-                if (secondary.Data.Length < secondary.ByteLength)
-                    throw new InvalidDataException($"GLB buffers[{i}] data length {secondary.Data.Length} is smaller than byteLength {secondary.ByteLength}.");
-            }
-        }
-
         JsonObject root = BuildRootJson(document, isGlb: true, embedBinaryAsDataUri: options.EmbedBinaryAsDataUri);
         byte[] jsonBytes = SerializeJsonUtf8(root, writeIndented: false);
         int jsonPadding = GetPadding4(jsonBytes.Length);
@@ -491,8 +495,10 @@ public static class GltfWriter
         AddOptionalString(obj, "name", buffer.Name);
 
         string? uri = buffer.Uri;
-        if (uri is null && !isPrimaryGlbBuffer && embedBinaryAsDataUri && buffer.Data is not null)
+        if (uri is null && !isPrimaryGlbBuffer)
         {
+            if (!embedBinaryAsDataUri || buffer.Data is null)
+                throw new InvalidDataException("A buffer outside the GLB BIN chunk requires a URI or binary data with embedding enabled.");
             if (buffer.Data.Length < buffer.ByteLength)
                 throw new InvalidDataException($"glTF buffer data length {buffer.Data.Length} is smaller than byteLength {buffer.ByteLength}.");
             uri = "data:application/octet-stream;base64," + Convert.ToBase64String(buffer.Data, 0, buffer.ByteLength);
