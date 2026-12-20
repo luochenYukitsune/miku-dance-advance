@@ -202,10 +202,42 @@ public sealed class PmaProjectStoreTests : IDisposable
     [InlineData(true)]
     public void ContentAddressedExtensionSidecarWithoutPortableSchemaRemainsOpaque(bool classic)
     {
+        AssertOpaqueExtension(classic, """{"vendor":"opaque"}"""u8.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false, "empty.bin", null)]
+    [InlineData(true, "empty.bin", null)]
+    [InlineData(false, "model.pmx", "vendor_meta")]
+    [InlineData(true, "model.pmx", "vendor_meta")]
+    [InlineData(false, "vendor_meta", "model.pmx")]
+    [InlineData(true, "vendor_meta", "model.pmx")]
+    public void UnrecognizedExtensionManifestDoesNotReadMembers(bool classic, string first, string? second)
+    {
+        AssertOpaqueExtension(classic, ExtensionManifest(second is null ? [first] : [first, second]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecognizedExtensionManifestRequiresItsModel(bool classic)
+    {
+        string package = AddExtensionManifest(classic, ExtensionManifest(["model.pmx"]), out _);
+        Assert.Throws<FileNotFoundException>(() => OpenPackage(package));
+    }
+
+    private static byte[] ExtensionManifest(string[] names) => JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        version = 1,
+        model = "model.pmx",
+        files = names.Select(name => new { name, length = 0, sha256 = Convert.ToHexStringLower(SHA256.HashData(Array.Empty<byte>())) })
+    });
+
+    private string AddExtensionManifest(bool classic, byte[] payload, out string path)
+    {
         string package = SaveDistinctVersions(classic, out _, out _);
-        byte[] payload = """{"vendor":"opaque"}"""u8.ToArray();
         string hash = Convert.ToHexStringLower(SHA256.HashData(payload));
-        string path = $"assets/models/{hash}/manifest.json";
+        path = $"assets/models/{hash}/manifest.json";
         using (var zip = ZipFile.Open(package, ZipArchiveMode.Update))
         {
             var entry = zip.GetEntry("manifest.json")!;
@@ -219,10 +251,58 @@ public sealed class PmaProjectStoreTests : IDisposable
             output.Write(Encoding.UTF8.GetBytes(root.ToJsonString()));
         }
 
+        return package;
+    }
+
+    private void AssertOpaqueExtension(bool classic, byte[] payload)
+    {
+        string package = AddExtensionManifest(classic, payload, out string path);
         using (var loaded = OpenPackage(package)) SavePackage(package, loaded.Session);
         using var reopened = OpenPackage(package);
         Assert.Equal(path, reopened.OptionalExtensions["org.example.vendor"].GetProperty("file").GetString());
         Assert.Equal(payload, File.ReadAllBytes(Path.Combine(reopened.CacheDirectory, path)));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ReopenedExtensionModelReleasesUnreferencedMembers(bool classic, bool keepTexture)
+    {
+        const string extension = "org.example.archive";
+        string package = SaveDistinctVersions(classic, out var id, out var raw);
+        using var loaded = OpenPackage(package);
+        var prior = Assert.Single(loaded.Models);
+        string model = prior.EditedModelPath;
+        string texture = TexturePath(loaded, model);
+        string manifest = model[..(model.LastIndexOf('/') + 1)] + "manifest.json";
+        PmxModel next;
+        using (var input = File.OpenRead(loaded.Session.Objects[0].SourcePath))
+            next = Copy(PmxReader.Read(input), "next");
+        PmaSaveOptions Pin(string path) => new()
+        {
+            OptionalExtensions = new Dictionary<string, JsonElement>
+            {
+                [extension] = JsonSerializer.SerializeToElement(new { asset = path })
+            }
+        };
+        SavePackage(package, loaded.Session, Pin(model) with
+        {
+            ModelOverrides = new Dictionary<Guid, PmxModel> { [id] = next }
+        });
+        using var retained = OpenPackage(package);
+        CheckVersions(retained, prior, raw, "edited");
+        SavePackage(package, retained.Session, keepTexture ? Pin(texture)
+            : new PmaSaveOptions { RemovedOptionalExtensions = new HashSet<string> { extension } });
+        using var released = OpenPackage(package);
+        Assert.Equal(keepTexture, released.OptionalExtensions.ContainsKey(extension));
+        Assert.False(File.Exists(Path.Combine(released.CacheDirectory, model)));
+        Assert.False(File.Exists(Path.Combine(released.CacheDirectory, manifest)));
+        string image = Path.Combine(released.CacheDirectory, texture);
+        if (keepTexture) Assert.Equal(new byte[] { 5, 6, 7, 8 }, File.ReadAllBytes(image));
+        else Assert.False(File.Exists(image));
+        CheckVersions(released, Assert.Single(released.Models), raw, "next");
     }
 
     private static void CheckVersions(PmaLoadedProject loaded, PmaModelVersion version, byte[] raw, string editedComment)

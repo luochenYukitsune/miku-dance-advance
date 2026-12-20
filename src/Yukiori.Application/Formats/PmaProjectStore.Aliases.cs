@@ -45,7 +45,7 @@ public static partial class PmaProjectStore
 
     // A pinned bundle may no longer be an actor's original or edited version
     // on the next open. Rebuild its ownership so removing the extension releases it.
-    private static void RegisterExtensionBundles(string stage, Manifest manifest, PmaLoadOptions limits,
+    private static void RegisterExtensionBundles(string stage, Manifest manifest, PortableModelAssets.Verification verification,
         LoadedFiles inventory, CancellationToken token)
     {
         if (manifest.OptionalExtensions.Count == 0) return;
@@ -62,17 +62,7 @@ public static partial class PmaProjectStore
                 referenced = new(StringComparer.Ordinal);
                 foreach (var value in manifest.OptionalExtensions.Values) CollectNames(value, referenced);
             }
-            if (!referenced.Contains(file.Path)) continue;
-            try
-            {
-                PortableModelAssets.Verify(stage, [file.Sha256], [], token,
-                    PortableModelAssets.Limits.FromPma(limits), inventory.RegisterPortableFile);
-            }
-            catch (JsonException)
-            {
-                // An optional extension can own a different manifest schema. Verify
-                // registers nothing until the entire bundle passes. Keep opaque bytes.
-            }
+            PortableModelAssets.VerifyExtensionBundle(stage, file.Sha256, referenced, verification, token);
         }
     }
 

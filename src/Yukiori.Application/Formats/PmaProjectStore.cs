@@ -447,9 +447,10 @@ public static partial class PmaProjectStore
                 };
             }
             if (options.ModelPrefetch is { } prefetch) NotifyModelPrefetch(prefetch, Path.Combine(stage, manifest.ProjectPath), stage, cancellationToken);
+            var verification = new PortableModelAssets.Verification(PortableModelAssets.Limits.FromPma(options), inventory.RegisterPortableFile);
             session = SceneProjectSession.LoadPma(Path.Combine(stage, manifest.ProjectPath), effectiveLoader, physics,
-                new(PortableModelAssets.Limits.FromPma(options), inventory.RegisterPortableFile), cancellationToken, accessoryPersistence);
-            RegisterExtensionBundles(stage, manifest, options, inventory, cancellationToken);
+                verification, cancellationToken, accessoryPersistence);
+            RegisterExtensionBundles(stage, manifest, verification, inventory, cancellationToken);
             if (options.ModelAssetTransform is not null && transformed != expectedModels.Length)
                 throw new InvalidDataException("PMA model loader did not visit every validated instance.");
             session.PmaRetention = retained;
