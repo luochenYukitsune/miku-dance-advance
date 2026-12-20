@@ -120,6 +120,13 @@ public sealed class CommandIpcServer : IAsyncDisposable
         }
     }
 
+    internal Task<CommandResultEnvelope> SubmitHostCommandAsync(CommandEnvelope envelope, CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(!IsRunning, this);
+        RefreshHostDocument();
+        return SubmitAsync(envelope, ct);
+    }
+
     private async Task<CommandResultEnvelope> SubmitAsync(CommandEnvelope envelope, CancellationToken ct)
     {
         if (HostDocumentId is null)

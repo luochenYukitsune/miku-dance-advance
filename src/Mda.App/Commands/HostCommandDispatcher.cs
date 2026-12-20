@@ -179,7 +179,11 @@ public sealed class HostCommandExecution
 public sealed record HostCommandRegistration(
     string CommandName,
     string RequiredScope,
-    Func<CommandExecutionContext, HostCommandExecution, CancellationToken, ValueTask<CommandTargetOutcome>> ExecuteAsync);
+    Func<CommandExecutionContext, HostCommandExecution, CancellationToken, ValueTask<CommandTargetOutcome>> ExecuteAsync)
+{
+    // Protocol adapters describe the same DTO that the handler deserializes.
+    internal Type PayloadType { get; init; } = typeof(EmptyCommandPayload);
+}
 
 /// <summary>
 /// Contract implemented by each of the 6 host command domain handlers.

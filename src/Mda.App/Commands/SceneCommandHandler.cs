@@ -26,8 +26,8 @@ public sealed class SceneCommandHandler : IHostCommandDomainHandler
     public IReadOnlyList<HostCommandRegistration> GetRegistrations() =>
     [
         new(SnapshotCommand, CommandDomainScopes.SceneRead, HandleSnapshotAsync),
-        new(SettingsUpdateCommand, CommandDomainScopes.SceneWrite, HandleSettingsUpdateAsync),
-        new(SelectionSetCommand, CommandDomainScopes.SceneWrite, HandleSelectionSetAsync),
+        new(SettingsUpdateCommand, CommandDomainScopes.SceneWrite, HandleSettingsUpdateAsync) { PayloadType = typeof(SettingsUpdatePayload) },
+        new(SelectionSetCommand, CommandDomainScopes.SceneWrite, HandleSelectionSetAsync) { PayloadType = typeof(SelectionPayload) },
         new(UndoCommand, CommandDomainScopes.SceneWrite, HandleUndoAsync),
         new(RedoCommand, CommandDomainScopes.SceneWrite, HandleRedoAsync),
         new(NewCommand, CommandDomainScopes.SceneWrite, HandleNewAsync)

@@ -50,6 +50,9 @@ public sealed record McpSessionOptions(
     string ServerVersion = "1.0.0")
 {
     public static McpSessionOptions Default { get; } = new();
+
+    /// <summary>Require an explicit command id and document revision before authorizing a write.</summary>
+    public bool RequireWriteTarget { get; init; }
 }
 
 /// <summary>
