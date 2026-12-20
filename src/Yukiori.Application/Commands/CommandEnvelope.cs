@@ -73,6 +73,22 @@ public sealed class CommandError : IEquatable<CommandError>
     public override string ToString() => Details is null ? $"{Code}: {Message}" : $"{Code}: {Message} ({Details})";
 }
 
+/// <summary>Stable wire scope names shared by command hosts and authorization policies.</summary>
+public static class CommandScopes
+{
+    public const string CharacterRead = "character.read";
+    public const string CharacterWrite = "character.write";
+    public const string MotionRead = "motion.read";
+    public const string MotionWrite = "motion.write";
+    public const string CameraRead = "camera.read";
+    public const string CameraWrite = "camera.write";
+    public const string LightingRead = "lighting.read";
+    public const string LightingWrite = "lighting.write";
+    public const string SceneRead = "scene.read";
+    public const string SceneWrite = "scene.write";
+    public const string ExportRun = "export.run";
+}
+
 /// <summary>
 /// Immutable, deduplicated, ordinal-sorted set of authorization scopes attached to a command caller.
 /// </summary>
