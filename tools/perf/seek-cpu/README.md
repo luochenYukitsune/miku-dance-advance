@@ -21,6 +21,29 @@ if ($LASTEXITCODE) { throw 'Check failed' }
 
 `check` 不读计时器。每条路径各跑一次原生后端和一次转发计数，成功输出一行 JSON。验证失败返回 1，参数错误返回 2。原生路径的 `calls` 为 null。跟踪路径按创建次序列出各后端的累计调用，关闭时逐个核对只释放一次，且再读刚体会被拒绝。转发器只覆盖这个无软体样本的刚体接口。
 
+## 独立记录两次非计时 check
+
+需要逐进程来源时，显式运行 `& ./tools/perf/seek-cpu/Build.ps1 -WithCheckWitness`。它另编一个只启动固定 `SeekCpu.dll check` 的程序，兼作子进程加载观察器。运行条件为可信的同一 dotnet、原位不变的独占缓存、没有其他启动钩子。每批固定两个顺序槽，前一进程退出、双流读完且核对成功才会启动下一进程。这里不做采样或计时，不能作为 A/A、ABBA 或 `audit-witness` 的输入。
+
+按以下三步分别运行。每一步都要求退出码 0。批号是外部登记的一次性 32 位大写十六进制字符串。所有摘要都是原件字节的大写 SHA-256。
+
+```powershell
+$driver = Join-Path $env:ModernCacheRoot 'check-witness/CheckWitness.dll'
+# 从独立确认的同条件 check 原始 stdout 取摘要，包含行尾。不要用文本管道重编码。
+dotnet $driver plan $batch $expectedStdout
+if ($LASTEXITCODE) { throw 'Plan failed' }
+# 外部持有人核实计划和 13 件实物后，另存批号、计划原文和摘要，再传入已固定的摘要。
+dotnet $driver capture $batch $planSha
+if ($LASTEXITCODE) { throw 'Capture failed' }
+# 将启动端返回的 witness、receipt 分开保管。复核人从外部记录取三个摘要。
+dotnet $driver verify $batch $planSha $witnessSha $receiptSha
+if ($LASTEXITCODE) { throw 'Verification failed' }
+```
+
+批目录在驱动旁，以批号命名。计划固定宿主、驱动、运行配置、两槽和 12 个程序集，前十项是预期实载，另两项为 SharpZipLib 和 Bullet。逐件核对规范路径、长度、文件摘要和 ProductVersion，程序集另核名称、版本、MVID、信息版本属性存在位和可空原值。配置文件只核路径、长度与摘要。每次启动独立生成 token，父进程将槽号、token、句柄对应的 PID 和结束记录顺序写入 `witness.jsonl`。子进程退出时把实参、身份与加载记录写入 `<token>.json`。另存 `receipt.jsonl`，stdout、stderr 为原始字节的 Base64，附实际退出码和子记录摘要。失败保留现场，不能补槽。记录含本机路径，只在本地保管。
+
+外核要求完整顺序、空 stderr、零退出和预定 stdout。两次相同的正文可以合法出现，无法仅凭相同字节分辨拷贝。来源取决于可信启动端、外部封存与独占目录。不能从待验回执推回见证，不能识别整套外部记录一同被替换或再次提交同一批，也不证明现场安静。运行 `& ./tools/perf/seek-cpu/Test-CheckWitness.ps1 -ExpectedStdout $expectedStdout` 可在一次性测试批中验证同文、错配和重封拒绝，测试会临时改写该测试批的文件并复原，不能用它替代独立持有。
+
 ## 回跳输入与独立预期
 
 - 沿用 SDK 示例的动态球几何。单根骨、质量 1、零阻尼、无地面、共享 BepuMmd 世界，重力 (0, −225, 0)。根骨在 0、15、16、90 帧的 X 位移等于帧号。三顶点按 BDEF1 绑定，位置为球心、球心加单位 X、球心加单位 Y。启用延迟蒙皮，校验时读取完整 CPU 顶点。无文件加载、图像或呈现。
