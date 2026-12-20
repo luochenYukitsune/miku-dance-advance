@@ -24,8 +24,14 @@ internal static class Report
             return 2;
         }
         if (exitCode != 0) throw new InvalidDataException($"Sampling failed (exit {exitCode}).");
-        string route = args[1];
-        using var headerLine = ReadLine(0);
+        var checks = JsonSerializer.SerializeToElement(SeekCpu.Checks());
+        Console.WriteLine(Read(Console.In, args[1], count, frequency, checks).GetRawText());
+        return 0;
+    }
+
+    internal static JsonElement Read(TextReader input, string route, int count, long frequency, JsonElement expectedChecks)
+    {
+        using var headerLine = ReadLine(input, 0);
         var header = headerLine.RootElement;
         var checks = header.GetProperty("checks");
         if (header.GetPropertyCount() != 8 || header.GetProperty("mode").GetString() != "sample" ||
@@ -34,7 +40,7 @@ internal static class Report
             string.IsNullOrWhiteSpace(header.GetProperty("arch").GetString()) ||
             string.IsNullOrWhiteSpace(header.GetProperty("runtime").GetString()) ||
             header.GetProperty("ideal").GetDouble() != SeekCpu.Ideal ||
-            !JsonElement.DeepEquals(checks, JsonSerializer.SerializeToElement(SeekCpu.Checks())))
+            !JsonElement.DeepEquals(checks, expectedChecks))
             throw new InvalidDataException("Invalid sample header or correctness checks.");
 
         // Reuse the uninstrumented path as the exact sequence of poses surrounding the timing row.
@@ -46,7 +52,7 @@ internal static class Report
         var stabilize = route == "single" ? new List<long>() : null;
         for (int i = 0; i < count; i++)
         {
-            using var line = ReadLine(i + 1);
+            using var line = ReadLine(input, i + 1);
             var sample = line.RootElement;
             var run = sample.GetProperty("run");
             if (sample.GetPropertyCount() != 3 || sample.GetProperty("i").GetInt32() != i ||
@@ -68,20 +74,19 @@ internal static class Report
             seek.Add(Ticks(measured, "seekTicks"));
             stabilize?.Add(Ticks(measured, "stabilizeTicks"));
         }
-        if (Console.ReadLine() != null) throw new InvalidDataException("Extra sample data.");
+        if (input.ReadLine() != null) throw new InvalidDataException("Extra sample data.");
 
         var series = new List<object> { Summarize(route == "project" ? "project.seek" : "single.seek", seek, frequency) };
         if (stabilize != null) series.Add(Summarize("single.stabilize", stabilize, frequency));
-        Console.WriteLine(JsonSerializer.Serialize(new
+        return JsonSerializer.SerializeToElement(new
         {
             route, count, frequency, percentile = "Hyndman-Fan type 7", header, series
-        }));
-        return 0;
+        });
     }
 
-    private static JsonDocument ReadLine(int index)
+    private static JsonDocument ReadLine(TextReader input, int index)
     {
-        var text = Console.ReadLine() ?? throw new InvalidDataException($"Missing record {index}.");
+        var text = input.ReadLine() ?? throw new InvalidDataException($"Missing record {index}.");
         return JsonDocument.Parse(text, new JsonDocumentOptions { AllowDuplicateProperties = false });
     }
 
