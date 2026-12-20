@@ -132,6 +132,7 @@ public partial class EditorWindow
         {
             using var startFolder = await TryGetStartLocationAsync(
                 _recentProjects.Current.LastOpenDirectory, CurrentProjectDirectory, _recentProjects.Current.LastProjectDirectory);
+            if (!SameMotion()) return false;
             var files = await PickOpenFilesAsync(new()
             {
                 Title = Text("导入姿态…"),
@@ -154,7 +155,7 @@ public partial class EditorWindow
             preparedPose = pose;
         });
         if (preparedPose is not { } records || !SameMotion()) return false;
-        if (!await CheckPoseDraftsAsync())
+        if (!await CheckPoseDraftsAsync(targetIsCurrent: SameMotion))
         {
             if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
             return false;

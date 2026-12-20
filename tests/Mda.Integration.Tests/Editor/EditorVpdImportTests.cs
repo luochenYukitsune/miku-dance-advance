@@ -29,6 +29,44 @@ public sealed class EditorVpdImportTests : IAsyncDisposable
     private readonly HeadlessUnitTestSession session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
 
     [Theory]
+    [InlineData("cancel-encoding")]
+    [InlineData("change-selection")]
+    [InlineData("register")]
+    public Task DraftDecisionBelongsToThePreparedPoseAndItsTarget(string action) => Run(Both, async (shell, window, path) =>
+    {
+        shell.Browser.SelectedBoneIndex = Array.IndexOf(Both, UtfLeft);
+        shell.Animation.PositionX = 5.5m;
+        Assert.True(shell.Animation.HasAnyDraft);
+        var original = Assert.Single(shell.Workspace.Motions).Motion;
+        var import = window.ImportPoseAsync(path);
+        var encoding = await EncodingPrompt(window, import);
+        Assert.True(shell.Animation.HasAnyDraft);
+        encoding.Close(action == "cancel-encoding" ? 0 : 2);
+        if (action != "cancel-encoding")
+        {
+            var drafts = await NextDialog(window, import);
+            Assert.Equal(EditorLocalization.Text("未登记姿态"), drafts.Title);
+            if (action == "change-selection") shell.Browser.SelectedModel = null;
+            drafts.Close(action == "register" ? 2 : 1);
+        }
+        await WaitForResultOrDialog(window, import);
+        Assert.Empty(window.OwnedWindows);
+        if (action == "register")
+        {
+            Assert.True(await import);
+            var keys = Assert.Single(shell.Workspace.Motions).Motion.BoneKeyframes;
+            Assert.Contains(keys, key => key.Frame == 17 && key.BoneName == UtfLeft && key.Translation.X == 5.5f);
+            Assert.Contains(keys, key => key.Frame == 17 && key.BoneName == CpLeft && key.Translation.X == 7);
+        }
+        else
+        {
+            Assert.False(await import);
+            Assert.Same(original, Assert.Single(shell.Workspace.Motions).Motion);
+            Assert.True(shell.Animation.HasAnyDraft);
+        }
+    });
+
+    [Theory]
     [InlineData("both", 1)]
     [InlineData("both", 2)]
     [InlineData("split", 2)]
