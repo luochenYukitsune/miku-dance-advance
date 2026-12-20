@@ -74,6 +74,17 @@
              RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
              BuildInParallel="false" />
   </Target>
+  <!-- Keep the SDK sample outside the test assembly and load it by its actual manifest. -->
+  <Target Name="BuildNotesSampleForTests" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_NotesReference Include="@(ReferencePath)" Condition="'%(ReferencePath.FrameworkReferenceName)' == 'Microsoft.NETCore.App' or '%(ReferencePath.Filename)' == 'Yukiori.Plugins.Contracts'" />
+    </ItemGroup>
+    <MakeDir Directories="$(TargetDir)NotesSample" />
+    <Csc Sources="../../scripts/sdk/sample/NotesPlugin.cs" References="@(_NotesReference)"
+         OutputAssembly="$(TargetDir)NotesSample/Sample.Notes.dll" TargetType="Library"
+         NoStandardLib="true" NoConfig="true" Deterministic="true" Nullable="enable" UseSharedCompilation="false" />
+    <Copy SourceFiles="../../scripts/sdk/sample/notes.json" DestinationFiles="$(TargetDir)NotesSample/mda-plugin.json" />
+  </Target>
   <Target Name="CopyEditorPluginFixture" AfterTargets="Build">
     <ItemGroup><EditorPluginFixtureFiles Include="$(ModernCacheRoot)/bin/Yukiori.PluginFixture/$(Configuration)/$(TargetFramework)/*.dll;$(ModernCacheRoot)/bin/Yukiori.PluginFixture/$(Configuration)/$(TargetFramework)/*.deps.json" /></ItemGroup>
     <Copy SourceFiles="@(EditorPluginFixtureFiles)" DestinationFolder="$(TargetDir)PluginFixtures" SkipUnchangedFiles="true" />
