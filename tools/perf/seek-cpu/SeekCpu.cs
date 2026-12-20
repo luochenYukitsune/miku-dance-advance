@@ -263,13 +263,13 @@ internal sealed partial class SeekCpu
             Console.WriteLine(JsonSerializer.Serialize(result));
             return 0;
         }
-        if (args is ["plan" or "audit", ..]) return Schedule.Run(args);
+        if (args is ["plan" or "audit" or "audit-witness", ..]) return Schedule.Run(args);
         if (args is ["report", ..]) return Report.Run(args);
         bool check = args is ["check"];
         int count = 0;
         if (!check && !(args is ["sample", "project" or "single", var n] && int.TryParse(n, out count) && count > 0))
         {
-            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | joint | load | open | export-cpu | long-run | plan <folder> | audit <folder> <plan-hash> <aa-hash> [abba-hash] | report project|single <count> <hz> <exit> | sample project|single <positive-count>");
+            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | joint | load | open | export-cpu | long-run | plan <folder> | audit <folder> <plan-hash> <aa-hash> [abba-hash] | audit-witness <folder> <plan-hash> <batch> <aa-hash> <aa-witness-hash> [<abba-hash> <abba-witness-hash>] | report project|single <count> <hz> <exit> | sample project|single <positive-count>");
             return 2;
         }
         Console.WriteLine(JsonSerializer.Serialize(new

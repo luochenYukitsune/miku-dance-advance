@@ -106,6 +106,80 @@ public sealed class PmmFractionalSeekTests
         AssertPose(playback, 2.75, 2.75f, 1.375f);
     }
 
+    [Theory]
+    [InlineData(5.375)]
+    [InlineData(1.625)]
+    [InlineData(5)]
+    public void IndependentRigidSeekStartsTheNextStepsAtTheExactLocalPose(double frame)
+    {
+        var backend = new TrackingSharedBackend { Gravity = new(0, -225, 0) };
+        using var playback = Playback(backend);
+        playback.Seek(7);
+        playback.SetPhysics(true);
+        playback.Seek(frame);
+
+        // A free dynamic body retains its initial X. Gravity moves it by -1/64 then -2/64.
+        // Only the vertex continues to rise by the animated morph, half a unit per frame.
+        float x = (float)frame;
+        Check(0, 0);
+        playback.Advance(frame + .25, 1d / 120);
+        Check(1, -1f / 64);
+        playback.Advance(frame + .5, 1d / 120);
+        Check(2, -3f / 64);
+        playback.Seek(frame);
+        Check(0, 0);
+
+        void Check(int steps, float fall)
+        {
+            double time = frame + steps * .25;
+            var root = new Vector3(x, fall, 0);
+            Assert.Equal(time, playback.CurrentFrame);
+            Assert.Equal(steps == 0 ? 0 : 1, playback.PhysicsLastStepCount);
+            Assert.Equal(root, playback.GetBoneWorldTransform(0, 0).Translation);
+            Assert.Equal(root + 2 * Vector3.UnitY, backend.GetBodyWorldTransform(0).Translation);
+            Assert.Equal(root + (float)time / 2 * Vector3.UnitY, playback.Frame.Surface.Snapshot.GetVertex(0).Position);
+        }
+    }
+
+    [Fact]
+    public void EnableAndRepeatedResetAtFractionalTimeClearUnpublishedMomentum()
+    {
+        var backend = new TrackingSharedBackend { Gravity = Vector3.Zero };
+        using var playback = Playback(backend);
+        playback.Seek(1.625);
+        playback.SetPhysics(true);
+        AssertPose(playback, 1.625, 1.625f, .8125f);
+        backend.ApplyImpulse(0, Vector3.UnitX, Vector3.Zero);
+        playback.Reset();
+        playback.Advance(1.875, 1d / 120);
+        Assert.Equal(1, playback.PhysicsLastStepCount);
+        AssertPose(playback, 1.875, 1.625f, .9375f);
+        playback.SetPhysics(false);
+        AssertPose(playback, 1.875, 1.875f, .9375f);
+        Assert.Equal(1, backend.Disposals);
+    }
+
+    [Fact]
+    public void FailedIndependentEnableAtFractionalTimeRetiresTheCandidateAndKeepsThePublication()
+    {
+        var backend = new TrackingSharedBackend
+        {
+            OnAccess = name =>
+            {
+                if (name == nameof(TrackingSharedBackend.Initialize)) throw new InvalidOperationException();
+            }
+        };
+        using var playback = Playback(backend);
+        playback.Seek(5.375);
+        var before = playback.Frame;
+        Assert.Throws<InvalidOperationException>(() => playback.SetPhysics(true));
+        Assert.Same(before, playback.Frame);
+        Assert.Equal(1, backend.Disposals);
+        playback.SetPhysics(false);
+        AssertPose(playback, 5.375, 5.375f, 2.6875f);
+        Assert.Equal(1, backend.Disposals);
+    }
+
     static void AssertPose(PmmProjectPlayback playback, double frame, float x, float y)
     {
         Assert.Equal(frame, playback.CurrentFrame);

@@ -13,7 +13,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-// Offline only. A ledger is an independently sealed witness, never inferred from the samples.
+// Offline only. A receipt alone cannot attest to which launch produced a stream.
 internal static class Schedule
 {
     private sealed record Plan(string Cell, string Reference, string A, string B, string Thermal,
@@ -21,6 +21,9 @@ internal static class Schedule
     private sealed record Slot(int Index, int Block, string Kind, string SlotId, string Image);
     private sealed record Entry(Slot Observed, string Plan, string Token, string Raw, int Exit,
         string Thermal, string Reference, string Before, string After, bool Exclusive, bool Drained, string State);
+    private sealed record Launch(string Batch, string Plan, Slot Observed, string Token);
+    private sealed record Completion(string Batch, string Token, string Stdout, int Exit);
+
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -33,9 +36,11 @@ internal static class Schedule
 
     public static int Run(string[] args)
     {
-        if (args is not (["plan", _] or ["audit", _, _, _] or ["audit", _, _, _, _]))
+        bool witnessed = args is ["audit-witness", ..] && args.Length is 6 or 8;
+        if (!witnessed && args is not (["plan", _] or ["audit", _, _, _] or ["audit", _, _, _, _]))
         {
             Console.Error.WriteLine("SeekCpu plan <folder> | audit <folder> <plan-sha256> <aa-sha256> [abba-sha256]");
+            Console.Error.WriteLine("SeekCpu audit-witness <folder> <plan-sha256> <batch> <aa-sha256> <aa-witness-sha256> [<abba-sha256> <abba-witness-sha256>]");
             return 2;
         }
 
@@ -56,14 +61,24 @@ internal static class Schedule
         }
 
         if (digest != args[2]) throw new InvalidDataException("Plan digest mismatch.");
-        var audit = new Audit(folder, plan, digest);
-        audit.ReadPhase(true, args[3]);
-        if (args.Length == 5) audit.ReadPhase(false, args[4]);
-        Console.WriteLine(JsonSerializer.Serialize(new
+        string? batch = witnessed ? args[3] : null;
+        if (batch != null && !Hex(batch, 32)) throw new InvalidDataException("Invalid batch.");
+        string aa = witnessed ? args[4] : args[3];
+        string? aaWitness = witnessed ? args[5] : null;
+        string? abba = args.Length switch { 5 => args[4], 8 => args[6], _ => null };
+        string? abbaWitness = args.Length == 8 ? args[7] : null;
+
+        var audit = new Audit(folder, plan, digest, batch);
+        audit.ReadPhase(true, aa, aaWitness);
+        if (abba != null) audit.ReadPhase(false, abba, abbaWitness);
+        var report = new
         {
-            plan = digest, phase = args.Length == 5 ? "AA+ABBA" : "AA",
+            plan = digest, phase = abba != null ? "AA+ABBA" : "AA",
             plan.Stage, plan.Metric, blocks = audit.Blocks
-        }, Json));
+        };
+        Console.WriteLine(witnessed
+            ? JsonSerializer.Serialize(new { batch, aa, aaWitness, abba, abbaWitness, report }, Json)
+            : JsonSerializer.Serialize(report, Json));
         return 0;
     }
 
@@ -93,17 +108,20 @@ internal static class Schedule
         }
     }
 
-    private sealed class Audit(string folder, Plan plan, string digest)
+    private sealed class Audit(string folder, Plan plan, string digest, string? batch)
     {
         private readonly HashSet<string> tokens = new(StringComparer.Ordinal);
         private readonly JsonElement checks = JsonSerializer.SerializeToElement(SeekCpu.Checks());
         private JsonElement? header;
         internal List<object> Blocks { get; } = [];
 
-        public void ReadPhase(bool calibration, string hash)
+        public void ReadPhase(bool calibration, string hash, string? witnessHash)
         {
-            string file = calibration ? "aa.jsonl" : "abba.jsonl";
+            string phase = calibration ? "aa" : "abba";
+            string file = phase + ".jsonl";
             using var ledger = Open(file, hash);
+            using var witness = batch == null ? null : Open(phase + ".witness.jsonl",
+                witnessHash ?? throw new InvalidDataException("Missing witness digest."));
             double[] values = new double[4];
             foreach (var slot in Slots(plan, calibration))
             {
@@ -116,6 +134,8 @@ internal static class Schedule
                     !entry.Drained || entry.State != "clean")
                     throw new InvalidDataException($"Unqualified slot {slot.Index}.");
 
+                if (witness != null) VerifyPair(witness, batch!, slot, entry);
+
                 int i = slot.Index % 4;
                 values[i] = ReadMetric(entry);
                 if (i == 3)
@@ -126,6 +146,17 @@ internal static class Schedule
                 }
             }
             if (ledger.ReadLine() != null) throw new InvalidDataException($"Extra entry in {file}.");
+            if (witness?.ReadLine() != null) throw new InvalidDataException($"Extra witness event in {phase}.");
+        }
+
+        private static void VerifyPair(TextReader witness, string batchId, Slot slot, Entry entry)
+        {
+            // Require a completed launch before the next slot. Distinct launches can emit identical bytes.
+            var launch = JsonSerializer.Deserialize<Launch>(witness.ReadLine() ?? "null", Json);
+            var completion = JsonSerializer.Deserialize<Completion>(witness.ReadLine() ?? "null", Json);
+            if (launch != new Launch(batchId, entry.Plan, slot, entry.Token) ||
+                completion != new Completion(batchId, entry.Token, entry.Raw, entry.Exit))
+                throw new InvalidDataException($"Witness mismatch at slot {slot.Index}.");
         }
 
         private double ReadMetric(Entry entry)
