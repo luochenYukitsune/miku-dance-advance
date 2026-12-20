@@ -96,7 +96,11 @@ internal static class Example
     {
         var enabled = manager.EnableAsync(Notes).GetAwaiter().GetResult();
         if (!enabled.Succeeded) throw new InvalidOperationException(enabled.Diagnostic);
-        var command = manager.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands).Single();
+        var commands = manager.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands);
+        var command = commands.Single(c => c.RegistrationId == "save");
+        var reader = commands.Single(c => c.RegistrationId == "read");
+        if (commands.Count != 2 || reader.PluginId != Notes)
+            throw new InvalidOperationException("Unexpected Notes registrations.");
         var context = AssemblyLoadContext.GetLoadContext(command.Value.GetType().Assembly);
         if (manager.Plugins.Single(p => p.Id == Notes).State != PluginState.Active ||
             command.PluginId != Notes || command.RegistrationId != "save" || context is not { IsCollectible: true })
@@ -108,10 +112,14 @@ internal static class Example
         if (backend.ExtensionsSnapshot.Count != 0 || backend.ResourcesSnapshot.Count != 0)
             throw new InvalidOperationException("Canceled save left project data.");
         var saved = command.Value.ExecuteAsync(input, CancellationToken.None).GetAwaiter().GetResult();
+        var result = reader.Value.ExecuteAsync(input, CancellationToken.None).GetAwaiter().GetResult();
+        using var payload = JsonDocument.Parse(result.Message);
         var disabled = manager.DisableAsync(Notes).GetAwaiter().GetResult();
         if (!disabled.Succeeded) throw new InvalidOperationException(disabled.Diagnostic);
         var memo = JsonSerializer.Deserialize<JsonElement>(backend.ExtensionsSnapshot["plugin.sample.notes.memo"]);
-        if (saved.Message != "saved" || memo.GetProperty("version").GetInt32() != 7 ||
+        if (!JsonElement.DeepEquals(payload.RootElement.GetProperty("memo"), memo) ||
+            !payload.RootElement.GetProperty("resource").GetBytesFromBase64().SequenceEqual(new byte[] { 0, 255, 0, 128, 42 }) ||
+            saved.Message != "saved" || memo.GetProperty("version").GetInt32() != 7 ||
             memo.GetProperty("text").GetString() != "雪❄" ||
             !backend.ResourcesSnapshot["render-resources/plugins/sample.notes/data/note.bin"]
                 .SequenceEqual(new byte[] { 0, 255, 0, 128, 42 }))

@@ -55,12 +55,21 @@ public sealed record McpAuthorizationDecision(
 /// </summary>
 public static class McpScopes
 {
-    public const string SceneRead = "scene.read";
+    public const string CharacterRead = CommandScopes.CharacterRead;
+    public const string CharacterWrite = CommandScopes.CharacterWrite;
+    public const string MotionRead = CommandScopes.MotionRead;
+    public const string MotionWrite = CommandScopes.MotionWrite;
+    public const string CameraRead = CommandScopes.CameraRead;
+    public const string CameraWrite = CommandScopes.CameraWrite;
+    public const string LightingRead = CommandScopes.LightingRead;
+    public const string LightingWrite = CommandScopes.LightingWrite;
+    public const string ExportRun = CommandScopes.ExportRun;
+    public const string SceneRead = CommandScopes.SceneRead;
     public const string TimelineRead = "timeline.read";
     public const string AssetsRead = "assets.read";
     public const string DiagnosticsRead = "diagnostics.read";
 
-    public const string SceneWrite = "scene.write";
+    public const string SceneWrite = CommandScopes.SceneWrite;
     public const string TimelineWrite = "timeline.write";
     public const string AssetsWrite = "assets.write";
 
@@ -69,31 +78,15 @@ public static class McpScopes
     public const string SceneDelete = "scene.delete";
 
     public static CommandScopeSet ReadOnlySet { get; } = CommandScopeSet.Of(
-        SceneRead,
-        TimelineRead,
-        AssetsRead,
-        DiagnosticsRead);
+        CharacterRead, MotionRead, CameraRead, LightingRead,
+        SceneRead, TimelineRead, AssetsRead, DiagnosticsRead);
 
     public static CommandScopeSet AssistedAuthoringSet { get; } = CommandScopeSet.Of(
-        SceneRead,
-        TimelineRead,
-        AssetsRead,
-        DiagnosticsRead,
-        SceneWrite,
-        TimelineWrite,
-        AssetsWrite);
+        [.. ReadOnlySet.Scopes, CharacterWrite, MotionWrite, CameraWrite, LightingWrite,
+            SceneWrite, TimelineWrite, AssetsWrite]);
 
     public static CommandScopeSet FullControlSet { get; } = CommandScopeSet.Of(
-        SceneRead,
-        TimelineRead,
-        AssetsRead,
-        DiagnosticsRead,
-        SceneWrite,
-        TimelineWrite,
-        AssetsWrite,
-        ProjectManage,
-        ExportExecute,
-        SceneDelete);
+        [.. AssistedAuthoringSet.Scopes, ProjectManage, ExportExecute, SceneDelete, ExportRun]);
 }
 
 /// <summary>

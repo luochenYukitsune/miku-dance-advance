@@ -28,12 +28,12 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
     public IReadOnlyList<HostCommandRegistration> GetRegistrations() =>
     [
         new(ListCommand, CommandDomainScopes.CharacterRead, HandleListAsync),
-        new(AddCommand, CommandDomainScopes.CharacterWrite, HandleAddAsync),
-        new(RemoveCommand, CommandDomainScopes.CharacterWrite, HandleRemoveAsync),
-        new(TransformCommand, CommandDomainScopes.CharacterWrite, HandleTransformAsync),
-        new(RenameCommand, CommandDomainScopes.CharacterWrite, HandleRenameAsync),
-        new(VisibilityCommand, CommandDomainScopes.CharacterWrite, HandleVisibilityAsync),
-        new(PurposeCommand, CommandDomainScopes.CharacterWrite, HandlePurposeAsync)
+        new(AddCommand, CommandDomainScopes.CharacterWrite, HandleAddAsync) { PayloadType = typeof(AddCharacterPayload) },
+        new(RemoveCommand, CommandDomainScopes.CharacterWrite, HandleRemoveAsync) { PayloadType = typeof(RemoveCharacterPayload) },
+        new(TransformCommand, CommandDomainScopes.CharacterWrite, HandleTransformAsync) { PayloadType = typeof(TransformCharacterPayload) },
+        new(RenameCommand, CommandDomainScopes.CharacterWrite, HandleRenameAsync) { PayloadType = typeof(RenameCharacterPayload) },
+        new(VisibilityCommand, CommandDomainScopes.CharacterWrite, HandleVisibilityAsync) { PayloadType = typeof(VisibilityCharacterPayload) },
+        new(PurposeCommand, CommandDomainScopes.CharacterWrite, HandlePurposeAsync) { PayloadType = typeof(PurposeCharacterPayload) }
     ];
 
     private static async ValueTask<CommandTargetOutcome> HandleListAsync(
@@ -187,18 +187,30 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
         Guid objectId = HostCommandJson.RequireGuid(payload.ObjectId, "objectId");
         string name = HostCommandJson.RequireNonBlank(payload.Name, "name");
 
-        await execution.ExecuteWorkspaceEditAsync(
+        string storedName = await execution.ExecuteWorkspaceEditAsync(
             context.Envelope.CallerId,
             CommandDomainScopes.CharacterWriteCapabilities,
             $"Command: {RenameCommand}",
             tx =>
             {
-                tx.RenameModel(objectId, name);
-                return ValueTask.FromResult(true);
+                try
+                {
+                    tx.RenameModel(objectId, name);
+                }
+                catch (ArgumentException error) when (error.ParamName == nameof(name))
+                {
+                    throw HostCommandJson.RejectInvalidPayload(error.Message);
+                }
+                return ValueTask.FromResult(tx.Snapshot.Scene.Models.Single(m => m.ObjectId == objectId).Name);
             },
             cancellationToken).ConfigureAwait(false);
 
-        return new CommandTargetOutcome(HostCommandJson.Serialize(new { objectId, name }));
+        // A normalized no-op returns a receipt but commits no workspace history step.
+        bool applied = execution.RollbackKind == HostCommandRollbackKind.UndoOneStep;
+        return new CommandTargetOutcome(
+            HostCommandJson.Serialize(new { objectId, name = storedName }),
+            AdvancesRevision: applied,
+            EmitEvent: applied);
     }
 
     private static async ValueTask<CommandTargetOutcome> HandleVisibilityAsync(

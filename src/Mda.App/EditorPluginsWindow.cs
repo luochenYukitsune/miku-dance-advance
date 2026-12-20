@@ -16,6 +16,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using Yukiori.Plugins;
 using Yukiori.Plugins.Contracts;
 using Yukiori.ViewOutput.D3D12;
@@ -170,7 +171,14 @@ internal sealed class EditorPluginsWindow : Window
         Content = root;
         plugins.SelectionChanged += (_, _) => RefreshSelection();
         commands.SelectionChanged += (_, _) => RefreshAvailability();
-        enable.Click += async (_, _) => await PerformAsync(() => service.SetEnabledAsync(SelectedId(), true));
+        enable.Click += async (_, _) =>
+        {
+            if (plugins.SelectedItem is not PluginInfo selected) return;
+            await PerformAsync(() => service.EnableFromWindowAsync(selected, plugin =>
+                EditorDialogs.ConfirmAsync(this, Text("InProcessTitle"),
+                    Format("Mda.Text.Plugins.InProcessRisk", plugin.Id, plugin.Version),
+                    Text("InProcessAllow"), destructive: true)));
+        };
         disable.Click += async (_, _) => await PerformAsync(() => service.SetEnabledAsync(SelectedId(), false));
         rescan.Click += async (_, _) => await PerformAsync(() => service.RefreshAsync());
         import.Click += async (_, _) =>
@@ -220,9 +228,24 @@ internal sealed class EditorPluginsWindow : Window
         };
         close.Click += (_, _) => Close();
         Closing += (_, args) => { if (busy) { args.Cancel = true; SetLocalizedResult(static () => Text("Wait")); } };
+        Opened += (_, _) =>
+        {
+            service.PluginsChanged += OnPluginsChanged;
+            Refresh();
+        };
+        Closed += (_, _) => service.PluginsChanged -= OnPluginsChanged;
         EditorLocalization.Observe(this, static window => window.Refresh());
         SetLiteralResult(service.Diagnostic ?? "");
         Refresh();
+    }
+
+    private void OnPluginsChanged(object? sender, EventArgs args)
+    {
+        // A worker may exit without a button action. PerformAsync refreshes busy operations.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsVisible && !busy) Refresh();
+        });
     }
 
     private string SelectedId() => (plugins.SelectedItem as PluginInfo)?.Id ?? "";
@@ -274,6 +297,8 @@ internal sealed class EditorPluginsWindow : Window
 
             pluginBadges.Children.Clear();
             pluginBadges.Children.Add(CreateBadge(service.IsBundledDefaultPlugin(selected.Id) ? Text("Source.Bundled") : Text("Source.UserImported")));
+            if (service.Manager.DefaultWorker is not null && selected.State != PluginState.Incompatible)
+                pluginBadges.Children.Add(CreateBadge(Text(service.Manager.RunsInWorker(selected) ? "Worker" : "InProcess")));
             if (selected.Capabilities is not null)
             {
                 foreach (string cap in selected.Capabilities)

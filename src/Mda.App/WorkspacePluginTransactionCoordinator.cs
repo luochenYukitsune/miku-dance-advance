@@ -262,11 +262,15 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
 
     internal int PluginEditRevision => pluginEditRevision;
 
-    internal void AttachActiveEditCommitObserver(Action<PluginEditCommitSnapshot> observer)
+    // The origin belongs to the transaction holding editGate, not to all concurrent submissions.
+    internal object? ActiveEditOrigin { get; private set; }
+
+    internal void AttachActiveEditCommitObserver(object origin, Action<PluginEditCommitSnapshot> observer)
     {
         ArgumentNullException.ThrowIfNull(observer);
         if (!inPluginTransaction.Value)
             throw new InvalidOperationException("Edit commit observer can only be attached inside an active EditAsync transaction.");
+        ActiveEditOrigin = origin;
         activeEditCommitObserver = observer;
     }
 
@@ -322,10 +326,10 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         }
     }
 
-    internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope)
+    internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope, Action? onSnapshot = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        return new ScopedWorkspaceService(this, scope);
+        return new ScopedWorkspaceService(this, scope, onSnapshot);
     }
 
     internal WorkspaceSelectionSummary CaptureSelectionSummary()
@@ -400,9 +404,15 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         }, cancellationToken);
     }
 
-    internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(CancellationToken cancellationToken = default)
+    internal Task<WorkspaceSnapshot> CaptureWorkspaceSnapshotAsync(
+        CancellationToken cancellationToken = default, Action? onSnapshot = null)
         => CaptureReadOnlyOnUiOwnerAsync(
-            GetOrBuildWorkspaceSnapshot,
+            () =>
+            {
+                // Observe the revision under the same owner and edit gate as the data, including cache hits.
+                onSnapshot?.Invoke();
+                return GetOrBuildWorkspaceSnapshot();
+            },
             cancellationToken,
             "Cannot call GetSnapshotAsync inside an active EditAsync transaction; read tx.Snapshot instead.");
 
@@ -621,6 +631,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
 
     internal Task<PluginEditRollbackStatus> TryRollbackCommittedEditAsync(
         PluginEditRollbackCheckpoint checkpoint,
+        object origin,
         Guid expectedDocumentId,
         long expectedHistoryVersion,
         long expectedTopUndoEntryId,
@@ -667,6 +678,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                 inPluginCommitOrRollback.Value = true;
                 Interlocked.Increment(ref activePluginTransactions);
                 rollbackTransactionActive = true;
+                ActiveEditOrigin = origin;
 
                 // Roll back SceneProjectSession FIRST so any preparation failure leaves
                 // workspace fields and history stacks untouched and consistent.
@@ -734,7 +746,10 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
             {
                 inPluginCommitOrRollback.Value = false;
                 if (rollbackTransactionActive)
+                {
+                    ActiveEditOrigin = null;
                     Interlocked.Decrement(ref activePluginTransactions);
+                }
                 editGate.Release();
             }
         }, cancellationToken);
@@ -860,7 +875,8 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
 
     private sealed class ScopedWorkspaceService(
         WorkspacePluginTransactionCoordinator coordinator,
-        PluginServiceScope scope) : IWorkspaceService
+        PluginServiceScope scope,
+        Action? onSnapshot) : IWorkspaceService
     {
         private IEditorWorkspacePluginHost Host => coordinator.host;
 
@@ -874,7 +890,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
         {
             Host.ThrowIfDisposed();
             RequireCapability(PluginCapabilities.WorkspaceRead);
-            return coordinator.CaptureWorkspaceSnapshotAsync(cancellationToken);
+            return coordinator.CaptureWorkspaceSnapshotAsync(cancellationToken, onSnapshot);
         }
 
         public Task<ActorMotionSnapshot> GetActorMotionAsync(Guid objectId, CancellationToken cancellationToken = default)
@@ -921,6 +937,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                     cancellationToken.ThrowIfCancellationRequested();
                     coordinator.inPluginTransaction.Value = true;
                     coordinator.activeEditCommitObserver = null;
+                    coordinator.ActiveEditOrigin = null;
                     Interlocked.Increment(ref coordinator.activePluginTransactions);
                     pluginTransactionActive = true;
 
@@ -1376,6 +1393,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                 finally
                 {
                     coordinator.activeEditCommitObserver = null;
+                    coordinator.ActiveEditOrigin = null;
                     coordinator.inPluginCommitOrRollback.Value = false;
                     if (pluginTransactionActive)
                         Interlocked.Decrement(ref coordinator.activePluginTransactions);

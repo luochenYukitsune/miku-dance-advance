@@ -18,10 +18,12 @@ internal static class EditorPluginAuthorization
         typeof(EditorPluginAuthorization).Assembly, Path.Combine(AppContext.BaseDirectory, "plugins"));
 
     // Store neither machine-specific paths nor user names in the grant file.
-    internal static string Grant(PluginInfo plugin)
+    internal static string Grant(PluginInfo plugin, bool inProcess = false)
     {
         string location = OperatingSystem.IsWindows() ? plugin.Directory.ToUpperInvariant() : plugin.Directory;
         string identity = $"{PluginHostInfo.CurrentApiVersion}\0{location}\0{plugin.Id}\0{plugin.Package!.Digest}";
+        // A legacy enablement or worker approval must never authorize execution in the editor.
+        if (inProcess) identity = "in-process\0" + identity;
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
     }
 }
