@@ -27,4 +27,6 @@ await peer.RunAsync(cancellationToken);
 - 遇到修订冲突先重新读取状态并由调用方重新决定是否提交。不要把旧操作直接重定向到当前项目。
 - 删除角色、骨骼或表情关键帧、灯光或灯组，新建场景和执行导出均要求单次确认。辅助创作不授予导出权限。宿主须通过受信渠道核对 `error.data.challengeId` 对应的调用者、工具、目标和规范化参数摘要，使用 `peer.Confirmations` 作出批准、拒绝或取消决定。只有获批后，调用方才能在同一会话用原参数和原目标附加 `params._meta.confirmation` 对象，提供 `challengeId` 与 `token`。切勿记录令牌。授权变化、过期或会话关闭后重新申请确认。
 
+在通过 `CreateForWorkspace` 绑定的工作区中，本地编辑、撤销和重做分别产生 `scene.edited`、`scene.undo` 和 `scene.redo` 事件。它们与远程命令共用修订号。读操作、仅保存和空栈撤销不增加修订号。旧命令的重放回执保留原提交时的修订号，即使本地已经撤销该命令。通过最新事件或重新查询判断当前状态。
+
 实际消息序列及事件、撤销的验证见 [MCP 与 IPC 联测](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.Mcp.cs)。

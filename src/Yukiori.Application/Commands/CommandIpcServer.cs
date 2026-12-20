@@ -120,6 +120,21 @@ public sealed class CommandIpcServer : IAsyncDisposable
         }
     }
 
+    /// <summary>Report an edit at its workspace commit point, including command and rollback notifications.</summary>
+    public void RecordHostEdit(string documentId, RevisionMutationKind mutation, bool fromCommand)
+    {
+        if (!IsRunning)
+            return;
+        string name = mutation switch
+        {
+            RevisionMutationKind.Apply => "scene.edited",
+            RevisionMutationKind.Undo => "scene.undo",
+            RevisionMutationKind.Redo => "scene.redo",
+            _ => throw new ArgumentOutOfRangeException(nameof(mutation))
+        };
+        _coordinator.ObserveHostMutation(documentId, name, mutation, fromCommand);
+    }
+
     internal Task<CommandResultEnvelope> SubmitHostCommandAsync(CommandEnvelope envelope, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(!IsRunning, this);

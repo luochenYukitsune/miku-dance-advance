@@ -253,6 +253,199 @@ public sealed partial class HostCommandIpcEndToEndTests
     }
 
     [Fact]
+    public async Task LocalHistory_RejectsStaleMcpAndIpcWritesAndPreservesTheOriginalReceipt()
+    {
+        using var workspace = CreateWorkspace();
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener,
+            new HostCommandIpcServiceOptions { DefaultCallerId = "writer" });
+        await service.StartAsync(Ct);
+        await using var peer = new McpPeer(service, McpAuthorizationPolicy.AssistedAuthoring);
+        await peer.InitializeAsync();
+        await using var client = new YukioriCommandClient(listener.ConnectClient());
+        var initial = await client.ConnectAsync(service.PrimarySessionToken, Ct);
+        var document = initial.DocumentId;
+        var added = await peer.CallAsync("character.add", new
+        {
+            sourcePath = WriteMinimalRiggedPmx("local.pmx"), name = "A", role = "Character"
+        }, Target("add", new ProjectRevision(document, 0)));
+        var objectId = Content(added).GetProperty("objectId").GetGuid();
+        var rename = new { objectId, name = "B" };
+        var receipt = await client.SubmitAsync("character.rename", JsonSerializer.Serialize(rename),
+            "rename", document, 1, ["character.write"], Ct);
+        Assert.True(receipt.Succeeded, receipt.Error?.ToString());
+        Assert.Equal(new ProjectRevision(document, 2), receipt.Revision);
+
+        async Task CheckAsync(string expected, long revision)
+        {
+            var read = await peer.CallAsync("character.list");
+            Assert.Equal(expected, Assert.Single(Content(read).GetProperty("models").EnumerateArray()).GetProperty("name").GetString());
+            Assert.Equal(revision, read.GetProperty("_meta").GetProperty("revision").GetProperty("revision").GetInt64());
+            Assert.Equal(new ProjectRevision(document, revision), service.Coordinator.RevisionState.Current);
+            Assert.Equal(revision, service.Coordinator.EventStream.LatestSequence);
+        }
+
+        Assert.True(workspace.Undo());
+        await CheckAsync("A", 3);
+        await peer.CallAsync("character.rename", new { objectId, name = "C" },
+            Target("stale", new ProjectRevision(document, 2)), McpErrorCode.RevisionConflict);
+        var replay = await peer.CallAsync("character.rename", rename, Target("rename", new ProjectRevision(document, 1)));
+        var meta = replay.GetProperty("_meta");
+        Assert.True(meta.GetProperty("replayedFromLedger").GetBoolean());
+        Assert.Equal(2, meta.GetProperty("revision").GetProperty("revision").GetInt64());
+        await CheckAsync("A", 3);
+
+        Assert.True(workspace.Redo());
+        Assert.False(workspace.Redo());
+        await CheckAsync("B", 4);
+        workspace.Edit(edit => edit.Composition.SetObjectMetadata(objectId, "D", ModelRole.Character));
+        workspace.Save(Path.Combine(_tempDir, "local.pma"), Ct);
+        await CheckAsync("D", 5);
+        var rejected = await client.SubmitAsync("character.rename", JsonSerializer.Serialize(rename),
+            "late", document, 4, ["character.write"], Ct);
+        Assert.Equal(CommandErrorCode.RevisionConflict, rejected.Error?.Code);
+        await CheckAsync("D", 5);
+
+        workspace.New();
+        var switched = new ProjectRevision(workspace.DocumentId.ToString("D"), 0);
+        Assert.NotEqual(document, switched.DocumentId);
+        Assert.Equal(switched, service.Coordinator.RevisionState.Current);
+        await peer.CallAsync("character.rename", rename, Target("old", new ProjectRevision(document, 5)),
+            McpErrorCode.RevisionConflict);
+        var events = (await client.ReplayEventsSinceAsync(0, cancellationToken: Ct)).Events;
+        Assert.Equal([1L, 2L, 3L, 4L, 5L, 6L], events.Select(e => e.Sequence).ToArray());
+        Assert.Equal([RevisionMutationKind.Apply, RevisionMutationKind.Apply, RevisionMutationKind.Undo,
+            RevisionMutationKind.Redo, RevisionMutationKind.Apply, RevisionMutationKind.SwitchDocument],
+            events.Select(e => e.MutationKind).ToArray());
+        for (int i = 0; i < 5; i++)
+            Assert.Equal(new ProjectRevision(document, i + 1), events[i].Revision);
+        Assert.Equal(switched, events[^1].Revision);
+    }
+
+    [Fact]
+    public async Task LocalHistory_UndoBeforeUiDispatchRejectsAnAlreadyQueuedRename()
+    {
+        using var workspace = CreateWorkspace();
+        var path = WriteMinimalRiggedPmx("queued.pmx");
+        var objectId = workspace.AddModel(path, EditorProjectWorkspace.LoadModelAsset(path, Ct), ModelRole.Character);
+        workspace.Edit(edit => edit.Composition.SetObjectMetadata(objectId, "A", ModelRole.Character));
+        workspace.Edit(edit => edit.Composition.SetObjectMetadata(objectId, "B", ModelRole.Character));
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await service.StartAsync(Ct);
+        await using var peer = new McpPeer(service, McpAuthorizationPolicy.AssistedAuthoring);
+        await peer.InitializeAsync();
+        var target = service.Coordinator.RevisionState.Current;
+        workspace.UiThreadMarshaler = work =>
+        {
+            workspace.UiThreadMarshaler = null;
+            Assert.True(workspace.Undo());
+            return work();
+        };
+
+        try
+        {
+            await peer.CallAsync("character.rename", new { objectId, name = "C" },
+                Target("queued", target), McpErrorCode.RevisionConflict);
+        }
+        finally
+        {
+            workspace.UiThreadMarshaler = null;
+        }
+
+        var models = Content(await peer.CallAsync("character.list")).GetProperty("models");
+        Assert.Equal("A", Assert.Single(models.EnumerateArray()).GetProperty("name").GetString());
+        Assert.True(workspace.CanRedo);
+        Assert.Equal(new ProjectRevision(target.DocumentId, 1), service.Coordinator.RevisionState.Current);
+        Assert.Equal(1, service.Coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task LocalHistory_CancelledCommandAndItsRollbackPublishNothingThenRetryCommitsOnce()
+    {
+        using var workspace = CreateWorkspace();
+        var path = WriteMinimalRiggedPmx("cancel.pmx");
+        var objectId = workspace.AddModel(path, EditorProjectWorkspace.LoadModelAsset(path, Ct), ModelRole.Character);
+        workspace.Edit(edit => edit.Composition.SetObjectMetadata(objectId, "A", ModelRole.Character));
+        var undoId = workspace.TopUndoEntryId;
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await service.StartAsync(Ct);
+        await using var peer = new McpPeer(service, McpAuthorizationPolicy.AssistedAuthoring);
+        await peer.InitializeAsync();
+        var before = service.Coordinator.RevisionState.Current;
+        var rename = new { objectId, name = "B" };
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        void CancelOnChange(object? sender, EventArgs args) => cancellation.Cancel();
+        workspace.Changed += CancelOnChange;
+        try
+        {
+            var result = await service.Coordinator.SubmitAsync(new CommandEnvelope(CommandProtocolVersion.V1,
+                "retry", "character.rename", "writer", CommandScopeSet.Of("character.write"),
+                documentId: before.DocumentId, expectedRevision: 0, payloadJson: JsonSerializer.Serialize(rename)),
+                cancellation.Token);
+            Assert.Equal(CommandErrorCode.Cancelled, result.Error?.Code);
+        }
+        finally
+        {
+            workspace.Changed -= CancelOnChange;
+        }
+
+        Assert.Equal(before, service.Coordinator.RevisionState.Current);
+        Assert.Equal(0, service.Coordinator.EventStream.LatestSequence);
+        Assert.Equal(undoId, workspace.TopUndoEntryId);
+        Assert.False(workspace.CanRedo);
+        var models = Content(await peer.CallAsync("character.list")).GetProperty("models");
+        Assert.Equal("A", Assert.Single(models.EnumerateArray()).GetProperty("name").GetString());
+        var retry = await peer.CallAsync("character.rename", rename, Target("retry", before));
+        Assert.False(retry.GetProperty("_meta").GetProperty("replayedFromLedger").GetBoolean());
+        Assert.Equal(1, service.Coordinator.RevisionState.Revision);
+        Assert.Equal(1, service.Coordinator.EventStream.LatestSequence);
+        Assert.True(workspace.Undo());
+        Assert.Equal(undoId, workspace.TopUndoEntryId);
+        Assert.Equal(2, service.Coordinator.RevisionState.Revision);
+        Assert.Equal(2, service.Coordinator.EventStream.LatestSequence);
+    }
+
+    [Fact]
+    public async Task LocalHistory_UndoAfterUiCommitKeepsReceiptAndEventsInMutationOrder()
+    {
+        using var workspace = CreateWorkspace();
+        var path = WriteMinimalRiggedPmx("late.pmx");
+        var objectId = workspace.AddModel(path, EditorProjectWorkspace.LoadModelAsset(path, Ct), ModelRole.Character);
+        workspace.Edit(edit => edit.Composition.SetObjectMetadata(objectId, "A", ModelRole.Character));
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await service.StartAsync(Ct);
+        await using var peer = new McpPeer(service, McpAuthorizationPolicy.AssistedAuthoring);
+        await peer.InitializeAsync();
+        var before = service.Coordinator.RevisionState.Current;
+        // Perform a local undo after the UI owner commits, before the command continuation runs.
+        workspace.UiThreadMarshaler = async work =>
+        {
+            workspace.UiThreadMarshaler = null;
+            await work();
+            Assert.True(workspace.Undo());
+        };
+
+        var args = new { objectId, name = "B" };
+        var request = Target("rename", before);
+        var response = await peer.CallAsync("character.rename", args, request);
+        Assert.Equal(1, response.GetProperty("_meta").GetProperty("revision").GetProperty("revision").GetInt64());
+        var replay = await peer.CallAsync("character.rename", args, request);
+        Assert.True(replay.GetProperty("_meta").GetProperty("replayedFromLedger").GetBoolean());
+        Assert.Equal(1, replay.GetProperty("_meta").GetProperty("revision").GetProperty("revision").GetInt64());
+        var models = Content(await peer.CallAsync("character.list")).GetProperty("models");
+        Assert.Equal("A", Assert.Single(models.EnumerateArray()).GetProperty("name").GetString());
+        Assert.Equal(new ProjectRevision(before.DocumentId, 2), service.Coordinator.RevisionState.Current);
+        await using var observer = new YukioriCommandClient(listener.ConnectClient());
+        await observer.ConnectAsync(service.PrimarySessionToken, Ct);
+        var events = (await observer.ReplayEventsSinceAsync(0, cancellationToken: Ct)).Events;
+        Assert.Equal(["character.rename", "scene.undo"], events.Select(e => e.CommandName).ToArray());
+        Assert.Equal([1L, 2L], events.Select(e => e.Revision.Revision).ToArray());
+    }
+
+    [Fact]
     public async Task Mcp_InvalidSecondKeyframeCannotCommitTheFirstAndCorrectedBatchUndoesTogether()
     {
         using var workspace = CreateWorkspace();

@@ -74,6 +74,8 @@ public sealed class UnifiedCommandCoordinator : IDisposable
     private readonly SemaphoreSlim _executionGate = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly Lock _lifecycleLock = new();
+    private readonly Lock _hostMutationGate = new();
+    private Queue<HostMutation>? _afterCommand;
     private int _activeCount;
     private bool _disposing;
     private bool _resourcesDisposed;
@@ -97,6 +99,55 @@ public sealed class UnifiedCommandCoordinator : IDisposable
     public ProjectRevisionState RevisionState => _revisionState;
     public CommandIdempotencyLedger Ledger => _ledger;
     public CommandEventStream EventStream => _eventStream;
+
+    private readonly record struct HostMutation(string DocumentId, string Name, RevisionMutationKind Kind);
+
+    // Local edits before the command reaches its owner must immediately invalidate stale writes.
+    // Once the owner applies the command, preserve its place in history until its receipt is final.
+    internal void ObserveHostMutation(string documentId, string name, RevisionMutationKind kind, bool fromCommand)
+    {
+        var change = new HostMutation(documentId, name, kind);
+        lock (_hostMutationGate)
+        {
+            if (fromCommand)
+            {
+                if (_executionGate.CurrentCount == 0)
+                    _afterCommand ??= new();
+                return;
+            }
+
+            if (_afterCommand is not null)
+            {
+                _afterCommand.Enqueue(change);
+                return;
+            }
+        }
+        PublishHostMutation(change);
+    }
+
+    private void PublishHostMutation(HostMutation change)
+    {
+        if (_revisionState.TryAdvanceIfExpected(change.DocumentId, null, change.Kind, out var revision))
+            _eventStream.Publish(Guid.NewGuid().ToString("N"), change.Name, revision, change.Kind, null, ReceiptTime());
+    }
+
+    private void FlushHostMutations()
+    {
+        while (true)
+        {
+            HostMutation next;
+            lock (_hostMutationGate)
+            {
+                if (_afterCommand is null || !_afterCommand.TryDequeue(out next))
+                {
+                    _afterCommand = null;
+                    return;
+                }
+            }
+            // Subscribers may cause further edits. Never invoke them under the queue lock.
+            PublishHostMutation(next);
+        }
+    }
 
     public async Task<CommandResultEnvelope> SubmitAsync(
         CommandEnvelope envelope,
@@ -461,7 +512,10 @@ public sealed class UnifiedCommandCoordinator : IDisposable
         finally
         {
             if (gateAcquired)
-                _executionGate.Release();
+            {
+                try { FlushHostMutations(); }
+                finally { _executionGate.Release(); }
+            }
         }
     }
 

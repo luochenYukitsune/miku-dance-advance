@@ -262,11 +262,15 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
 
     internal int PluginEditRevision => pluginEditRevision;
 
-    internal void AttachActiveEditCommitObserver(Action<PluginEditCommitSnapshot> observer)
+    // The origin belongs to the transaction holding editGate, not to all concurrent submissions.
+    internal object? ActiveEditOrigin { get; private set; }
+
+    internal void AttachActiveEditCommitObserver(object origin, Action<PluginEditCommitSnapshot> observer)
     {
         ArgumentNullException.ThrowIfNull(observer);
         if (!inPluginTransaction.Value)
             throw new InvalidOperationException("Edit commit observer can only be attached inside an active EditAsync transaction.");
+        ActiveEditOrigin = origin;
         activeEditCommitObserver = observer;
     }
 
@@ -621,6 +625,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
 
     internal Task<PluginEditRollbackStatus> TryRollbackCommittedEditAsync(
         PluginEditRollbackCheckpoint checkpoint,
+        object origin,
         Guid expectedDocumentId,
         long expectedHistoryVersion,
         long expectedTopUndoEntryId,
@@ -667,6 +672,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                 inPluginCommitOrRollback.Value = true;
                 Interlocked.Increment(ref activePluginTransactions);
                 rollbackTransactionActive = true;
+                ActiveEditOrigin = origin;
 
                 // Roll back SceneProjectSession FIRST so any preparation failure leaves
                 // workspace fields and history stacks untouched and consistent.
@@ -734,7 +740,10 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
             {
                 inPluginCommitOrRollback.Value = false;
                 if (rollbackTransactionActive)
+                {
+                    ActiveEditOrigin = null;
                     Interlocked.Decrement(ref activePluginTransactions);
+                }
                 editGate.Release();
             }
         }, cancellationToken);
@@ -921,6 +930,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                     cancellationToken.ThrowIfCancellationRequested();
                     coordinator.inPluginTransaction.Value = true;
                     coordinator.activeEditCommitObserver = null;
+                    coordinator.ActiveEditOrigin = null;
                     Interlocked.Increment(ref coordinator.activePluginTransactions);
                     pluginTransactionActive = true;
 
@@ -1376,6 +1386,7 @@ internal sealed class WorkspacePluginTransactionCoordinator : IDisposable
                 finally
                 {
                     coordinator.activeEditCommitObserver = null;
+                    coordinator.ActiveEditOrigin = null;
                     coordinator.inPluginCommitOrRollback.Value = false;
                     if (pluginTransactionActive)
                         Interlocked.Decrement(ref coordinator.activePluginTransactions);
