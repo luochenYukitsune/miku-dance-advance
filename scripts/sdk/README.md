@@ -65,7 +65,7 @@ python -B -X utf8 -S scripts/sdk/test_delivery.py (Join-Path $kit "feed") (Join-
 |---|---|---|
 | `--bepu` | Bepu | 直接构造 Bepu 后端，两实例反向重力，逐步检查刚体、骨骼、复位和释放 |
 | `--bullet <mmd_bullet.dll>` | Bullet | 使用[本地编译](../../docs/development/build.md)的 x64 刚体桥，独立于 Bepu 和软体桥 |
-| `--plugin` | Plugin | 只用 Contracts 编译现有 Hello 示例，宿主引用 Plugins，共享唯一契约，执行、停用、验证卸载请求 |
+| `--plugin` | Plugin | 分别只用 Contracts 编译 Hello 和第三方 [Notes](sample/NotesPlugin.cs)，宿主引用 Plugins，验证发现、拒载旧清单、执行、停用与释放 |
 | `--dxc <解压根目录>` | Modern | 按仓内 DXC 清单核对二进制与声明。用 D3D12 硬件会话对角色三角形离屏取两帧，检查运动前后的中心像素和背景，首帧保存为 65×65 RGBA8 |
 
-关物理仍需 `Yukiori.Physics` 契约。宿主在调用示例之前检查部署清单，缺 DLL、原生文件或字节不匹配时输出 `REJECT` 和文件名并退出 20。缺传递包在还原阶段按包名报告 NU1101。检查只覆盖本示例的独立部署，不提供任意宿主进程的冲突处理。插件验证不保证 GC 已回收上下文。实验不覆盖软体 SDK、MatCap、超分组件、安装或正式发布。
+关物理仍需 `Yukiori.Physics` 契约。宿主在调用示例之前检查部署清单，缺 DLL、原生文件或字节不匹配时输出 `REJECT` 和文件名并退出 20。缺传递包在还原阶段按包名报告 NU1101。检查只覆盖本示例的独立部署，不提供任意宿主进程的冲突处理。Notes 在独立测试进程内验证释放后的回收，实际宿主不能依赖即时回收。实验不覆盖软体 SDK、MatCap、超分组件、安装或正式发布。
