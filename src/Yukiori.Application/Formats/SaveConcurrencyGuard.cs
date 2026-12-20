@@ -459,8 +459,8 @@ public sealed class SaveGuardLease : IDisposable
         return guard.RecheckForLease(leaseId, ExpectedToken, options, cancellationToken);
     }
 
-    /// <summary>Records a verified clean commit, refreshes the tracked target token, and clears any prior uncertain state
-    /// when saving to a safe destination.</summary>
+    /// <summary>Checks the destination against evidence captured from the staged bytes, then refreshes the baseline.
+    /// Missing or mismatched evidence locks automatic overwrite and throws <see cref="SaveUncertainCommitException"/>.</summary>
     public SaveCommitResult CompleteCommit(SaveTargetToken? postCommitToken = null,
         CancellationToken cancellationToken = default)
     {
@@ -470,10 +470,14 @@ public sealed class SaveGuardLease : IDisposable
         return result;
     }
 
-    /// <summary>Records that atomic publication succeeded while post-commit cleanup failed. Refreshes the tracked token
-    /// when the committed file is verifiable; otherwise escalates to <see cref="UncertainSaveStatus.UncertainCommit"/>.</summary>
+    /// <summary>Without independent evidence, a cleanup failure cannot establish the current file's identity.</summary>
     public UncertainSaveState RecordCommittedWithCleanupFailure(Exception cleanupException,
-        CancellationToken cancellationToken = default, SaveTargetToken? postCommitToken = null)
+        CancellationToken cancellationToken = default)
+        => RecordCommittedWithCleanupFailure(cleanupException, cancellationToken, postCommitToken: null);
+
+    /// <summary>Verifies the published file against the staged content even when subsequent cleanup failed.</summary>
+    public UncertainSaveState RecordCommittedWithCleanupFailure(Exception cleanupException,
+        CancellationToken cancellationToken, SaveTargetToken? postCommitToken)
     {
         ArgumentNullException.ThrowIfNull(cleanupException);
         EnsureActive();
@@ -655,7 +659,8 @@ public sealed class SaveConcurrencyGuard
         }
     }
 
-    /// <summary>Executes a save operation under optimistic concurrency and uncertain-commit protection.</summary>
+    /// <summary>Use <see cref="SaveExecutionContext.PublishFile"/> in the callback to publish the staged file.
+    /// A callback returning without publication evidence cannot establish a new baseline.</summary>
     public SaveCommitResult ExecuteGuardedSave(string destinationPath, SaveOperationKind operationKind,
         Action<SaveExecutionContext> publishAction, SaveTargetToken? explicitExpectedToken = null,
         SavePreflightOptions? options = null, CancellationToken cancellationToken = default)

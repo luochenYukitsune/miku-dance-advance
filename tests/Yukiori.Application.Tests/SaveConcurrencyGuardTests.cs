@@ -784,6 +784,47 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
         Assert.Equal(UncertainSaveStatus.Clean, first.UncertainState.Status);
     }
 
+    [Fact]
+    public async Task ContendingGuardCannotPublishBetweenFinalCheckAndMove()
+    {
+        string path = FilePath("overlap.pma");
+        File.WriteAllText(path, "O");
+        var ct = Token;
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        bool inCallback = false;
+        var first = new SaveConcurrencyGuard(hashReader: (file, token) =>
+        {
+            string digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(file)));
+            if (inCallback && checking.TrySetResult())
+                resume.Wait(token);
+            return digest;
+        });
+        var second = new SaveConcurrencyGuard();
+        first.TrackLoadedTarget(path, ct);
+        second.TrackLoadedTarget(path, ct);
+        Task publication = Task.Run(() => first.ExecuteGuardedSave(path, SaveOperationKind.Save, context =>
+        {
+            inCallback = true;
+            Publish(context, "A", ct);
+            inCallback = false;
+        }, cancellationToken: ct), ct);
+        try
+        {
+            Assert.Same(checking.Task, await Task.WhenAny(checking.Task, publication));
+            var conflict = Assert.Throws<SaveConcurrencyException>(() =>
+                second.ExecuteGuardedSave(path, SaveOperationKind.Save, c => Publish(c, "B", ct), cancellationToken: ct));
+            Assert.Equal(SavePreflightOutcome.SaveAlreadyInProgress, conflict.Outcome);
+            Assert.Equal("O", File.ReadAllText(path));
+        }
+        finally
+        {
+            resume.Set();
+            await publication;
+        }
+        Assert.Equal("A", File.ReadAllText(path));
+    }
+
     private static void Publish(SaveExecutionContext context, string text, CancellationToken token)
     {
         string temporary = context.DestinationPath + "." + Guid.NewGuid().ToString("N");
