@@ -1932,10 +1932,11 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                         return Task.CompletedTask;
                     }
                 };
+                var response = new TaskCompletionSource<StartupUpdateRelease?>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var updates = new StartupUpdateService(
                     new StartupUpdateOptions { Endpoint = new Uri("https://updates.test.invalid/feed.json") },
                     "0.1.8",
-                    () => new StubUpdateMetadataSource(new StartupUpdateRelease("0.2.0", "Release notes")));
+                    () => new StubUpdateMetadataSource(response.Task));
 
                 EditorStartupApplication.StartWithUpdates(desktop, updates, configuration);
                 app = EditorStartupApplication.Current!;
@@ -1958,6 +1959,13 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 app.StartupWindow.Show();
                 clock.Milliseconds = 45;
                 PumpFrames(app.StartupWindow);
+
+                // A fast response can show the update before the first paint callback. This test
+                // measures two distinct surfaces, so release the response only after that commit.
+                await PumpUntilAsync(() => app.StartupWindow.IsFirstPaintCommitted, app.StartupWindow);
+                Assert.False(updateBecameVisible);
+                Assert.Null(app.Metrics.FirstInteractiveMilliseconds);
+                response.SetResult(new StartupUpdateRelease("0.2.0", "Release notes"));
 
                 await PumpUntilAsync(() => app.Metrics.FirstInteractiveMilliseconds is not null, app.StartupWindow);
 
@@ -3081,10 +3089,12 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class StubUpdateMetadataSource(StartupUpdateRelease? release) : IStartupUpdateMetadataSource
+    private sealed class StubUpdateMetadataSource(Task<StartupUpdateRelease?> response) : IStartupUpdateMetadataSource
     {
+        public StubUpdateMetadataSource(StartupUpdateRelease? release) : this(Task.FromResult(release)) { }
+
         public Task<StartupUpdateRelease?> GetLatestAsync(Uri endpoint, CancellationToken cancellationToken) =>
-            Task.FromResult(release);
+            response.WaitAsync(cancellationToken);
     }
 
     private sealed class TestDesktopLifetime : IEditorStartupLifetime
