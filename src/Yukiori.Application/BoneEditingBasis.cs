@@ -18,8 +18,6 @@ public enum BoneEditingSpace { Local, Global, View }
 /// </summary>
 public sealed class BoneEditingBasis
 {
-    private static readonly byte[] LinearInterpolation = PmmMotionAdapter.ConvertBoneInterpolation(
-        [20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107, 20, 20, 107, 107]);
     private readonly string boneName;
     private readonly Matrix4x4 parentRotation;
     private readonly Matrix4x4 inverseParentRotation;
@@ -121,7 +119,7 @@ public sealed class BoneEditingBasis
             BoneName = boneName, OriginalName = template?.OriginalName, Frame = frame,
             Translation = localAnimation.Translation,
             Rotation = Normalize(localAnimation.Rotation, nameof(localAnimation)),
-            Interpolation = template?.Interpolation ?? LinearInterpolation
+            Interpolation = template?.Interpolation ?? MmdBoneMotionAdapter.LinearInterpolation
         };
     }
 

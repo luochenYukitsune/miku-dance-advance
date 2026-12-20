@@ -20,6 +20,57 @@ public sealed class PmmMotionAdapterTests
             Translation = new(x, 0, 0), Rotation = Quaternion.Identity, Interpolation = Curves };
 
     [Fact]
+    public void BoneInterpolationPreservesAllFourShiftedBlocksAndValidatesPmmInput()
+    {
+        byte[] controls = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 127];
+        byte[] expected =
+        [
+            0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 127,
+            4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 127, 0,
+            8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 127, 0, 0,
+            12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 127, 0, 0, 0
+        ];
+        var actual = PmmMotionAdapter.ConvertBoneInterpolation(pmm: controls);
+        Assert.Equal(expected, actual);
+        actual[0] = 99;
+        Assert.Equal(expected, PmmMotionAdapter.ConvertBoneInterpolation(controls));
+        Assert.Throws<ArgumentNullException>("pmm", () => PmmMotionAdapter.ConvertBoneInterpolation(null!));
+        Assert.Throws<InvalidDataException>(() => PmmMotionAdapter.ConvertBoneInterpolation(controls[..15]));
+        Assert.Throws<InvalidDataException>(() => PmmMotionAdapter.ConvertBoneInterpolation([.. controls, 0]));
+        controls[^1] = 128;
+        Assert.Throws<InvalidDataException>(() => PmmMotionAdapter.ConvertBoneInterpolation(controls));
+    }
+
+    [Fact]
+    public void DefaultPoseKeysUseTheStandardLinearVmdBytes()
+    {
+        var model = Pmx(["root"]);
+        var saved = PmmMotionAdapter.ConvertSavedPose(new PmmModel
+        {
+            BoneNames = [Name("root")],
+            BoneStates = [new(0, Vector3.Zero, Quaternion.Identity, false, false, 0)]
+        }, model);
+        var pose = VpdMotionAdapter.Convert(new VpdPose { Bones = [new() { BoneName = "root" }] }, model);
+        byte[] linear =
+        [
+            20, 20, 20, 20, 20, 20, 20, 20, 107, 107, 107, 107, 107, 107, 107, 107,
+            20, 20, 20, 20, 20, 20, 20, 107, 107, 107, 107, 107, 107, 107, 107, 0,
+            20, 20, 20, 20, 20, 20, 107, 107, 107, 107, 107, 107, 107, 107, 0, 0,
+            20, 20, 20, 20, 20, 107, 107, 107, 107, 107, 107, 107, 107, 0, 0, 0
+        ];
+        Assert.Equal(linear, Assert.Single(saved.BoneKeyframes).Interpolation);
+        Assert.Equal(linear, Assert.Single(pose.BoneKeyframes).Interpolation);
+
+        var basis = BoneEditingBasis.Create(model.Bones[0], Matrix4x4.Identity, Matrix4x4.Identity, BoneEditingSpace.Global);
+        Assert.Equal(linear, basis.CreateKey(0, new(Vector3.Zero, Quaternion.Identity)).Interpolation);
+
+        var imported = new NeutralImportedMotion("pose", [new("root", 0, Vector3.Zero, Quaternion.Identity)], []);
+        var (actor, _) = PluginAssetInterchangeConverters.ConvertMotionToVmd(imported, model.Name);
+        Assert.NotNull(actor);
+        Assert.Equal(linear, Assert.Single(actor.BoneKeyframes).Interpolation);
+    }
+
+    [Fact]
     public void InterleavedRecordOrderMapsThroughLinksAndExactNamesRatherThanPmxIndices()
     {
         var source = new PmmModel
