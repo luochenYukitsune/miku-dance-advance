@@ -8,17 +8,5 @@ namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    private sealed record ControlSampleCache(double Frame, ScenePmmControlSample Sample);
-    private ControlSampleCache? controlSampleCache;
-
     public ScenePmmControlState? PmmControls => controlTrackProvider as ScenePmmControlState;
-
-    private ScenePmmControlSample ControlSample(double frame)
-    {
-        var cached = Volatile.Read(ref controlSampleCache);
-        if (cached is not null && cached.Frame == frame) return cached.Sample;
-        var sampled = PmmControls!.Sample(frame);
-        Volatile.Write(ref controlSampleCache, new(frame, sampled));
-        return sampled;
-    }
 }
