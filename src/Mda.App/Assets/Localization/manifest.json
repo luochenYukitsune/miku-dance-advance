@@ -1180,6 +1180,12 @@
     "Mda.Text.Preview.CustomPresetLimitExceeded": "Error thrown when saving more than 128 custom preview quality presets.",
     "Mda.Text.Preview.CustomPresetSelectRename": "Validation error when renaming a custom preset without a valid selected Id.",
     "Mda.Text.Preview.CustomPresetNotFound": "Error thrown when renaming a custom preset Id that no longer exists in storage.",
-    "Mda.Text.Preview.CustomPresetSelectDelete": "Validation error when deleting a custom preset without a valid selected Id."
+    "Mda.Text.Preview.CustomPresetSelectDelete": "Validation error when deleting a custom preset without a valid selected Id.",
+    "Mda.Text.Project.MissingTextureTitle": "Dialog title shown when a manual project save fails because an in-folder model texture is missing or unreadable.",
+    "Mda.Text.Project.MissingTextureMessage": "Dialog body naming model {0}, missing texture {1}, and model folder {2}, explaining existing file is unchanged and offering to save anyway.",
+    "Mda.Text.Project.MissingTextureSaveAnyway": "Confirm button label to proceed with manual save while leaving missing in-folder model textures empty.",
+    "Mda.Text.Project.NotSavedMissingTexture": "Operation status when manual save is aborted due to a missing model texture.",
+    "Mda.Text.Project.SavedWithMissingTexturesEmpty": "Operation status after user confirms saving anyway with missing model textures left empty.",
+    "Mda.Text.Pmm.UnsupportedMediaType": "Error message when PMM media path {0} does not match an allowed media file extension for its slot."
   }
 }

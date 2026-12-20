@@ -16,8 +16,10 @@ public sealed partial class EditorSceneInspectorViewModel
         SceneSelectionIndex = sceneSelectionIndex,
         CameraPose = cameraPose,
         LightPose = lightPose,
+        SelfShadowPose = selfShadowPose,
         CameraDraft = cameraDraft,
         LightDraft = lightDraft,
+        SelfShadowDraft = selfShadowDraft,
         CenterX = centerX, CenterY = centerY, CenterZ = centerZ,
         RotationX = rotationX, RotationY = rotationY, RotationZ = rotationZ,
         Distance = distance, Fov = fov, Perspective = perspective,
@@ -26,16 +28,11 @@ public sealed partial class EditorSceneInspectorViewModel
     };
 
     internal void ValidateRecoveryContext(EditorRecoverySceneState saved, IReadOnlyList<SceneActorMotion> actors)
-    {
-        if (saved.CameraPose.ParentModelIndex < 0) return;
-        var parent = pmmControls?.ResolveCameraParent(saved.CameraPose)
-            ?? throw EditorRecoverySessionState.Invalid("A recovered parented camera requires its PMM actor and bone provenance.");
-        var actor = actors.SingleOrDefault(item => item.ObjectId == parent.ObjectId);
-        if (actor is null || (uint)parent.BoneIndex >= (uint)actor.Model.Bones.Count
-            || !cameraTargets.TryGetValue(parent.ObjectId, out var target)
-            || (uint)parent.BoneIndex >= (uint)target.Model.Bones.Count)
-            throw EditorRecoverySessionState.Invalid("The recovered camera parent is absent from the project.");
-    }
+        => EditorSceneRecoveryValidator.ValidateCameraParent(
+            saved,
+            pmmControls,
+            actors,
+            objectId => cameraTargets.TryGetValue(objectId, out var target) ? target.Model : null);
 
     /// <summary>Called only after schema, roster and PMM parent validation completes for both editors.</summary>
     internal void RestoreRecoveryState(EditorRecoverySceneState saved)
@@ -46,6 +43,16 @@ public sealed partial class EditorSceneInspectorViewModel
         sceneSelectionIndex = saved.SceneSelectionIndex;
         cameraPose = saved.CameraPose; lightPose = saved.LightPose;
         cameraDraft = saved.CameraDraft; lightDraft = saved.LightDraft;
+        bool hasSavedSelfShadow = saved.SelfShadowPose.HasValue;
+        if (hasSavedSelfShadow)
+        {
+            selfShadowPose = saved.SelfShadowPose!.Value;
+            selfShadowDraft = saved.SelfShadowDraft;
+        }
+        else
+        {
+            selfShadowDraft = false;
+        }
         centerX = saved.CenterX; centerY = saved.CenterY; centerZ = saved.CenterZ;
         rotationX = saved.RotationX; rotationY = saved.RotationY; rotationZ = saved.RotationZ;
         distance = saved.Distance; fov = saved.Fov; perspective = saved.Perspective;
@@ -59,5 +66,7 @@ public sealed partial class EditorSceneInspectorViewModel
             nameof(LightColorG), nameof(LightColorB), nameof(LightIntensity), nameof(LightDirectionX),
             nameof(LightDirectionY), nameof(LightDirectionZ) }) Changed(name);
         DraftChanged(); PublishCamera(); PublishLight();
+        if (hasSavedSelfShadow) PublishSelfShadow();
+        else LoadSelfShadow();
     }
 }

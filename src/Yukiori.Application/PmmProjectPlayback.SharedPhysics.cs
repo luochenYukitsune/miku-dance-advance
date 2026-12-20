@@ -53,8 +53,9 @@ public sealed partial class PmmProjectPlayback
             if (!allocated.Add(backend)) throw new InvalidOperationException("Independent PMM physics requires a distinct backend instance for each model.");
             if (backend is not ICharacterPhysicsMutableBackend mutable)
             {
-                backend.Dispose();
-                throw new NotSupportedException("PMM dynamic controls require an incremental ICharacterPhysicsMutableBackend (gravity and body-mode updates).");
+                var unsupported = new NotSupportedException("PMM dynamic controls require an incremental ICharacterPhysicsMutableBackend (gravity and body-mode updates).");
+                PhysicsCleanup.DisposeAfterFailure(backend, unsupported);
+                throw unsupported;
             }
             return new(mutable);
         }
@@ -77,7 +78,7 @@ public sealed partial class PmmProjectPlayback
             pmmSharedSampleFrame = frame; pmmSharedAccumulator = 0;
             return true;
         }
-        catch { DisposePmmPhysicsWorlds(); throw; }
+        catch (Exception error) { DisposePmmPhysicsWorldsAfterFailure(error); throw; }
     }
 
     private SharedCharacterPhysicsSession PmmWorld(int id) => useSharedPhysics ? pmmSharedWorld! : pmmIndependentWorlds[id];
@@ -86,9 +87,26 @@ public sealed partial class PmmProjectPlayback
         => useSharedPhysics ? [pmmSharedStatus!] : pmmIndependentStatuses.Values;
     private void DisposePmmPhysicsWorlds()
     {
-        pmmSharedWorld?.Dispose(); pmmSharedWorld = null;
-        foreach (var world in pmmIndependentWorlds.Values) world.Dispose();
+        var failures = new PhysicsCleanup.Failures();
+        DisposePmmPhysicsWorlds(ref failures);
+        failures.ThrowIfFailed();
+    }
+
+    private void DisposePmmPhysicsWorldsAfterFailure(Exception primary)
+    {
+        var failures = new PhysicsCleanup.Failures(primary);
+        DisposePmmPhysicsWorlds(ref failures);
+    }
+
+    private void DisposePmmPhysicsWorlds(ref PhysicsCleanup.Failures failures)
+    {
+        var shared = pmmSharedWorld;
+        var independent = pmmIndependentWorlds.Count == 0 ? null : pmmIndependentWorlds.Values.ToArray();
+        pmmSharedWorld = null;
         pmmIndependentWorlds.Clear(); pmmIndependentStatuses.Clear(); pmmSharedStatus = null;
+        failures.Dispose(shared);
+        if (independent is not null)
+            foreach (var world in independent) failures.Dispose(world);
     }
 
     private Vector3 SharedGravityAt(double frame, bool saved)

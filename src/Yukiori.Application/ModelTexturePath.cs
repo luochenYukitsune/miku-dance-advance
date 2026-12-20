@@ -17,8 +17,13 @@ public static class ModelTexturePath
     public static string? Resolve(string modelDirectory, string reference)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
-        string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modelDirectory)) + Path.DirectorySeparatorChar;
-        return ResolveInside(folder, reference, folder);
+        string folder = Path.GetFullPath(modelDirectory);
+        if (!Path.EndsInDirectorySeparator(folder)) folder += Path.DirectorySeparatorChar;
+        try { return ResolveInside(folder, reference, folder); }
+        catch (Exception error) when (error is ArgumentException or PathTooLongException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     private static string? ResolveInside(string directory, string reference, string root)

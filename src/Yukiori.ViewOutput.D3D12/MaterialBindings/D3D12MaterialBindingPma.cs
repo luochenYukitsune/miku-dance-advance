@@ -24,6 +24,7 @@ public sealed record D3D12MaterialBindingPmaEntry(Guid ObjectId, D3D12MaterialBi
 public static class D3D12MaterialBindingPma
 {
     public const string ExtensionName = "org.mda.model-material-bindings";
+    public const string ResourcePrefix = "render-resources/material-bindings/";
     public const int MaxMetadataBytes = 512 * 1024;
     public const int MaxTexturesPerObject = 4096;
     private static readonly JsonSerializerOptions Json = new()
@@ -234,7 +235,7 @@ public static class D3D12MaterialBindingPma
         return index.ObjectIds.ToHashSet();
     }
 
-    private static string Root(Guid id) => "render-resources/material-bindings/" + id.ToString("N") + "/";
+    private static string Root(Guid id) => ResourcePrefix + id.ToString("N") + "/";
     private static string MetadataPath(Guid id) => Root(id) + "binding.json";
     private static string TexturePath(Guid id, int ordinal) => Root(id) + "textures/" + ordinal.ToString("D4", System.Globalization.CultureInfo.InvariantCulture) + ".rgba";
     private static string SeedPath(Guid id) => Root(id) + D3D12MaterialBindingSeedResource.RelativePath;

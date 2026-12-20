@@ -13,15 +13,9 @@ public sealed record PreparedPmmModel(PmmModel Source, string Path, PmxModel Mod
 {
     public ModelPurpose Purpose { get; init; } = new(ModelRole.Unspecified);
     public bool VisibleAt(uint frame)
-    {
-        bool visible = Source.InitialModelKeyframe.Visible;
-        foreach (var key in Motion.IkKeyframes.OrderBy(k => k.Frame))
-        {
-            if (key.Frame > frame) break;
-            visible = key.Visible;
-        }
-        return visible;
-    }
+        => Motion.IkKeyframes.Count == 0
+            ? Source.InitialModelKeyframe.Visible
+            : MmdModelVisibilityTrack.Evaluate(Motion, frame);
 }
 
 public sealed record PmmUnresolvedAsset(int ModelIndex, PmmString Reference, PmmAssetResolution Resolution, string? Error);

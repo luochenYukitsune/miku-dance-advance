@@ -654,6 +654,86 @@ public sealed class PluginWorkspaceAndPersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task SetCameraPose_RegisterKeyframeWithViewOffset_PreservesActualCameraFramingAndUndoRestores()
+    {
+        using var ws = CreateHeadlessWorkspace();
+        string pmxPath = WriteTestPmx("cam-offset-kf.pmx");
+        var asset = EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, ws.Preferences.PmxMaxBytes, Token);
+        ws.AddModel(pmxPath, asset, ModelRole.Character);
+
+        var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.camoffset", PluginCapabilities.All));
+        CameraSnapshot initialCamera = (await api.GetSnapshotAsync(Token)).Scene.Camera;
+
+        var requested = new CameraSnapshot(
+            LookAt: new Vector3(1f, 12.5f, -2f),
+            AngleRadians: new Vector3(0.15f, -0.35f, 0.08f),
+            Distance: -38.5f,
+            FovDegrees: 42f,
+            Perspective: true,
+            ViewOffset: new Vector2(2.5f, -1.75f));
+        var requestedPmm = new PmmCameraPose(
+            requested.LookAt,
+            requested.AngleRadians,
+            requested.Distance,
+            requested.FovDegrees,
+            requested.Perspective,
+            ViewOffset: requested.ViewOffset);
+        var expectedFolded = requestedPmm.ToKeyframePose();
+        var expectedSceneCam = requestedPmm.CreateCamera();
+        Matrix4x4 expectedVp = expectedSceneCam.ViewProjection(1920, 1080);
+
+        WorkspaceEditResult regResult = await api.EditAsync("Register offset camera keyframe", tx =>
+        {
+            tx.SetCameraPose(requested, registerKeyframe: true, frame: 10);
+            return ValueTask.CompletedTask;
+        }, Token);
+        Assert.True(regResult.Succeeded, regResult.ErrorMessage);
+
+        await api.SeekAsync(10d, runPhysicsPreRoll: false, Token);
+        WorkspaceSnapshot snapAt10 = await api.GetSnapshotAsync(Token);
+        CameraSnapshot evaluated = snapAt10.Scene.Camera;
+
+        // Persisted keyframe and evaluated live camera must fold ViewOffset so actual framing matches exactly.
+        Assert.Equal(expectedFolded.LookAt.X, evaluated.LookAt.X, 1e-4f);
+        Assert.Equal(expectedFolded.LookAt.Y, evaluated.LookAt.Y, 1e-4f);
+        Assert.Equal(expectedFolded.LookAt.Z, evaluated.LookAt.Z, 1e-4f);
+        Assert.Equal(Vector2.Zero, evaluated.ViewOffset);
+
+        var actualSceneCam = new PmmCameraPose(
+            evaluated.LookAt,
+            evaluated.AngleRadians,
+            evaluated.Distance,
+            evaluated.FovDegrees,
+            evaluated.Perspective,
+            ViewOffset: evaluated.ViewOffset).CreateCamera();
+        Matrix4x4 actualVp = actualSceneCam.ViewProjection(1920, 1080);
+
+        Assert.Equal(expectedSceneCam.Eye.X, actualSceneCam.Eye.X, 1e-4f);
+        Assert.Equal(expectedSceneCam.Eye.Y, actualSceneCam.Eye.Y, 1e-4f);
+        Assert.Equal(expectedSceneCam.Eye.Z, actualSceneCam.Eye.Z, 1e-4f);
+        Assert.Equal(expectedSceneCam.Target.X, actualSceneCam.Target.X, 1e-4f);
+        Assert.Equal(expectedSceneCam.Target.Y, actualSceneCam.Target.Y, 1e-4f);
+        Assert.Equal(expectedSceneCam.Target.Z, actualSceneCam.Target.Z, 1e-4f);
+        Assert.Equal(expectedVp.M11, actualVp.M11, 1e-4f);
+        Assert.Equal(expectedVp.M41, actualVp.M41, 1e-4f);
+        Assert.Equal(expectedVp.M42, actualVp.M42, 1e-4f);
+        Assert.Equal(expectedVp.M43, actualVp.M43, 1e-4f);
+
+        SceneTracksSnapshot tracks = await api.GetSceneTracksAsync(Token);
+        CameraKeyframeData kf10 = Assert.Single(tracks.CameraKeyframes, k => k.Frame == 10u);
+        Assert.Equal(expectedFolded.LookAt.X, kf10.LookAt.X, 1e-4f);
+        Assert.Equal(expectedFolded.LookAt.Y, kf10.LookAt.Y, 1e-4f);
+        Assert.Equal(expectedFolded.LookAt.Z, kf10.LookAt.Z, 1e-4f);
+
+        // Undo must restore the pre-registration camera framing cleanly.
+        Assert.True(ws.Undo());
+        CameraSnapshot afterUndo = (await api.GetSnapshotAsync(Token)).Scene.Camera;
+        Assert.Equal(initialCamera.LookAt.X, afterUndo.LookAt.X, 1e-4f);
+        Assert.Equal(initialCamera.LookAt.Y, afterUndo.LookAt.Y, 1e-4f);
+        Assert.Equal(initialCamera.LookAt.Z, afterUndo.LookAt.Z, 1e-4f);
+    }
+
+    [Fact]
     public async Task EditAsync_AndSeekAsync_PreserveUiSynchronizationContext_AndEmitSingleSelectionEvent()
     {
         using var pump = new SingleThreadSyncContextPump();
@@ -2688,6 +2768,91 @@ public sealed class PluginWorkspaceAndPersistenceTests : IDisposable
         Assert.Equal(0.25m, draftValue);
         Assert.True(ws.Redo());
         Assert.Equal(0.75m, draftValue);
+    }
+
+    [Fact]
+    public async Task PreFirstKeyframeVisibility_StagedFallbackAndLiveSnapshotsMatchTimelineAndRealtime()
+    {
+        using var ws = CreateHeadlessWorkspace();
+        string pmxPath = WriteRiggedTestPmx("pre_first_key_vis.pmx");
+        var api = ws.CreateScopedWorkspaceService(MakeScope("com.example.pre-first-vis", PluginCapabilities.All));
+
+        Guid modelId = Guid.Empty;
+        WorkspaceSnapshot? stagedFrame0 = null;
+        var res = await api.EditAsync("Add model and visibility keys after frame 0", async tx =>
+        {
+            var added = await tx.AddModelAsync(new WorkspaceAddModelRequest(pmxPath, Role: WorkspaceModelRole.Character), Token);
+            modelId = added.ObjectId;
+            tx.RegisterIkKeyframe(modelId, new IkKeyframeData(5, false));
+            tx.RegisterIkKeyframe(modelId, new IkKeyframeData(10, true));
+            stagedFrame0 = tx.Snapshot;
+        }, Token);
+        Assert.True(res.Succeeded, res.ErrorMessage);
+        Assert.NotNull(stagedFrame0);
+
+        // First visibility key is frame 5 (Visible=false). Frame 0 must clamp to false in staged tx.Snapshot,
+        // matching MmdModelVisibilityTrack and committed live evaluation.
+        var stagedModel = Assert.Single(stagedFrame0!.Scene.Models);
+        Assert.Equal(modelId, stagedModel.ObjectId);
+        Assert.False(stagedModel.Visible);
+
+        var liveFrame0 = await api.GetSnapshotAsync(Token);
+        Assert.False(Assert.Single(liveFrame0.Scene.Models).Visible);
+        Assert.False(ws.Session!.Actors[0].Visible);
+
+        // Fallback evaluation when HostBridge frame differs from Session.CurrentFrame must evaluate visibility
+        // at HostBridge's requested frame rather than returning stale Session.Actors[i].Visible.
+        var bridge = new TrackingHostBridge();
+        ws.HostBridge = bridge;
+
+        ws.Session!.Seek(10.0, Token);
+        Assert.True(ws.Session.Actors[0].Visible);
+        await api.SeekAsync(0.0, runPhysicsPreRoll: false, Token);
+        Assert.Equal(10.0, ws.Session.CurrentFrame);
+        var fallbackFrame0 = await api.GetSnapshotAsync(Token);
+        Assert.False(Assert.Single(fallbackFrame0.Scene.Models).Visible);
+
+        ws.Session.Seek(0.0, Token);
+        Assert.False(ws.Session.Actors[0].Visible);
+        await api.SeekAsync(10.0, runPhysicsPreRoll: false, Token);
+        Assert.Equal(0.0, ws.Session.CurrentFrame);
+        var fallbackFrame10 = await api.GetSnapshotAsync(Token);
+        Assert.True(Assert.Single(fallbackFrame10.Scene.Models).Visible);
+
+        // Verify same-frame duplicate records at the earliest keyframe (frame 5: true then false -> last-wins false)
+        // in staged snapshot at frame 0.
+        ws.HostBridge = null;
+        var actorMotion = Assert.Single(ws.Motions);
+        var duplicateMotion = new VmdMotion
+        {
+            ModelName = actorMotion.Motion.ModelName,
+            IkKeyframes =
+            [
+                new() { Frame = 5, Visible = true },
+                new() { Frame = 5, Visible = false },
+                new() { Frame = 10, Visible = true }
+            ]
+        };
+        var dupAsset = SceneMotionAsset.FromMotion(duplicateMotion, "dup-vis.vmd");
+        ws.Session.Edit(edit =>
+        {
+            edit.Motions[0] = edit.Motions[0] with
+            {
+                Motion = dupAsset.Motion,
+                Asset = dupAsset
+            };
+        }, Token);
+        Assert.False(ws.Session.Actors[0].Visible);
+
+        WorkspaceSnapshot? stagedDupFrame0 = null;
+        var dupRes = await api.EditAsync("Touch transform to observe staged snapshot with duplicate first key", tx =>
+        {
+            tx.SetModelTransform(modelId, new Vector3(1f, 0f, 0f), Quaternion.Identity, 1f);
+            stagedDupFrame0 = tx.Snapshot;
+            return ValueTask.CompletedTask;
+        }, Token);
+        Assert.True(dupRes.Succeeded, dupRes.ErrorMessage);
+        Assert.False(Assert.Single(stagedDupFrame0!.Scene.Models).Visible);
     }
 
     public void Dispose()

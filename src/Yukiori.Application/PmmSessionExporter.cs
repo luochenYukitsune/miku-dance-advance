@@ -307,7 +307,7 @@ public static class PmmSessionExporter
         // Explicit frame zero clears stale template visibility/IK defaults when no imported switches were authored.
         if (!switches.Any(k => k.Frame == 0)) switches.Insert(0, new()
         {
-            Visible = switches.GroupBy(k => k.Frame).OrderBy(g => g.Key).FirstOrDefault()?.Last().Visible ?? true,
+            Visible = MmdModelVisibilityTrack.Evaluate(motion, 0),
             Switches = ik.Select(name => new VmdIkSwitch(name, true)).ToArray()
         });
         if (binding?.IkEnabled == false) switches = switches.Select(k => new VmdIkKeyframe { Frame = k.Frame, Visible = k.Visible,

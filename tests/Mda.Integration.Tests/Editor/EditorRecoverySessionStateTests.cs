@@ -351,6 +351,76 @@ public sealed class EditorRecoverySessionStateTests : IAsyncDisposable
         return true;
     }, TestContext.Current.CancellationToken);
 
+    [Fact]
+    public async Task SelfShadowDraftRoundTripsDetachedAndLegacyV1JsonWithoutSelfShadowStillRestores() => await session.Dispatch(() =>
+    {
+        var source = new EditorSceneInspectorViewModel { CurrentFrame = 12 };
+        var draft = new VmdSelfShadowPose(2, 0.046f);
+        source.SetSelfShadowDraft(draft);
+        Assert.True(source.HasSelfShadowDraft);
+        Assert.Equal(draft, source.SelfShadowPose);
+
+        var state = EditorRecoverySessionState.Capture(new() { CurrentFrame = 12 }, source, []);
+        byte[] bytes = state.ToJsonBytes();
+        // Mutating the live inspector after capture must not mutate the detached snapshot.
+        source.SetSelfShadowDraft(new VmdSelfShadowPose(1, 0.01f));
+
+        var restored = EditorRecoverySessionState.FromJsonBytes(bytes);
+        var target = new EditorSceneInspectorViewModel();
+        var published = new List<VmdSelfShadowPose>();
+        target.SelfShadowPoseChanged += published.Add;
+        restored.Restore(new(), target, []);
+        Assert.True(target.HasSelfShadowDraft);
+        Assert.Equal(draft, target.SelfShadowPose);
+        Assert.Equal([draft], published);
+
+        // Invalid self-shadow recovery payloads must be rejected before mutating either editor.
+        var badMode = state with { Scene = state.Scene with { SelfShadowPose = new VmdSelfShadowPose(3, 0.02f) } };
+        var badDistance = state with { Scene = state.Scene with { SelfShadowPose = new VmdSelfShadowPose(1, float.NaN) } };
+        var missingPose = state with { Scene = state.Scene with { SelfShadowPose = null, SelfShadowDraft = true } };
+        var untouchedAnim = new EditorAnimationViewModel { CurrentFrame = 4 };
+        var untouchedScene = new EditorSceneInspectorViewModel { CurrentFrame = 4 };
+        foreach (var invalid in new[] { badMode, badDistance, missingPose })
+        {
+            Assert.Throws<InvalidDataException>(() => invalid.ToJsonBytes());
+            Assert.Throws<InvalidDataException>(() => invalid.Restore(untouchedAnim, untouchedScene, []));
+        }
+        Assert.Equal(4, untouchedAnim.CurrentFrame);
+        Assert.Equal(4, untouchedScene.CurrentFrame);
+        Assert.False(untouchedScene.HasSelfShadowDraft);
+
+        // Legacy v1 checkpoints created before self-shadow draft capture omitted both fields and must still restore cleanly.
+        string json = Encoding.UTF8.GetString(bytes);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        using var strippedStream = new MemoryStream();
+        using (var writer = new System.Text.Json.Utf8JsonWriter(strippedStream))
+        {
+            writer.WriteStartObject();
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name == "Scene")
+                {
+                    writer.WritePropertyName("Scene");
+                    writer.WriteStartObject();
+                    foreach (var sceneProp in prop.Value.EnumerateObject())
+                    {
+                        if (sceneProp.Name is "SelfShadowPose" or "SelfShadowDraft") continue;
+                        sceneProp.WriteTo(writer);
+                    }
+                    writer.WriteEndObject();
+                }
+                else prop.WriteTo(writer);
+            }
+            writer.WriteEndObject();
+        }
+        var legacyTarget = new EditorSceneInspectorViewModel();
+        legacyTarget.SetSelfShadowDraft(new VmdSelfShadowPose(2, 0.09f));
+        EditorRecoverySessionState.FromJsonBytes(strippedStream.ToArray()).Restore(new(), legacyTarget, []);
+        Assert.False(legacyTarget.HasSelfShadowDraft);
+        Assert.Equal(new VmdSelfShadowPose(0, 0f), legacyTarget.SelfShadowPose);
+        return true;
+    }, TestContext.Current.CancellationToken);
+
     private static VmdMotion Motion() => new()
     {
         BoneKeyframes = [new() { BoneName = "root", Frame = 10 }, new() { BoneName = "hand", Frame = 15 }],

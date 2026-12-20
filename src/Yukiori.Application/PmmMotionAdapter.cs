@@ -83,6 +83,33 @@ public static class PmmMotionAdapter
         return new() { ModelName = model.Name, BoneKeyframes = Array.AsReadOnly(bones), MorphKeyframes = Array.AsReadOnly(morphs), IkKeyframes = [ik], Diagnostics = diagnostics.AsReadOnly() };
     }
 
+    /// <summary>Evaluates a discrete PMM keyframe track with first-key clamp before the earliest key,
+    /// preceding-key hold thereafter, and same-frame source-order last-wins.</summary>
+    public static T EvaluateDiscreteKeyframe<T>(T initial, IReadOnlyList<T> additional, double frame)
+        where T : PmmKeyframe
+    {
+        ArgumentNullException.ThrowIfNull(initial);
+        ArgumentNullException.ThrowIfNull(additional);
+        if (!double.IsFinite(frame) || frame < 0)
+            throw new ArgumentOutOfRangeException(nameof(frame));
+
+        T earliest = initial;
+        T? best = null;
+        if (initial.Frame <= frame)
+            best = initial;
+
+        for (int i = 0; i < additional.Count; i++)
+        {
+            var key = additional[i];
+            if (key.Frame <= earliest.Frame)
+                earliest = key;
+            if (key.Frame <= frame && (best is null || key.Frame >= best.Frame))
+                best = key;
+        }
+
+        return best ?? earliest;
+    }
+
     /// <summary>PMM has four contiguous xyxy curves. Existing MMD playback reads each VMD redundant block.</summary>
     public static byte[] ConvertBoneInterpolation(IReadOnlyList<byte> pmm)
     {

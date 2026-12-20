@@ -192,20 +192,38 @@ public sealed class EditorRecoveryCleanRetentionTests : IDisposable
         var old = await Write(store, closed, 1, "four");
         await store.MarkCleanAsync(closed, Token);
         closed.Dispose();
-        string outside = Path.Combine(directory, "original.pma");
+        string targetDirectory = Directory.CreateDirectory(Path.Combine(directory, "outside")).FullName;
+        string outside = Path.Combine(targetDirectory, "original.pma");
         await File.WriteAllTextAsync(outside, "original", Token);
-        string link = Path.Combine(Path.GetDirectoryName(old.PackagePath)!, "foreign-link.txt");
-        try { File.CreateSymbolicLink(link, outside); }
-        catch (UnauthorizedAccessException) { Assert.Skip("Creating a symbolic link requires OS permission."); return; }
+        using var current = await store.CreateSessionAsync(null, "Current", Token);
+        string sessionPath = Path.GetDirectoryName(old.PackagePath)!;
+        string link = Path.Combine(sessionPath, "foreign-link.txt");
+        bool fileLink = RecoveryReparseFixture.TryCreateSymbolicLink(link, outside, isDirectory: false);
+        if (!fileLink)
+        {
+            link = Path.Combine(sessionPath, "foreign-directory");
+            RecoveryReparseFixture.CreateJunction(link, targetDirectory);
+        }
         try
         {
-            using var current = await store.CreateSessionAsync(null, "Current", Token);
+            string redirected = fileLink ? link : Path.Combine(link, "original.pma");
+            Assert.Equal(!fileLink, File.GetAttributes(link).HasFlag(FileAttributes.Directory));
+            Assert.Equal("original", await File.ReadAllTextAsync(redirected, Token));
             await Assert.ThrowsAsync<InvalidOperationException>(() => Write(store, current, 1, "four"));
             Assert.True(File.Exists(old.PackagePath));
             Assert.Equal("original", await File.ReadAllTextAsync(outside, Token));
             Assert.True((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0);
         }
-        finally { File.Delete(link); }
+        finally
+        {
+            if (fileLink) File.Delete(link);
+            else Directory.Delete(link);
+        }
+
+        // With just the foreign entry removed the same byte budget can reclaim the closed checkpoint.
+        await Write(store, current, 1, "four");
+        Assert.False(File.Exists(old.PackagePath));
+        Assert.Equal("original", await File.ReadAllTextAsync(outside, Token));
     }
 
     [Fact]

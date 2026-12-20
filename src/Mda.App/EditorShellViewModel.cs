@@ -184,9 +184,11 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
     }
 
     public string ProjectTitle => ((Workspace.ProjectPath ?? Workspace.UpgradeSourcePath) is { } path ? System.IO.Path.GetFileName(path) : Text("未命名工程")) + (Workspace.IsDirty ? " *" : "");
+    public string WindowTitle => $"{ProjectTitle} — MDA · MikuDance Advance";
     public string Status => OperationStatus;
     public string UnavailableReason => Text("请先载入模型并选择要操作的对象。");
     public string AnimationSelectionLabel => Animation.SelectionLabel;
+    public string ActiveFrameSummary => IsSceneInspector ? SceneInspector.FrameSummary : Animation.FrameSummary;
     public string AnimationInspectorPrompt => Text(HierarchyTab == 0 ? "未选择模型或骨骼" : "未选择模型或表情");
     public string AnimationWorkflowHint => Text(HierarchyTab == 0 ? "选择骨骼，调整姿态后在当前帧登记。" : "选择表情，调整权重后在当前帧登记。");
     public string InspectorTitle => Text(SceneSelectionIndex switch { 0 => "世界", 1 => "相机", 2 => "主光", _ => "动画属性" });
@@ -227,6 +229,8 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(IsWorldInspector));
             OnPropertyChanged(nameof(IsCameraInspector));
             OnPropertyChanged(nameof(IsLightInspector));
+            OnPropertyChanged(nameof(ActiveFrameSummary));
+            RefreshRegisterKeyframeCommand();
         }
     }
 
@@ -244,6 +248,7 @@ public sealed partial class EditorShellViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(IsBoneInspector));
             OnPropertyChanged(nameof(IsMorphInspector));
             SceneSelectionIndex = -1;
+            RefreshRegisterKeyframeCommand();
         }
     }
 

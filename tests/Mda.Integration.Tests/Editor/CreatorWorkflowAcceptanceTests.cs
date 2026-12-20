@@ -7,9 +7,11 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using Mda.App;
@@ -136,10 +138,15 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
                 UiGalleryCaptureTests.WriteGalleryIndexHtml(galleryOut, baselineSrc, "zh-CN", ["sub/shot"]));
 
             UiGalleryCaptureTests.WriteGalleryIndexHtml(galleryOut, baselineSrc, "zh-CN", ["01-main"]);
-            Assert.True(File.Exists(Path.Combine(galleryOut, "baseline", "01-main-dark.png")));
+            string copiedBaselinePng = Path.Combine(galleryOut, "baseline", "01-main-dark.png");
+            Assert.True(File.Exists(copiedBaselinePng));
+            Assert.Equal(stubPng, File.ReadAllBytes(copiedBaselinePng));
             string html = File.ReadAllText(Path.Combine(galleryOut, "index.html"), Encoding.UTF8);
             Assert.Contains("target=\"_blank\" rel=\"noopener noreferrer\"", html, StringComparison.Ordinal);
             Assert.DoesNotContain("target=\"_blank\">", html, StringComparison.Ordinal);
+            Assert.Contains("src=\"01-main-dark.png\"", html, StringComparison.Ordinal);
+            Assert.Contains("src=\"baseline/01-main-dark.png\"", html, StringComparison.Ordinal);
+            Assert.Contains("src=\"01-main-light.png\"", html, StringComparison.Ordinal);
 
             // Re-running with baselineDirectory == output/baseline must not throw on self-copy.
             UiGalleryCaptureTests.WriteGalleryIndexHtml(galleryOut, Path.Combine(galleryOut, "baseline"), "zh-CN", ["01-main"]);
@@ -426,12 +433,26 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
             var reopenedLeadProps = new EditorModelPropertiesViewModel(reopened, leadId);
             Assert.Equal(145m, reopenedLeadProps.Materials[5].OutlinePercent);
 
+            // Reopened migrated project must preserve authored motions & scene tracks and produce animated pose deltas.
+            var reopenedLeadMotion = reopened.Motions.Single(m => m.ObjectId == leadId).Motion;
+            var reopenedPartnerMotion = reopened.Motions.Single(m => m.ObjectId == partnerId).Motion;
+            var reopenedSceneMotion = reopened.Session.CaptureAuthoredContent().SceneMotion!.Motion;
+            Assert.Equal(leadVmd.BoneKeyframes.Count, reopenedLeadMotion.BoneKeyframes.Count);
+            Assert.Equal(leadVmd.MorphKeyframes.Count, reopenedLeadMotion.MorphKeyframes.Count);
+            Assert.Equal(partnerVmd.BoneKeyframes.Count, reopenedPartnerMotion.BoneKeyframes.Count);
+            Assert.Equal(sceneVmd.CameraKeyframes.Count, reopenedSceneMotion.CameraKeyframes.Count);
+            Assert.Equal(sceneVmd.LightKeyframes.Count, reopenedSceneMotion.LightKeyframes.Count);
+
+            reopened.Session.Seek(0, Token);
+            var reopenedFrame0 = reopened.Session.CaptureRenderSnapshot([new(leadId, boneIndices: [1])]).SceneInputs[leadId].BoneWorldMatrices[1].Translation;
             reopened.Session.Seek(24, Token);
             reopened.Session.Advance(1d / 30d, Token);
+            var reopenedFrame25 = reopened.Session.CaptureRenderSnapshot([new(leadId, boneIndices: [1])]).SceneInputs[leadId].BoneWorldMatrices[1].Translation;
+            Assert.NotEqual(reopenedFrame0, reopenedFrame25);
             Assert.All(reopened.Session.Frame.Surface.Snapshot.Vertices.ToArray(), v =>
                 Assert.True(float.IsFinite(v.Position.X) && float.IsFinite(v.Position.Y) && float.IsFinite(v.Position.Z)));
 
-            // Verify crash recovery checkpoint restoration with unregistered bone & light drafts.
+            // Verify crash recovery checkpoint restoration with unregistered bone, camera, self-shadow & native-light UI drafts.
             var recoverable = Assert.Single(await new EditorRecoveryStore(recoveryStoreDir).ListRecoverableAsync(Token));
             var checkpoint = Assert.Single(recoverable.Checkpoints);
             using var recoveredWorkspace = new EditorProjectWorkspace { PackageCacheDirectory = recoveryCacheDir };
@@ -441,6 +462,11 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
             Assert.True(recoveredWorkspace.IsDirty);
             Assert.Equal(3, recoveredWorkspace.Session.Objects.Count);
             Assert.Equal(-4.25m, restoredState.NativeLighting!.Lights[0].PositionX);
+            var restoredLightInspector = new EditorLightInspector();
+            restoredLightInspector.RestoreRecoveryState(restoredState.NativeLighting, recoveredWorkspace.Session.Lighting, recoveredWorkspace.DocumentId);
+            Assert.Equal(keyArea.Id, restoredLightInspector.ViewModel!.SelectedLight!.Id);
+            Assert.Equal(-4.25m, restoredLightInspector.ViewModel.SelectedLight.PositionX);
+            Assert.Equal(-5.5f, recoveredWorkspace.Session.Lighting.Lights[0].Position.X);
             var restoredAnim = new EditorAnimationViewModel();
             var restoredScene = new EditorSceneInspectorViewModel();
             restoredState.Restore(restoredAnim, restoredScene, recoveredWorkspace.Motions);
@@ -448,6 +474,8 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
             Assert.Equal(1.75m, restoredAnim.PositionX);
             Assert.True(restoredScene.HasCameraDraft);
             Assert.Equal(2.5m, restoredScene.CameraCenterX);
+            Assert.True(restoredScene.HasSelfShadowDraft);
+            Assert.Equal(new VmdSelfShadowPose(2, 0.046f), restoredScene.SelfShadowPose);
 
             // 7. Offline export plan & audio track alignment verification (headless, zero GPU).
             var audioTrack = new SceneMediaTrack(
@@ -490,15 +518,124 @@ public sealed class CreatorWorkflowAcceptanceTests : IAsyncDisposable
 
             string[] pngOutputs = Directory.GetFiles(exportJobDir, "*.png").OrderBy(p => p, StringComparer.Ordinal).ToArray();
             Assert.Equal(3, pngOutputs.Length);
+            var frameHashes = new HashSet<string>(StringComparer.Ordinal);
             foreach (string pngFile in pngOutputs)
             {
-                var (w, h, _) = DecodePngRgba(File.ReadAllBytes(pngFile));
+                var (w, h, rgba) = DecodePngRgba(File.ReadAllBytes(pngFile));
                 Assert.Equal((64, 36), (w, h));
+                Assert.Contains(Enumerable.Range(0, w * h), i => rgba[i * 4 + 3] == 255);
+                Assert.True(frameHashes.Add(Convert.ToHexStringLower(SHA256.HashData(rgba))),
+                    $"Expected exported frame {Path.GetFileName(pngFile)} to have distinct rendered pixels.");
             }
         }
         finally
         {
             SafeDeleteTempDirectory(root, "mda-creator-e2e-");
+        }
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromMinutes(2), Token);
+
+    [Fact]
+    public async Task OffscreenUiGalleryRendersNonBlankDualThemeEditorFramesAndValidIndexHtml()
+        => await session.Dispatch(async () =>
+    {
+        string root = CreateTempDirectory("mda-creator-gallery-obs-");
+        try
+        {
+            string corpusDir = Path.Combine(root, "corpus");
+            string pluginDir = Path.Combine(root, "plugins");
+            string galleryDir = Path.Combine(root, "gallery");
+            Directory.CreateDirectory(galleryDir);
+
+            var corpus = SyntheticCreatorCorpus.MaterializeCorpus(corpusDir);
+            await using var plugins = CreateBundledPluginService(pluginDir, Path.Combine(pluginDir, "enabled.json"));
+            await plugins.InitializeAsync(Token);
+
+            var themePixelHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (bool light in new[] { false, true })
+            {
+                string theme = light ? "light" : "dark";
+                var variant = light ? Avalonia.Styling.ThemeVariant.Light : Avalonia.Styling.ThemeVariant.Dark;
+                var window = new EditorWindow(false, new EditorPreferences { Language = "zh-CN" })
+                {
+                    RequestedThemeVariant = variant,
+                    Width = 1280,
+                    Height = 800
+                };
+                var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
+                viewport.IsSuspended = true;
+                using var shell = new EditorShellViewModel();
+                shell.Workspace.PackageCacheDirectory = Path.Combine(root, "cache-" + theme);
+                shell.AttachPluginService(plugins);
+                window.DataContext = shell;
+                shell.SelectedThemeIndex = light ? 1 : 0;
+                window.Show();
+                try
+                {
+                    Guid leadId = shell.Workspace.AddModel(corpus.LeadPmxPath, EditorProjectWorkspace.LoadModelAsset(corpus.LeadPmxPath, Token), ModelRole.Character);
+                    shell.Workspace.AddModel(corpus.StagePmxPath, EditorProjectWorkspace.LoadModelAsset(corpus.StagePmxPath, Token), ModelRole.Environment);
+                    shell.RefreshWorkspace(leadId);
+                    shell.ShowInspectorPage(EditorInspectorPage.Animation);
+                    for (int i = 0; i < 3; i++) { window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); }
+                    AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                    Dispatcher.UIThread.RunJobs();
+
+                    string pngPath = Path.Combine(galleryDir, $"01-main-{theme}.png");
+                    using var frame = window.CaptureRenderedFrame();
+                    Assert.NotNull(frame);
+                    frame!.Save(pngPath);
+                    byte[] savedPng = File.ReadAllBytes(pngPath);
+                    Assert.True(savedPng.Length > 256);
+                    Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, savedPng[..8]);
+                    Assert.Equal("IHDR", Encoding.ASCII.GetString(savedPng, 12, 4));
+                    int pngWidth = BinaryPrimitives.ReadInt32BigEndian(savedPng.AsSpan(16));
+                    int pngHeight = BinaryPrimitives.ReadInt32BigEndian(savedPng.AsSpan(20));
+                    Assert.Equal((frame.PixelSize.Width, frame.PixelSize.Height), (pngWidth, pngHeight));
+                    Assert.True(pngWidth >= 1000 && pngHeight >= 600, $"Unexpected captured UI frame size: {pngWidth}x{pngHeight}");
+
+                    using var fb = frame.Lock();
+                    int byteCount = fb.RowBytes * fb.Size.Height;
+                    byte[] pixels = new byte[byteCount];
+                    Marshal.Copy(fb.Address, pixels, 0, byteCount);
+                    var distinctColors = new HashSet<uint>();
+                    int opaquePixels = 0;
+                    for (int y = 0; y < fb.Size.Height; y++)
+                    {
+                        int rowOffset = y * fb.RowBytes;
+                        for (int x = 0; x < fb.Size.Width; x++)
+                        {
+                            int p = rowOffset + x * 4;
+                            byte c0 = pixels[p + 0], c1 = pixels[p + 1], c2 = pixels[p + 2], a = pixels[p + 3];
+                            if (a > 0) opaquePixels++;
+                            distinctColors.Add(((uint)c0 << 24) | ((uint)c1 << 16) | ((uint)c2 << 8) | a);
+                        }
+                    }
+                    int totalPixels = fb.Size.Width * fb.Size.Height;
+                    Assert.True(opaquePixels > totalPixels / 2, $"Expected mostly opaque UI frame for {theme}, got {opaquePixels}/{totalPixels}.");
+                    Assert.True(distinctColors.Count >= 16, $"Expected non-blank UI chrome for {theme}, got only {distinctColors.Count} distinct colors.");
+                    themePixelHashes[theme] = Convert.ToHexStringLower(SHA256.HashData(pixels));
+                }
+                finally
+                {
+                    window.DataContext = null;
+                    window.Close();
+                    Dispatcher.UIThread.RunJobs();
+                }
+            }
+
+            Assert.NotEqual(themePixelHashes["dark"], themePixelHashes["light"]);
+
+            UiGalleryCaptureTests.WriteGalleryIndexHtml(galleryDir, baselineDirectory: null, "zh-CN", ["01-main"]);
+            string indexPath = Path.Combine(galleryDir, "index.html");
+            Assert.True(File.Exists(indexPath));
+            string html = File.ReadAllText(indexPath, Encoding.UTF8);
+            Assert.Contains("src=\"01-main-dark.png\"", html, StringComparison.Ordinal);
+            Assert.Contains("src=\"01-main-light.png\"", html, StringComparison.Ordinal);
+            Assert.Contains("1 views", html, StringComparison.Ordinal);
+        }
+        finally
+        {
+            SafeDeleteTempDirectory(root, "mda-creator-gallery-obs-");
         }
         return true;
     }, Token).WaitAsync(TimeSpan.FromMinutes(2), Token);

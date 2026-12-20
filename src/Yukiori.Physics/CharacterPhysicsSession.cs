@@ -56,8 +56,16 @@ public sealed class CharacterPhysicsSession : IDisposable
 
     private void ReleaseSoftBindings()
     {
-        foreach (var binding in softBindings) binding.Dispose();
+        var failures = new PhysicsCleanup.Failures();
+        ReleaseSoftBindings(ref failures);
+        failures.ThrowIfFailed();
+    }
+
+    private void ReleaseSoftBindings(ref PhysicsCleanup.Failures failures)
+    {
+        var active = softBindings.ToArray();
         softBindings.Clear();
+        foreach (var binding in active) failures.Dispose(binding);
     }
 
     public CharacterPhysicsSession(CharacterPhysicsDefinition definition, ICharacterPhysicsBackend backend,
@@ -477,5 +485,13 @@ public sealed class CharacterPhysicsSession : IDisposable
         return Matrix4x4.CreateFromQuaternion(rotation) * Matrix4x4.CreateTranslation(Vector3.Lerp(start.Translation, target.Translation, fraction));
     }
 
-    public void Dispose() { if (disposed) return; disposed = true; try { ReleaseSoftBindings(); } finally { backend.Dispose(); } }
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        var failures = new PhysicsCleanup.Failures();
+        ReleaseSoftBindings(ref failures);
+        failures.Dispose(backend);
+        failures.ThrowIfFailed();
+    }
 }

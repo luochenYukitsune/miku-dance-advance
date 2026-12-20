@@ -575,22 +575,22 @@ public sealed partial class CharacterAnimationController : IDisposable
         RequireHealthyPhysics();
         if(frozenReprojector.HasFrozenAnchor)throw new InvalidOperationException("Seek or reset the actor before resuming physics after a frozen attachment refresh.");
         applyImpulses &= motionMixer.CanApplyImpulse(frame);
-        frame=Math.Min(frame,DurationFrames);
+        double local=Math.Min(frame,DurationFrames);
         if(physics is null)
         {
             if(softBodies is not null)
             {
-                var prepared=PrepareMorphs(frame,enableMorphs);
-                return Store(animator.Sample(frame,Evaluation(frame,enableIk,enableMorphs)),frame,enableIk,enableMorphs,prepared,elapsedSeconds);
+                var prepared=PrepareMorphs(local,enableMorphs);
+                return Store(animator.Sample(local,Evaluation(local,enableIk,enableMorphs)),local,enableIk,enableMorphs,prepared,elapsedSeconds);
             }
-            return SampleAt(frame,enableIk,enableMorphs);
+            return SampleAt(local,enableIk,enableMorphs);
         }
-        var physicalMorphs=PrepareMorphs(frame,enableMorphs);
+        var physicalMorphs=PrepareMorphs(local,enableMorphs);
         CharacterBodyImpulse[] impulses=applyImpulses && physicalMorphs.Channels.Impulses.Count>0
             ? CreateBodyImpulses(physicalMorphs.Channels.Impulses)
             : Array.Empty<CharacterBodyImpulse>();
-        var pose=physics.Advance(frame,elapsedSeconds,Evaluation(frame,enableIk,enableMorphs),impulses);
-        return Store(pose,frame,enableIk,enableMorphs,physicalMorphs,elapsedSeconds);
+        var pose=physics.Advance(frame,local,elapsedSeconds,Evaluation(local,enableIk,enableMorphs),impulses);
+        return Store(pose,local,enableIk,enableMorphs,physicalMorphs,elapsedSeconds);
     }
 
     internal RealtimeAdvance BeginRealtimeAdvance(double sourceFrame, double elapsedSeconds)
@@ -607,7 +607,7 @@ public sealed partial class CharacterAnimationController : IDisposable
             var targets = soft.PrepareTargets(prepared.BeforePhysicsVertices());
             publishTargets = () => soft.PublishTargets(targets, frozen: false);
         }
-        var worlds = physics!.EvaluateBoundary(local, tick.Step, prepared.BeforePhysicsBoneWorlds,
+        var worlds = physics!.EvaluateBoundary(tick.Frame, tick.Step, prepared.BeforePhysicsBoneWorlds,
             applyImpulses ? prepared.Impulses : [], publishTargets, prepared.ReflectionDestination);
         if (tick.Display || SoftBodiesEnabled) prepared.Complete(worlds, softElapsed: tick.SoftElapsed);
         else if (suppliesParent) prepared.CompleteRigidBoneWorlds(worlds);

@@ -194,10 +194,10 @@ public static class CanonicalJsonHasher
 
         WriteCanonicalString(buffer, "documentId");
         buffer.WriteByte((byte)':');
-        if (envelope.DocumentId is null)
+        if (envelope.ExplicitDocumentId is null)
             WriteAscii(buffer, "null");
         else
-            WriteCanonicalString(buffer, envelope.DocumentId);
+            WriteCanonicalString(buffer, envelope.ExplicitDocumentId);
         buffer.WriteByte((byte)',');
 
         WriteCanonicalString(buffer, "expectedRevision");

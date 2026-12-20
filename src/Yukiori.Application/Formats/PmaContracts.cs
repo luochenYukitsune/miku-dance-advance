@@ -7,8 +7,19 @@
 using System.Collections.ObjectModel;
 using System.Text.Json;
 using Yukiori.Formats;
+using Yukiori.Physics;
 
 namespace Yukiori.Application;
+
+/// <summary>Read-only manifest summary extracted via canonical PMA/PMC archive validation without extracting blobs or building runtime sessions.</summary>
+public sealed record PmaPackageMetadataSummary(
+    string Format,
+    int Version,
+    int ProjectSchema,
+    Guid ProjectId,
+    string Producer,
+    int FileCount,
+    IReadOnlyList<string> ModelOriginalSourcePaths);
 
 /// <summary>Full represented PMX sections are serialized with PmxWriter, never a render-material-only override.
 /// Texture paths in an override are resolved relative to that actor's source model.</summary>
@@ -36,6 +47,11 @@ public sealed record PmaSaveOptions
     /// capture. Must cover every live accessory and match the final selected extension and resource bytes.
     /// Null preserves the explicit rejection of independent accessory saves.</summary>
     public PmaAccessoryPersistenceCapture? AccessoryPersistence { get; init; }
+    /// <summary>Explicit opt-in for a user-confirmed manual save. A texture inside a model's folder that is missing
+    /// or unreadable (see <see cref="MissingModelDependencyException"/>) is saved as an empty slot plus a diagnostic,
+    /// as outside-folder references already are, instead of failing the save. False by default: autosave and
+    /// recovery must never set it, so they keep the last good package rather than silently dropping a texture.</summary>
+    public bool LeaveMissingModelDependenciesEmpty { get; init; }
     public string CacheDirectory { get; init; } = Path.Combine(Path.GetTempPath(), "Mda", "pma");
     /// <summary>Limits for validating this save. Use matching load options for packages above the default budgets.
     /// ZIP64 has no 4 GiB format limit; the defaults deliberately bound input and expanded resource costs.</summary>
@@ -172,9 +188,13 @@ public sealed class PmaLoadedProject : IDisposable, IPmaPackageResources
         // A rejected reentrant disposal must not close resources or remove the active
         // session's cache. Check the transaction guard before committing owner disposal.
         Session.RequireDisposalAllowed();
-        disposed = true; resources.Dispose();
-        try { Session.Dispose(); }
-        finally { retained.ReleaseOwner(); }
+        disposed = true;
+        var failures = new PhysicsCleanup.Failures();
+        failures.Dispose(resources);
+        failures.Dispose(Session);
+        try { retained.ReleaseOwner(); }
+        catch (Exception error) { failures.Record(error); }
+        failures.ThrowIfFailed();
     }
 }
 

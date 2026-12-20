@@ -18,10 +18,13 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Mda.App;
 using Mda.App.Controls;
 using Mda.App.Updates;
 using Yukiori.Application;
+using Yukiori.Core;
+using Yukiori.Formats;
 using Yukiori.ViewOutput;
 using Xunit;
 
@@ -1462,7 +1465,10 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                 PumpFrames(app.StartupWindow);
 
                 var continueButton = app.StartupWindow.FindControl<Button>("StartupUpdateContinue")!;
-                await PumpUntilAsync(() => app.StartupWindow.FindControl<Grid>("StartupUpdateContent")!.IsVisible, app.StartupWindow);
+                var updateContent = app.StartupWindow.FindControl<Grid>("StartupUpdateContent")!;
+                await PumpUntilAsync(
+                    () => updateContent.IsVisible && updateContent.Bounds.Width > 0 && app.Metrics.FirstInteractiveMilliseconds is not null,
+                    app.StartupWindow);
 
                 var duringReview = app.Metrics;
                 Assert.Equal(EditorStartupInteractiveSource.StartupUpdateReview, duringReview.FirstInteractiveSource);
@@ -1563,6 +1569,1234 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
                     Dispatcher.UIThread.RunJobs();
                 }
             }
+            return true;
+        }, Token);
+
+    [Fact]
+    public async Task FirstPaintIsNotRecordedBeforeChildVisualRenderAndCompositorCommit() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("first-paint-commit");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var presentGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, cancellationToken) =>
+                        presentGate.Task.WaitAsync(cancellationToken)
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+
+                bool probeRendered = false;
+                bool? committedDuringChildRender = null;
+                double? firstPaintDuringChildRender = null;
+                var probe = new RenderOrderProbeControl(() =>
+                {
+                    if (probeRendered) return;
+                    probeRendered = true;
+                    committedDuringChildRender = app.StartupWindow.IsFirstPaintCommitted;
+                    firstPaintDuringChildRender = app.Metrics.FirstPaintMilliseconds;
+                    clock.Milliseconds = 75;
+                });
+                app.StartupWindow.FindControl<StackPanel>("BrandContent")!.Children.Add(probe);
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 25;
+
+                // Immediately after Show()/Opened (before any render pass), FirstPaint must not be recorded.
+                Assert.False(probeRendered);
+                Assert.False(app.StartupWindow.IsFirstPaintCommitted);
+                Assert.Null(app.Metrics.FirstPaintMilliseconds);
+
+                // Run UI-thread Render pass: Window.Render -> child Render records draw commands,
+                // before the compositor renders and commits the frame.
+                clock.Milliseconds = 45;
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.True(probeRendered);
+                Assert.Equal(false, committedDuringChildRender);
+                Assert.Null(firstPaintDuringChildRender);
+
+                // Complete compositor batch render commit -> FirstPaint is now recorded at the commit timestamp.
+                await PumpUntilAsync(() => app.StartupWindow.IsFirstPaintCommitted, app.StartupWindow);
+
+                Assert.True(app.StartupWindow.IsFirstPaintCommitted);
+                Assert.Equal(75d, app.Metrics.FirstPaintMilliseconds!.Value, 3);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task FirstPaintRemainsNullWhenStartupWindowNeverPaints() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("first-paint-unpainted");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var presentGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, cancellationToken) =>
+                        presentGate.Task.WaitAsync(cancellationToken)
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.StartupWindow.Opened += (_, _) => app.StartupWindow.Hide();
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 60;
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+
+                // YieldToStartupFrameAsync must never fabricate FirstPaint when the startup window never rendered.
+                Assert.False(app.StartupWindow.IsFirstPaintCommitted);
+                Assert.Null(app.Metrics.FirstPaintMilliseconds);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task EditorReadyAndFirstInteractiveWaitForSplashCloseVisibleEditorCommitAndUiInputReadiness() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("ready-interactive-timing");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var presentGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, cancellationToken) =>
+                        presentGate.Task.WaitAsync(cancellationToken)
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+
+                bool renderWorkExecuted = false;
+                bool? splashVisibleAtReady = null;
+                bool? editorVisibleAtReady = null;
+                bool? renderWorkDoneAtReady = null;
+                EditorStartupMetricsSnapshot? snapshotAtReady = null;
+
+                app.Changed += (_, _) =>
+                {
+                    if (app.Phase != EditorStartupPhase.Ready) return;
+                    splashVisibleAtReady = app.StartupWindow.IsVisible;
+                    editorVisibleAtReady = app.EditorWindow?.IsVisible ?? false;
+                    renderWorkDoneAtReady = renderWorkExecuted;
+                    snapshotAtReady = app.Metrics;
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 40;
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+                Assert.Equal(40d, app.Metrics.FirstPaintMilliseconds!.Value, 3);
+                Assert.Null(app.Metrics.FirstInteractiveMilliseconds);
+                Assert.Null(app.Metrics.EditorReadyMilliseconds);
+
+                // Queue higher-priority render work on the UI thread when editor activates/renders;
+                // FirstInteractive/EditorReady must not be stamped until splash closes, editor is visible & committed,
+                // and UI thread reaches DispatcherPriority.Input readiness.
+                app.EditorWindow!.Opened += (_, _) =>
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        renderWorkExecuted = true;
+                        clock.Milliseconds = 240;
+                    }, DispatcherPriority.Render);
+                };
+
+                clock.Milliseconds = 180;
+                presentGate.TrySetResult();
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+
+                Assert.Equal(false, splashVisibleAtReady);
+                Assert.Equal(true, editorVisibleAtReady);
+                Assert.Equal(true, renderWorkDoneAtReady);
+                Assert.NotNull(snapshotAtReady);
+                Assert.Equal(40d, snapshotAtReady!.FirstPaintMilliseconds!.Value, 3);
+                Assert.Equal(180d, snapshotAtReady.ViewportFirstPresentationMilliseconds!.Value, 3);
+                Assert.Equal(EditorStartupInteractiveSource.EditorReady, snapshotAtReady.FirstInteractiveSource);
+                Assert.Equal(240d, snapshotAtReady.FirstInteractiveMilliseconds!.Value, 3);
+                Assert.Equal(240d, snapshotAtReady.EditorReadyMilliseconds!.Value, 3);
+                Assert.Equal(240d, snapshotAtReady.TotalElapsedMilliseconds, 3);
+                Assert.True(snapshotAtReady.FirstPaintMilliseconds.Value < snapshotAtReady.ViewportFirstPresentationMilliseconds.Value);
+                Assert.True(snapshotAtReady.ViewportFirstPresentationMilliseconds.Value < snapshotAtReady.FirstInteractiveMilliseconds.Value);
+
+                // Confirm the visible editor actually accepts UI input after Ready.
+                bool editorKeyDelivered = false;
+                app.EditorWindow!.AddHandler(InputElement.KeyDownEvent, (_, args) =>
+                {
+                    if (args.Key == Key.F12) editorKeyDelivered = true;
+                }, RoutingStrategies.Tunnel);
+                app.EditorWindow.KeyPress(Key.F12, RawInputModifiers.None, PhysicalKey.None, null);
+                Assert.True(editorKeyDelivered);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task RenderEngineSelectionDialogRecordsFirstInteractiveOnlyAfterOpenRenderAndInputReadiness() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("selection-dialog-timing");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PromptForRenderEngine = true,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, _) =>
+                    {
+                        clock.Milliseconds = 260;
+                        return Task.CompletedTask;
+                    }
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+
+                double? interactiveWhenPhaseEntered = double.NaN;
+                app.Changed += (_, _) =>
+                {
+                    if (app.Phase == EditorStartupPhase.ChoosingRenderEngine)
+                    {
+                        clock.Milliseconds = 120;
+                        interactiveWhenPhaseEntered = app.Metrics.FirstInteractiveMilliseconds;
+                    }
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 45;
+
+                // Wait until the real EditorRenderEngineSelectionWindow is owned by StartupWindow,
+                // without prematurely recording FirstInteractive before the dialog renders and reaches input readiness.
+                EditorRenderEngineSelectionWindow? selectionDialog = null;
+                double? interactiveBeforeDialogRender = double.NaN;
+                bool dialogOpenedObserved = false;
+                var deadline = DateTime.UtcNow + PumpTimeout;
+                while (selectionDialog is null)
+                {
+                    if (DateTime.UtcNow > deadline)
+                        throw new TimeoutException("Timed out waiting for render engine selection dialog.");
+                    if (app.StartupWindow.IsVisible) app.StartupWindow.UpdateLayout();
+                    AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                    Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
+                    selectionDialog = app.StartupWindow.OwnedWindows.OfType<EditorRenderEngineSelectionWindow>().FirstOrDefault();
+                    if (selectionDialog is null)
+                    {
+                        Dispatcher.UIThread.RunJobs();
+                        selectionDialog = app.StartupWindow.OwnedWindows.OfType<EditorRenderEngineSelectionWindow>().FirstOrDefault();
+                    }
+                    if (selectionDialog is not null)
+                    {
+                        dialogOpenedObserved = true;
+                        interactiveBeforeDialogRender = app.Metrics.FirstInteractiveMilliseconds;
+                        clock.Milliseconds = 165;
+                        break;
+                    }
+                    await Task.Delay(5, Token);
+                }
+
+                Assert.Null(interactiveWhenPhaseEntered);
+                Assert.True(dialogOpenedObserved);
+                Assert.Null(interactiveBeforeDialogRender);
+
+                await PumpUntilAsync(() => app.Metrics.FirstInteractiveMilliseconds is not null, selectionDialog);
+
+                var duringDialog = app.Metrics;
+                Assert.Equal(EditorStartupInteractiveSource.RenderEngineSelection, duringDialog.FirstInteractiveSource);
+                Assert.Equal(165d, duringDialog.FirstInteractiveMilliseconds!.Value, 3);
+                Assert.True(duringDialog.FirstPaintMilliseconds!.Value < duringDialog.FirstInteractiveMilliseconds.Value);
+
+                var confirm = selectionDialog.FindControl<Button>("ConfirmRenderEngineButton")!;
+                Assert.True(confirm.IsEffectivelyEnabled);
+                confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+
+                var finalMetrics = app.Metrics;
+                Assert.Equal(EditorStartupPhase.Ready, finalMetrics.FinalPhase);
+                Assert.Equal(EditorStartupInteractiveSource.RenderEngineSelection, finalMetrics.FirstInteractiveSource);
+                Assert.Equal(165d, finalMetrics.FirstInteractiveMilliseconds!.Value, 3);
+                Assert.True(finalMetrics.FirstPaintMilliseconds!.Value < finalMetrics.FirstInteractiveMilliseconds.Value);
+                Assert.True(finalMetrics.FirstInteractiveMilliseconds.Value < finalMetrics.ViewportFirstPresentationMilliseconds!.Value);
+                Assert.True(finalMetrics.ViewportFirstPresentationMilliseconds.Value <= finalMetrics.EditorReadyMilliseconds!.Value);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task StartupUpdateReviewRecordsFirstInteractiveOnlyAfterUpdateSurfaceRendersAndReachesInputReadiness() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("update-review-timing");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = true,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, _) =>
+                    {
+                        clock.Milliseconds = 320;
+                        return Task.CompletedTask;
+                    }
+                };
+                var response = new TaskCompletionSource<StartupUpdateRelease?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var updates = new StartupUpdateService(
+                    new StartupUpdateOptions { Endpoint = new Uri("https://updates.test.invalid/feed.json") },
+                    "0.1.8",
+                    () => new StubUpdateMetadataSource(response.Task));
+
+                EditorStartupApplication.StartWithUpdates(desktop, updates, configuration);
+                app = EditorStartupApplication.Current!;
+
+                var updateContent = app.StartupWindow.FindControl<Grid>("StartupUpdateContent")!;
+                bool updateBecameVisible = false;
+                double? interactiveWhenVisibleFlipped = double.NaN;
+                EditorStartupInteractiveSource sourceWhenVisibleFlipped = EditorStartupInteractiveSource.Cancelled;
+                updateContent.PropertyChanged += (_, args) =>
+                {
+                    if (args.Property == Visual.IsVisibleProperty && args.GetNewValue<bool>() && !updateBecameVisible)
+                    {
+                        updateBecameVisible = true;
+                        interactiveWhenVisibleFlipped = app.Metrics.FirstInteractiveMilliseconds;
+                        sourceWhenVisibleFlipped = app.Metrics.FirstInteractiveSource;
+                        clock.Milliseconds = 165;
+                    }
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 45;
+                PumpFrames(app.StartupWindow);
+
+                // A fast response can show the update before the first paint callback. This test
+                // measures two distinct surfaces, so release the response only after that commit.
+                await PumpUntilAsync(() => app.StartupWindow.IsFirstPaintCommitted, app.StartupWindow);
+                Assert.False(updateBecameVisible);
+                Assert.Null(app.Metrics.FirstInteractiveMilliseconds);
+                response.SetResult(new StartupUpdateRelease("0.2.0", "Release notes"));
+
+                await PumpUntilAsync(() => app.Metrics.FirstInteractiveMilliseconds is not null, app.StartupWindow);
+
+                Assert.True(updateBecameVisible);
+                Assert.Null(interactiveWhenVisibleFlipped);
+                Assert.Equal(EditorStartupInteractiveSource.None, sourceWhenVisibleFlipped);
+
+                var duringReview = app.Metrics;
+                Assert.Equal(EditorStartupInteractiveSource.StartupUpdateReview, duringReview.FirstInteractiveSource);
+                Assert.Equal(165d, duringReview.FirstInteractiveMilliseconds!.Value, 3);
+                Assert.True(duringReview.FirstPaintMilliseconds!.Value < duringReview.FirstInteractiveMilliseconds.Value);
+
+                var continueButton = app.StartupWindow.FindControl<Button>("StartupUpdateContinue")!;
+                continueButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+
+                var finalMetrics = app.Metrics;
+                Assert.Equal(EditorStartupPhase.Ready, finalMetrics.FinalPhase);
+                Assert.Equal(EditorStartupInteractiveSource.StartupUpdateReview, finalMetrics.FirstInteractiveSource);
+                Assert.Equal(165d, finalMetrics.FirstInteractiveMilliseconds!.Value, 3);
+                Assert.True(finalMetrics.FirstInteractiveMilliseconds.Value < finalMetrics.ViewportFirstPresentationMilliseconds!.Value);
+                Assert.True(finalMetrics.ViewportFirstPresentationMilliseconds.Value <= finalMetrics.EditorReadyMilliseconds!.Value);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task StartupFailureRecordsFirstInteractiveOnlyAfterFailureSurfaceRendersAndReachesInputReadiness() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("failure-timing");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var failGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = async (_, _, cancellationToken) =>
+                    {
+                        await failGate.Task.WaitAsync(cancellationToken);
+                        throw new InvalidOperationException("Simulated viewport failure for timing verification");
+                    }
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+
+                var failureContent = app.StartupWindow.FindControl<StackPanel>("FailureContent")!;
+                bool failureBecameVisible = false;
+                bool failureRenderWorkDone = false;
+                bool? failureRenderWorkDoneAtFailed = null;
+                EditorStartupPhase phaseWhenFailureFlipped = EditorStartupPhase.Ready;
+                double? interactiveWhenFailureFlipped = double.NaN;
+                failureContent.PropertyChanged += (_, args) =>
+                {
+                    if (args.Property == Visual.IsVisibleProperty && args.GetNewValue<bool>() && !failureBecameVisible)
+                    {
+                        failureBecameVisible = true;
+                        phaseWhenFailureFlipped = app.Phase;
+                        interactiveWhenFailureFlipped = app.Metrics.FirstInteractiveMilliseconds;
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            failureRenderWorkDone = true;
+                            clock.Milliseconds = 545;
+                        }, DispatcherPriority.Render);
+                    }
+                };
+                app.Changed += (_, _) =>
+                {
+                    if (app.Phase == EditorStartupPhase.Failed)
+                        failureRenderWorkDoneAtFailed = failureRenderWorkDone;
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 50;
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+
+                clock.Milliseconds = 500;
+                failGate.TrySetResult();
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Failed, app.StartupWindow);
+
+                Assert.True(failureBecameVisible);
+                Assert.NotEqual(EditorStartupPhase.Failed, phaseWhenFailureFlipped);
+                Assert.Null(interactiveWhenFailureFlipped);
+                Assert.Equal(true, failureRenderWorkDoneAtFailed);
+
+                var failedMetrics = app.Metrics;
+                Assert.Equal(EditorStartupPhase.Failed, failedMetrics.FinalPhase);
+                Assert.Equal(EditorStartupInteractiveSource.StartupFailure, failedMetrics.FirstInteractiveSource);
+                Assert.Equal(545d, failedMetrics.FirstInteractiveMilliseconds!.Value, 3);
+                Assert.True(failedMetrics.FirstPaintMilliseconds!.Value < failedMetrics.FirstInteractiveMilliseconds.Value);
+                return true;
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public void MetricsRecorderEnforcesMonotonicOrderingAcrossAllMilestonesWithoutFabricatingFirstPaint()
+    {
+        var clock = new StartupFrameClock { Milliseconds = 0 };
+        var recorder = new EditorStartupMetricsRecorder(clock, 1.0);
+
+        // Without RecordFirstPaint, FirstPaint must remain null even as phases progress.
+        clock.Milliseconds = 30;
+        recorder.RecordPhase(EditorStartupPhase.LoadingPreferences);
+        Assert.Null(recorder.Snapshot().FirstPaintMilliseconds);
+
+        // Even if the clock steps backward between milestones, recorded timestamps stay strictly monotonic.
+        clock.Milliseconds = 50;
+        recorder.RecordFirstPaint();
+        clock.Milliseconds = 35;
+        var nonTerminalSnap = recorder.Snapshot();
+        Assert.Equal(50d, nonTerminalSnap.FirstPaintMilliseconds!.Value, 6);
+        Assert.Equal(50d, nonTerminalSnap.TotalElapsedMilliseconds, 6);
+
+        clock.Milliseconds = 40;
+        recorder.RecordPhase(EditorStartupPhase.InitializingViewport);
+        clock.Milliseconds = 35;
+        recorder.RecordViewportFirstPresentation();
+        clock.Milliseconds = 20;
+        recorder.RecordFirstInteractive(EditorStartupInteractiveSource.EditorReady);
+        clock.Milliseconds = 10;
+        recorder.RecordPhase(EditorStartupPhase.Ready);
+
+        var snap = recorder.Snapshot();
+        Assert.Equal(50d, snap.FirstPaintMilliseconds!.Value, 6);
+        Assert.Equal(50d, snap.ViewportFirstPresentationMilliseconds!.Value, 6);
+        Assert.Equal(50d, snap.FirstInteractiveMilliseconds!.Value, 6);
+        Assert.Equal(50d, snap.EditorReadyMilliseconds!.Value, 6);
+        Assert.Equal(50d, snap.TotalElapsedMilliseconds, 6);
+        for (int i = 1; i < snap.Phases.Count; i++)
+        {
+            Assert.True(snap.Phases[i].EnteredAtMilliseconds >= snap.Phases[i - 1].EnteredAtMilliseconds);
+            Assert.True(snap.Phases[i - 1].DurationMilliseconds >= 0d);
+        }
+    }
+
+    [Fact]
+    public async Task AwaitInteractiveAndInputReadinessAbsorbUnexpectedCompositorAndDispatcherExceptions() =>
+        await session.Dispatch(async () =>
+        {
+            var window = new Window { Width = 320, Height = 200 };
+            window.Show();
+            PumpFrames(window);
+            try
+            {
+                using (EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                    awaitCompositionBatch: (_, _) => Task.FromException(new InvalidOperationException("Simulated compositor fault"))))
+                {
+                    bool interactive = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(window, CancellationToken.None);
+                    Assert.False(interactive);
+                }
+
+                using (EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                    awaitCompositionBatch: (_, _) => Task.FromCanceled(new CancellationToken(canceled: true))))
+                {
+                    bool interactive = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(window, CancellationToken.None);
+                    Assert.False(interactive);
+                }
+
+                using (EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                    awaitInputReadiness: _ => Task.FromCanceled(new CancellationToken(canceled: true))))
+                {
+                    bool interactive = await EditorStartupSurfaceReadiness.AwaitInteractiveAsync(window, CancellationToken.None);
+                    Assert.False(interactive);
+
+                    bool inputReady = await EditorStartupSurfaceReadiness.AwaitInputReadinessAsync(CancellationToken.None);
+                    Assert.False(inputReady);
+                }
+
+                using (EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                    awaitInputReadiness: _ => Task.FromException(new InvalidOperationException("Simulated dispatcher exit"))))
+                {
+                    bool inputReady = await EditorStartupSurfaceReadiness.AwaitInputReadinessAsync(CancellationToken.None);
+                    Assert.False(inputReady);
+                }
+
+                return true;
+            }
+            finally
+            {
+                window.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+        }, Token);
+
+    [Fact]
+    public async Task EditorReadySurvivesCompositorFailureWithoutDestroyingEditorAndRunsRecoveryAndFileOpen() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("ready-compositor-degraded");
+            string recoveryDir = Path.Combine(tempRoot, "recovery");
+            string cacheDir = Path.Combine(tempRoot, "cache");
+            string packagePath = CreateSamplePmaPackage(tempRoot, cacheDir);
+            await CreateInterruptedRecoverySessionAsync(recoveryDir, "interrupted-before-degraded-batch");
+
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime { Args = ["--open", packagePath] };
+            var unhandled = new List<Exception>();
+            void OnUnhandled(object? _, DispatcherUnhandledExceptionEventArgs args)
+            {
+                unhandled.Add(args.Exception);
+                args.Handled = true;
+            }
+            Dispatcher.UIThread.UnhandledException += OnUnhandled;
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    AutoSaveEnabled = false,
+                    RecoveryDirectory = recoveryDir
+                };
+                var configuration = new EditorStartupConfiguration(preferences, cacheDir)
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, _) =>
+                    {
+                        clock.Milliseconds = 180;
+                        return Task.CompletedTask;
+                    }
+                };
+
+                using var probeOverride = EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                    awaitCompositionBatch: (target, _) => target is EditorWindow
+                        ? Task.FromException(new InvalidOperationException("Simulated editor compositor fault"))
+                        : Task.CompletedTask);
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.StartupWindow.Show();
+                clock.Milliseconds = 45;
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+
+                Assert.Empty(unhandled);
+                Assert.Null(app.LastError);
+                Assert.NotNull(app.EditorWindow);
+                Assert.True(app.EditorWindow!.IsVisible);
+                Assert.Same(app.EditorWindow, desktop.MainWindow);
+                Assert.False(app.StartupWindow.IsVisible);
+                Assert.Equal(EditorStartupPhase.Ready, app.Metrics.FinalPhase);
+
+                // Verify ReviewRecoveryAsync actually executed and opened the real EditorRecoveryWindow.
+                EditorRecoveryWindow? recoveryWindow = null;
+                await PumpUntilAsync(() =>
+                {
+                    recoveryWindow = app.EditorWindow.OwnedWindows.OfType<EditorRecoveryWindow>().FirstOrDefault();
+                    return recoveryWindow is not null;
+                }, app.EditorWindow);
+                Assert.NotNull(recoveryWindow);
+                recoveryWindow!.GetVisualDescendants()
+                    .OfType<Button>()
+                    .Single(button => button.Name == "DeferRecoveryButton")
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                // Verify OpenAssociatedFileAsync actually opened the real .pma project after recovery review.
+                var shell = Assert.IsType<EditorShellViewModel>(app.EditorWindow.DataContext);
+                await PumpUntilAsync(
+                    () => string.Equals(shell.Workspace.ProjectPath, Path.GetFullPath(packagePath), StringComparison.OrdinalIgnoreCase),
+                    app.EditorWindow);
+
+                Assert.Empty(unhandled);
+                Assert.Equal(Path.GetFullPath(packagePath), shell.Workspace.ProjectPath);
+                Assert.Single(shell.Workspace.Motions);
+                Assert.True(app.EditorWindow.IsVisible);
+                return true;
+            }
+            finally
+            {
+                Dispatcher.UIThread.UnhandledException -= OnUnhandled;
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task EditorReadyHandoffIsolationPreservesEditorAndOpensFileEvenIfInteractiveObserverThrows() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("ready-handoff-isolation");
+            string cacheDir = Path.Combine(tempRoot, "cache");
+            string packagePath = CreateSamplePmaPackage(tempRoot, cacheDir);
+
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime { Args = ["--open", packagePath] };
+            var unhandled = new List<Exception>();
+            void OnUnhandled(object? _, DispatcherUnhandledExceptionEventArgs args)
+            {
+                unhandled.Add(args.Exception);
+                args.Handled = true;
+            }
+            Dispatcher.UIThread.UnhandledException += OnUnhandled;
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    AutoSaveEnabled = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, cacheDir)
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, _) =>
+                    {
+                        clock.Milliseconds = 160;
+                        return Task.CompletedTask;
+                    }
+                };
+
+                using var probeOverride = EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                    awaitInteractive: (target, _, _) => target is EditorWindow
+                        ? Task.FromException<bool>(new TaskCanceledException("Simulated unexpected observer cancellation"))
+                        : Task.FromResult(true));
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.StartupWindow.Show();
+                clock.Milliseconds = 40;
+
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+
+                Assert.Empty(unhandled);
+                Assert.Null(app.LastError);
+                Assert.NotNull(app.EditorWindow);
+                Assert.True(app.EditorWindow!.IsVisible);
+                Assert.Same(app.EditorWindow, desktop.MainWindow);
+                Assert.False(app.StartupWindow.IsVisible);
+
+                var shell = Assert.IsType<EditorShellViewModel>(app.EditorWindow.DataContext);
+                await PumpUntilAsync(
+                    () => string.Equals(shell.Workspace.ProjectPath, Path.GetFullPath(packagePath), StringComparison.OrdinalIgnoreCase),
+                    app.EditorWindow);
+
+                Assert.Empty(unhandled);
+                Assert.Equal(Path.GetFullPath(packagePath), shell.Workspace.ProjectPath);
+                Assert.True(app.EditorWindow.IsVisible);
+                return true;
+            }
+            finally
+            {
+                Dispatcher.UIThread.UnhandledException -= OnUnhandled;
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task EditorReadyTransitionsToCancelledWhenHandedOffEditorClosesDuringInteractiveWait() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("ready-closed-during-wait");
+            string metricsPath = Path.Combine(tempRoot, "cancelled-after-handoff.json");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var presentGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var unhandled = new List<Exception>();
+            void OnUnhandled(object? _, DispatcherUnhandledExceptionEventArgs args)
+            {
+                unhandled.Add(args.Exception);
+                args.Handled = true;
+            }
+            Dispatcher.UIThread.UnhandledException += OnUnhandled;
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    MetricsOutputPath = metricsPath,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = (_, _, cancellationToken) =>
+                        presentGate.Task.WaitAsync(cancellationToken)
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                app.StartupWindow.Show();
+                clock.Milliseconds = 40;
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+
+                // Close the handed-off editor right after Show/Opened while AwaitInteractiveAsync is pending.
+                app.EditorWindow!.Opened += (_, _) =>
+                {
+                    typeof(EditorWindow).GetField("_closingConfirmed", BindingFlags.NonPublic | BindingFlags.Instance)
+                        ?.SetValue(app.EditorWindow, true);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        clock.Milliseconds = 210;
+                        app.EditorWindow.Close();
+                    }, DispatcherPriority.Render);
+                };
+
+                clock.Milliseconds = 170;
+                presentGate.TrySetResult();
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Cancelled, app.StartupWindow);
+                await app.MetricsExportTask.WaitAsync(TimeSpan.FromSeconds(5), Token);
+
+                Assert.Empty(unhandled);
+                Assert.Equal(EditorStartupPhase.Cancelled, app.Phase);
+                Assert.Equal(EditorStartupPhase.Cancelled, app.Metrics.FinalPhase);
+                Assert.Equal(EditorStartupInteractiveSource.Cancelled, app.Metrics.FirstInteractiveSource);
+                Assert.True(File.Exists(metricsPath));
+                using var doc = AssertSanitizedDiagnosticJson(await File.ReadAllTextAsync(metricsPath, Token), tempRoot);
+                Assert.Equal("Cancelled", doc.RootElement.GetProperty("finalPhase").GetString());
+                return true;
+            }
+            finally
+            {
+                Dispatcher.UIThread.UnhandledException -= OnUnhandled;
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task StartupFailureReshowsHiddenStartupWindowReachesFailedPhaseAndShutsDownOnClose() =>
+        await session.Dispatch(async () =>
+        {
+            string tempRoot = CreateTempDirectory("failure-hidden-window");
+            var clock = new StartupFrameClock();
+            var desktop = new TestDesktopLifetime();
+            var failGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var unhandled = new List<Exception>();
+            void OnUnhandled(object? _, DispatcherUnhandledExceptionEventArgs args)
+            {
+                unhandled.Add(args.Exception);
+                args.Handled = true;
+            }
+            Dispatcher.UIThread.UnhandledException += OnUnhandled;
+            EditorStartupApplication? app = null;
+
+            try
+            {
+                var preferences = new EditorPreferences
+                {
+                    Language = "zh-CN",
+                    ThemeIndex = 0,
+                    AutoCheckUpdates = false,
+                    RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                };
+                var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                {
+                    Clock = clock,
+                    PrepareEditorForHost = preparedEditor =>
+                        preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                    ViewportPresentationAwaiter = async (_, _, cancellationToken) =>
+                    {
+                        await failGate.Task.WaitAsync(cancellationToken);
+                        throw new InvalidOperationException("Simulated failure while startup window was hidden");
+                    }
+                };
+
+                EditorStartupApplication.Start(desktop, configuration);
+                app = EditorStartupApplication.Current!;
+                bool hidInitialWindow = false;
+                app.StartupWindow.Opened += (_, _) =>
+                {
+                    if (hidInitialWindow) return;
+                    hidInitialWindow = true;
+                    app.StartupWindow.Hide();
+                };
+
+                app.StartupWindow.Show();
+                clock.Milliseconds = 60;
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.InitializingViewport, app.StartupWindow);
+                Assert.False(app.StartupWindow.IsVisible);
+
+                clock.Milliseconds = 240;
+                failGate.TrySetResult();
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Failed, app.StartupWindow);
+
+                Assert.Empty(unhandled);
+                Assert.True(app.StartupWindow.IsVisible);
+                Assert.False(app.StartupWindow.BrandMotion.IsPlaying);
+                Assert.True(app.StartupWindow.FindControl<StackPanel>("FailureContent")!.IsVisible);
+                Assert.Equal(EditorStartupPhase.Failed, app.Metrics.FinalPhase);
+                Assert.Equal(EditorStartupInteractiveSource.StartupFailure, app.Metrics.FirstInteractiveSource);
+
+                // Closing the re-shown failure window must cleanly invoke desktop.Shutdown(1) without hanging.
+                app.StartupWindow.FindControl<Button>("FailureClose")!
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await PumpUntilAsync(() => desktop.ShutdownCount == 1, app.StartupWindow);
+
+                Assert.Empty(unhandled);
+                Assert.False(app.StartupWindow.IsVisible);
+                Assert.Equal(1, desktop.ShutdownCount);
+                Assert.Equal(1, desktop.LastExitCode);
+                return true;
+            }
+            finally
+            {
+                Dispatcher.UIThread.UnhandledException -= OnUnhandled;
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(tempRoot);
+            }
+        }, Token);
+
+    [Fact]
+    public async Task StartupFailureSurvivesCompositorFailureAndExternalExitReachesTerminalPhase() =>
+        await session.Dispatch(async () =>
+        {
+            // Case A: compositor batch unexpectedly cancels during StartupFailure observation.
+            {
+                string tempRoot = CreateTempDirectory("failure-compositor-cancel");
+                var clock = new StartupFrameClock();
+                var desktop = new TestDesktopLifetime();
+                var unhandled = new List<Exception>();
+                void OnUnhandled(object? _, DispatcherUnhandledExceptionEventArgs args)
+                {
+                    unhandled.Add(args.Exception);
+                    args.Handled = true;
+                }
+                Dispatcher.UIThread.UnhandledException += OnUnhandled;
+                EditorStartupApplication? app = null;
+
+                try
+                {
+                    var preferences = new EditorPreferences
+                    {
+                        Language = "zh-CN",
+                        ThemeIndex = 0,
+                        AutoCheckUpdates = false,
+                        RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                    };
+                    var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                    {
+                        Clock = clock,
+                        PrepareEditorForHost = preparedEditor =>
+                            preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                        ViewportPresentationAwaiter = (_, _, _) =>
+                            Task.FromException(new InvalidOperationException("Simulated viewport startup error"))
+                    };
+
+                    using var probeOverride = EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                        awaitCompositionBatch: (_, _) => Task.FromCanceled(new CancellationToken(canceled: true)));
+
+                    EditorStartupApplication.Start(desktop, configuration);
+                    app = EditorStartupApplication.Current!;
+                    app.StartupWindow.Show();
+                    clock.Milliseconds = 150;
+
+                    await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Failed, app.StartupWindow);
+
+                    Assert.Empty(unhandled);
+                    Assert.True(app.StartupWindow.IsVisible);
+                    Assert.True(app.StartupWindow.FindControl<StackPanel>("FailureContent")!.IsVisible);
+                    Assert.Equal(EditorStartupPhase.Failed, app.Metrics.FinalPhase);
+
+                    app.StartupWindow.FindControl<Button>("FailureClose")!
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await PumpUntilAsync(() => desktop.ShutdownCount == 1, app.StartupWindow);
+
+                    Assert.Empty(unhandled);
+                    Assert.Equal(1, desktop.LastExitCode);
+                }
+                finally
+                {
+                    Dispatcher.UIThread.UnhandledException -= OnUnhandled;
+                    CleanupStartup(app, desktop);
+                    DeleteTempDirectory(tempRoot);
+                }
+            }
+
+            // Case B: external desktop lifetime exit fires while StartupFailure is awaiting readiness.
+            {
+                string tempRoot = CreateTempDirectory("failure-external-exit");
+                var clock = new StartupFrameClock();
+                var desktop = new TestDesktopLifetime();
+                var batchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var batchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var unhandled = new List<Exception>();
+                void OnUnhandled(object? _, DispatcherUnhandledExceptionEventArgs args)
+                {
+                    unhandled.Add(args.Exception);
+                    args.Handled = true;
+                }
+                Dispatcher.UIThread.UnhandledException += OnUnhandled;
+                EditorStartupApplication? app = null;
+
+                try
+                {
+                    var preferences = new EditorPreferences
+                    {
+                        Language = "zh-CN",
+                        ThemeIndex = 0,
+                        AutoCheckUpdates = false,
+                        RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                    };
+                    var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                    {
+                        Clock = clock,
+                        PrepareEditorForHost = preparedEditor =>
+                            preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                        ViewportPresentationAwaiter = (_, _, _) =>
+                            Task.FromException(new InvalidOperationException("Simulated viewport error before external exit"))
+                    };
+
+                    using var probeOverride = EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                        awaitCompositionBatch: async (_, ct) =>
+                        {
+                            batchStarted.TrySetResult();
+                            await batchGate.Task.WaitAsync(ct);
+                        });
+
+                    EditorStartupApplication.Start(desktop, configuration);
+                    app = EditorStartupApplication.Current!;
+                    app.StartupWindow.Show();
+                    clock.Milliseconds = 120;
+
+                    await PumpUntilAsync(() => batchStarted.Task.IsCompleted, app.StartupWindow);
+                    clock.Milliseconds = 220;
+                    desktop.RaiseExternalExit(0);
+                    batchGate.TrySetResult();
+
+                    await PumpUntilAsync(() => EditorStartupMetricsRecorder.IsTerminalPhase(app.Phase), app.StartupWindow);
+
+                    Assert.Empty(unhandled);
+                    Assert.Equal(EditorStartupPhase.Cancelled, app.Phase);
+                    Assert.Equal(EditorStartupPhase.Cancelled, app.Metrics.FinalPhase);
+                }
+                finally
+                {
+                    Dispatcher.UIThread.UnhandledException -= OnUnhandled;
+                    CleanupStartup(app, desktop);
+                    DeleteTempDirectory(tempRoot);
+                }
+            }
+
+            return true;
+        }, Token);
+
+    [Fact]
+    public async Task AsyncVoidInteractiveObserversAbsorbExceptionsAndCustomRenderEngineSelectorRecordsAfterInputReadiness() =>
+        await session.Dispatch(async () =>
+        {
+            // Case A: async custom RenderEngineSelector records FirstInteractive only after DispatcherPriority.Input.
+            {
+                string tempRoot = CreateTempDirectory("custom-selector-timing");
+                var clock = new StartupFrameClock();
+                var desktop = new TestDesktopLifetime();
+                var selectorGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                double? interactiveWhenSelectorInvoked = double.NaN;
+                bool renderWorkExecuted = false;
+                EditorStartupApplication? app = null;
+
+                try
+                {
+                    var preferences = new EditorPreferences
+                    {
+                        Language = "zh-CN",
+                        ThemeIndex = 0,
+                        AutoCheckUpdates = false,
+                        RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                    };
+                    var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                    {
+                        Clock = clock,
+                        PromptForRenderEngine = true,
+                        RenderEngineSelector = (_, _) =>
+                        {
+                            interactiveWhenSelectorInvoked = app!.Metrics.FirstInteractiveMilliseconds;
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                renderWorkExecuted = true;
+                                clock.Milliseconds = 175;
+                            }, DispatcherPriority.Render);
+                            return selectorGate.Task;
+                        },
+                        PrepareEditorForHost = preparedEditor =>
+                            preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                        ViewportPresentationAwaiter = (_, _, _) =>
+                        {
+                            clock.Milliseconds = 260;
+                            return Task.CompletedTask;
+                        }
+                    };
+
+                    EditorStartupApplication.Start(desktop, configuration);
+                    app = EditorStartupApplication.Current!;
+                    app.StartupWindow.Show();
+                    clock.Milliseconds = 45;
+
+                    await PumpUntilAsync(() => app.Metrics.FirstInteractiveMilliseconds is not null, app.StartupWindow);
+
+                    Assert.Null(interactiveWhenSelectorInvoked);
+                    Assert.True(renderWorkExecuted);
+                    Assert.Equal(EditorStartupInteractiveSource.RenderEngineSelection, app.Metrics.FirstInteractiveSource);
+                    Assert.Equal(175d, app.Metrics.FirstInteractiveMilliseconds!.Value, 3);
+
+                    selectorGate.TrySetResult("modern");
+                    await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+                    Assert.Equal(EditorStartupPhase.Ready, app.Metrics.FinalPhase);
+                }
+                finally
+                {
+                    CleanupStartup(app, desktop);
+                    DeleteTempDirectory(tempRoot);
+                }
+            }
+
+            // Case B: both async void interactive observers (ObserveCustomInputInteractiveAsync & ObserveSurfaceInteractiveAsync)
+            // absorb unexpected exceptions without crashing the UI thread or blocking startup completion.
+            {
+                string tempRoot = CreateTempDirectory("async-void-observer-faults");
+                var clock = new StartupFrameClock();
+                var desktop = new TestDesktopLifetime();
+                var selectorGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var selectorStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var unhandled = new List<Exception>();
+                void OnUnhandled(object? _, DispatcherUnhandledExceptionEventArgs args)
+                {
+                    unhandled.Add(args.Exception);
+                    args.Handled = true;
+                }
+                Dispatcher.UIThread.UnhandledException += OnUnhandled;
+                EditorStartupApplication? app = null;
+
+                try
+                {
+                    var preferences = new EditorPreferences
+                    {
+                        Language = "zh-CN",
+                        ThemeIndex = 0,
+                        AutoCheckUpdates = true,
+                        RecoveryDirectory = Path.Combine(tempRoot, "recovery")
+                    };
+                    var configuration = new EditorStartupConfiguration(preferences, Path.Combine(tempRoot, "cache"))
+                    {
+                        Clock = clock,
+                        PromptForRenderEngine = true,
+                        RenderEngineSelector = (_, _) =>
+                        {
+                            selectorStarted.TrySetResult();
+                            return selectorGate.Task;
+                        },
+                        PrepareEditorForHost = preparedEditor =>
+                            preparedEditor.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true,
+                        ViewportPresentationAwaiter = (_, _, _) =>
+                        {
+                            clock.Milliseconds = 320;
+                            return Task.CompletedTask;
+                        }
+                    };
+                    var updates = new StartupUpdateService(
+                        new StartupUpdateOptions { Endpoint = new Uri("https://updates.test.invalid/feed.json") },
+                        "0.1.8",
+                        () => new StubUpdateMetadataSource(new StartupUpdateRelease("0.2.0", "Release notes")));
+
+                    using var probeOverride = EditorStartupSurfaceReadiness.OverrideProbesForTesting(
+                        awaitInputReadiness: _ => Task.FromException(new TaskCanceledException("Simulated dispatcher exit")),
+                        awaitInteractive: (target, _, _) => target is EditorStartupWindow
+                            ? Task.FromException<bool>(new InvalidOperationException("Simulated surface observer failure"))
+                            : Task.FromResult(true));
+
+                    EditorStartupApplication.StartWithUpdates(desktop, updates, configuration);
+                    app = EditorStartupApplication.Current!;
+                    app.StartupWindow.Show();
+                    clock.Milliseconds = 55;
+
+                    var updateContent = app.StartupWindow.FindControl<Grid>("StartupUpdateContent")!;
+                    await PumpUntilAsync(() => updateContent.IsVisible, app.StartupWindow);
+                    PumpFrames(app.StartupWindow);
+                    Assert.Empty(unhandled);
+
+                    app.StartupWindow.FindControl<Button>("StartupUpdateContinue")!
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+                    await PumpUntilAsync(() => selectorStarted.Task.IsCompleted, app.StartupWindow);
+                    PumpFrames(app.StartupWindow);
+                    Assert.Empty(unhandled);
+
+                    selectorGate.TrySetResult("modern");
+                    await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Ready, app.StartupWindow);
+
+                    Assert.Empty(unhandled);
+                    Assert.Equal(EditorStartupPhase.Ready, app.Metrics.FinalPhase);
+                    Assert.Equal(EditorStartupInteractiveSource.StartupUpdateReview, app.Metrics.FirstInteractiveSource);
+                }
+                finally
+                {
+                    Dispatcher.UIThread.UnhandledException -= OnUnhandled;
+                    CleanupStartup(app, desktop);
+                    DeleteTempDirectory(tempRoot);
+                }
+            }
+
             return true;
         }, Token);
 
@@ -1780,6 +3014,32 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
         catch (UnauthorizedAccessException) { }
     }
 
+    private static string CreateSamplePmaPackage(string tempRoot, string cacheDirectory)
+    {
+        Directory.CreateDirectory(tempRoot);
+        string source = Path.Combine(tempRoot, "startup-model.pmx");
+        var model = EditorRecoveryPmaIntegrationTests.Model();
+        File.WriteAllBytes(source, PmxWriter.ToBytes(model));
+        using var shell = new EditorShellViewModel();
+        shell.Workspace.PackageCacheDirectory = cacheDirectory;
+        shell.Workspace.AddModel(source, EditorProjectWorkspace.CreateModelAsset(model, source, Token), ModelRole.Prop);
+        string packagePath = Path.Combine(tempRoot, "startup-associated.pma");
+        shell.Workspace.Save(packagePath, Token);
+        return packagePath;
+    }
+
+    private static async Task CreateInterruptedRecoverySessionAsync(string recoveryDirectory, string title)
+    {
+        var store = new EditorRecoveryStore(recoveryDirectory);
+        using var json = JsonDocument.Parse("{}");
+        using var lease = await store.CreateSessionAsync(null, title, Token);
+        await store.WriteCheckpointAsync(
+            lease,
+            new(null, title, 1, json.RootElement),
+            (path, ct) => File.WriteAllTextAsync(path, title, ct),
+            Token);
+    }
+
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
 
     private static class HeadlessScalingDriver
@@ -1805,6 +3065,17 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
         }
     }
 
+    private sealed class RenderOrderProbeControl(Action onRender) : Control
+    {
+        public RenderOrderProbeControl() : this(static () => { }) { }
+
+        public override void Render(DrawingContext context)
+        {
+            base.Render(context);
+            onRender();
+        }
+    }
+
     private sealed class MinimalViewportRenderer : IEditorViewportRenderer
     {
         public string AdapterName => "Headless observation stub";
@@ -1818,10 +3089,12 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class StubUpdateMetadataSource(StartupUpdateRelease? release) : IStartupUpdateMetadataSource
+    private sealed class StubUpdateMetadataSource(Task<StartupUpdateRelease?> response) : IStartupUpdateMetadataSource
     {
+        public StubUpdateMetadataSource(StartupUpdateRelease? release) : this(Task.FromResult(release)) { }
+
         public Task<StartupUpdateRelease?> GetLatestAsync(Uri endpoint, CancellationToken cancellationToken) =>
-            Task.FromResult(release);
+            response.WaitAsync(cancellationToken);
     }
 
     private sealed class TestDesktopLifetime : IEditorStartupLifetime

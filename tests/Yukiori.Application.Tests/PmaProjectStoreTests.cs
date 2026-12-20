@@ -263,6 +263,38 @@ public sealed class PmaProjectStoreTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManualSaveCanRetryWhenAnInFolderTextureBecomesUnavailable(bool replaceWithDirectory)
+    {
+        using var project = Fixture(out _, out _);
+        string path = Path.Combine(directory, "scene.pma");
+        PmaProjectStore.Save(path, project, cancellationToken: Token);
+        byte[] before = File.ReadAllBytes(path);
+        string texturePath = Path.Combine(directory, "texture.png");
+        File.Delete(texturePath);
+        // Opening a directory as a file is denied even when the test runs with elevated privileges.
+        if (replaceWithDirectory) Directory.CreateDirectory(texturePath);
+
+        var error = Assert.ThrowsAny<IOException>(() => PmaProjectStore.Save(path, project, cancellationToken: Token));
+        var missing = MissingModelDependencyException.Find(error);
+        Assert.NotNull(missing);
+        Assert.Equal(Path.GetFullPath(project.Objects[0].SourcePath), missing.ModelPath);
+        Assert.Equal("texture.png", missing.TextureReference);
+        Assert.IsType(replaceWithDirectory ? typeof(UnauthorizedAccessException) : typeof(FileNotFoundException), missing.InnerException);
+        Assert.Equal(before, File.ReadAllBytes(path));
+
+        PmaProjectStore.Save(path, project, new() { LeaveMissingModelDependenciesEmpty = true }, Token);
+        using var loaded = PmaProjectStore.Load(path, Path.Combine(directory, "cache"), LoadModel, new NoPhysics(), cancellationToken: Token);
+        var version = Assert.Single(loaded.Models);
+        foreach (string model in new[] { version.OriginalModelPath, version.EditedModelPath })
+        {
+            using var input = File.OpenRead(Path.Combine(loaded.CacheDirectory, model));
+            Assert.Equal([""], PmxReader.Read(input).Textures);
+        }
+    }
+
+    [Theory]
     [InlineData(ProjectPhysicsBackend.Bepu)]
     [InlineData(ProjectPhysicsBackend.BepuMmd)]
     public void PmmExportIdentifiesAnExplicitBepuSelection(ProjectPhysicsBackend solver)
@@ -473,6 +505,165 @@ public sealed class PmaProjectStoreTests : IDisposable
         using var secondInput = File.OpenRead(secondLoad.Session.Objects[0].SourcePath);
         Assert.Equal("save-only", PmxReader.Read(firstInput).Comment);
         Assert.Equal(original.Comment, PmxReader.Read(secondInput).Comment);
+    }
+
+    [Fact]
+    public void ReopenedUneditedPmaWithDeletedExtractedTextureFailsStrictlyAndSavesEmptySlotOnOptIn()
+    {
+        using var project = Fixture(out _, out _);
+        byte[] rawSourceBytes = File.ReadAllBytes(project.Objects[0].SourcePath);
+        string package = Path.Combine(directory, "reopened-missing-texture.pma");
+        PmaProjectStore.Save(package, project, cancellationToken: Token);
+        byte[] originalPackageBytes = File.ReadAllBytes(package);
+
+        using (var loaded = PmaProjectStore.Load(package, Path.Combine(directory, "cache-1"), LoadModel, new NoPhysics(), cancellationToken: Token))
+        {
+            string extractedModelPath = loaded.Session.Objects[0].SourcePath;
+            string extractedBundleDir = Path.GetDirectoryName(extractedModelPath)!;
+            var extractedModel = PmxReader.Read(extractedModelPath);
+            string extractedTexture = Path.Combine(extractedBundleDir, extractedModel.Textures[0]);
+            Assert.True(File.Exists(extractedTexture));
+            File.Delete(extractedTexture);
+
+            // Strict mode (default) must reject the missing dependency and leave the saved package untouched.
+            var strictError = Assert.Throws<IOException>(() => PmaProjectStore.Save(package, loaded.Session, cancellationToken: Token));
+            var missing = MissingModelDependencyException.Find(strictError);
+            Assert.NotNull(missing);
+            Assert.Equal(extractedModel.Textures[0], missing.TextureReference);
+            Assert.Equal(originalPackageBytes, File.ReadAllBytes(package));
+
+            // Explicit manual opt-in must succeed even though ReloadedOriginals checks the shared original bundle.
+            PmaProjectStore.Save(package, loaded.Session, new PmaSaveOptions { LeaveMissingModelDependenciesEmpty = true }, Token);
+        }
+
+        // Verify the raw source backup is still preserved inside the archive while the packaged model has an empty texture slot.
+        using (var zip = ZipFile.OpenRead(package))
+        {
+            using var manifestReader = new StreamReader(zip.GetEntry("manifest.json")!.Open());
+            var manifest = JsonNode.Parse(manifestReader.ReadToEnd())!;
+            var modelEntry = Assert.Single(manifest["models"]!.AsArray())!;
+            string originalSourcePath = modelEntry["originalSourcePath"]!.GetValue<string>();
+            string originalModelPath = modelEntry["originalModelPath"]!.GetValue<string>();
+            string editedModelPath = modelEntry["editedModelPath"]!.GetValue<string>();
+            Assert.StartsWith("sources/", originalSourcePath, StringComparison.Ordinal);
+            Assert.Equal(editedModelPath, originalModelPath);
+            var sourceFile = manifest["files"]!.AsArray().Single(f => f!["path"]!.GetValue<string>() == originalSourcePath)!;
+            using var sourceBlob = zip.GetEntry("blobs/" + sourceFile["sha256"]!.GetValue<string>())!.Open();
+            using var buffer = new MemoryStream();
+            sourceBlob.CopyTo(buffer);
+            Assert.Equal(rawSourceBytes, buffer.ToArray());
+        }
+
+        // Reopening the opt-in saved package succeeds with an empty texture slot, and subsequent strict saves succeed too.
+        using var reopened = PmaProjectStore.Load(package, Path.Combine(directory, "cache-2"), LoadModel, new NoPhysics(), cancellationToken: Token);
+        var reopenedModel = PmxReader.Read(reopened.Session.Objects[0].SourcePath);
+        Assert.Equal([""], reopenedModel.Textures);
+        PmaProjectStore.Save(package, reopened.Session, cancellationToken: Token);
+    }
+
+    [Fact]
+    public void InspectPackageMetadata_NonSeekableStream_EnforcesMaxPackageBytesAndCancellationWithoutOverReading()
+    {
+        using var project = Fixture(out _, out _);
+        string packagePath = Path.Combine(directory, "inspect-nonseekable.pma");
+        PmaProjectStore.Save(packagePath, project, cancellationToken: Token);
+        byte[] validBytes = File.ReadAllBytes(packagePath);
+
+        // 1. Valid non-seekable stream within MaxPackageBytes succeeds and leaves caller stream open.
+        using (var validStream = new NonSeekableTrackingStream(validBytes, maxBytesPerRead: 257))
+        {
+            PmaPackageMetadataSummary summary = PmaProjectStore.InspectPackageMetadata(
+                validStream,
+                new PmaLoadOptions { MaxPackageBytes = validBytes.Length },
+                Token);
+            Assert.Equal(PmaProjectStore.Format, summary.Format);
+            Assert.Equal(PmaProjectStore.Version, summary.Version);
+            Assert.True(summary.FileCount > 0);
+            Assert.Equal(validBytes.Length, validStream.TotalBytesRead);
+            Assert.False(validStream.IsDisposed);
+        }
+
+        // 2. Oversized non-seekable stream MUST abort immediately upon exceeding MaxPackageBytes without buffering the full stream.
+        const long tightBudget = 128;
+        byte[] oversizedPayload = new byte[256 * 1024];
+        using (var oversizedStream = new NonSeekableTrackingStream(oversizedPayload, maxBytesPerRead: 32))
+        {
+            Assert.Throws<InvalidDataException>(() => PmaProjectStore.InspectPackageMetadata(
+                oversizedStream,
+                new PmaLoadOptions { MaxPackageBytes = tightBudget },
+                Token));
+            Assert.True(oversizedStream.TotalBytesRead <= tightBudget + 1,
+                $"Expected bounded read <= {tightBudget + 1} bytes, observed {oversizedStream.TotalBytesRead} bytes.");
+            Assert.False(oversizedStream.IsDisposed);
+        }
+
+        // 3. Pre-canceled token aborts before reading any bytes from a non-seekable stream.
+        using (var preCanceledCts = new CancellationTokenSource())
+        using (var preCanceledStream = new NonSeekableTrackingStream(oversizedPayload, maxBytesPerRead: 32))
+        {
+            preCanceledCts.Cancel();
+            Assert.ThrowsAny<OperationCanceledException>(() => PmaProjectStore.InspectPackageMetadata(
+                preCanceledStream,
+                new PmaLoadOptions { MaxPackageBytes = oversizedPayload.Length },
+                preCanceledCts.Token));
+            Assert.Equal(0, preCanceledStream.TotalBytesRead);
+            Assert.False(preCanceledStream.IsDisposed);
+        }
+
+        // 4. Mid-read cancellation aborts bounded buffering without draining the remaining non-seekable stream.
+        using (var midCancelCts = new CancellationTokenSource())
+        using (var midCancelStream = new NonSeekableTrackingStream(oversizedPayload, maxBytesPerRead: 32, onAfterRead: () => midCancelCts.Cancel()))
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => PmaProjectStore.InspectPackageMetadata(
+                midCancelStream,
+                new PmaLoadOptions { MaxPackageBytes = oversizedPayload.Length },
+                midCancelCts.Token));
+            Assert.True(midCancelStream.TotalBytesRead <= 64,
+                $"Expected cancellation to stop reading promptly, observed {midCancelStream.TotalBytesRead} bytes.");
+            Assert.False(midCancelStream.IsDisposed);
+        }
+    }
+
+    private sealed class NonSeekableTrackingStream(byte[] payload, int maxBytesPerRead, Action? onAfterRead = null) : Stream
+    {
+        private int offset;
+        public long TotalBytesRead { get; private set; }
+        public bool IsDisposed { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int bufferOffset, int count)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            int remaining = payload.Length - offset;
+            if (remaining <= 0)
+                return 0;
+            int toCopy = Math.Min(Math.Min(count, maxBytesPerRead), remaining);
+            Buffer.BlockCopy(payload, offset, buffer, bufferOffset, toCopy);
+            offset += toCopy;
+            TotalBytesRead += toCopy;
+            onAfterRead?.Invoke();
+            return toCopy;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long seekOffset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int bufferOffset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
     }
 
     private static readonly JsonSerializerOptions ModelJson = new() { IncludeFields = true };

@@ -62,6 +62,7 @@ public sealed partial class EditorShellViewModel : IDisposable
     public ICommand RedoCommand { get; private set; } = null!;
     public ICommand PlayCommand { get; private set; } = null!;
     public ICommand GoToEndCommand { get; private set; } = null!;
+    public ICommand RegisterKeyframeCommand { get; private set; } = null!;
     public bool HasProject => Workspace.Session is not null;
     public bool IsBusy { get => busy; private set { if (busy == value) return; busy = value; OnPropertyChanged(); OnPropertyChanged(nameof(IsLoading)); OnPropertyChanged(nameof(LoadingStatus)); OnPropertyChanged(nameof(CanEditWorkspace)); NotifyActivityChanged(); Animation.RefreshInputValidation(); SceneInspector.RefreshInputValidation(); RefreshCommands(); RefreshInspectorPages(); } }
     public bool CanCancelOperation { get => canCancelOperation; internal set { if (canCancelOperation == value) return; canCancelOperation = value; OnPropertyChanged(); NotifyActivityChanged(); } }
@@ -81,14 +82,23 @@ public sealed partial class EditorShellViewModel : IDisposable
     public string OperationStatus
     {
         get => operationStatusSource?.Invoke() ?? EditorLocalization.Text(operationStatus);
-        set
-        {
-            operationStatusSource = null; operationStatus = value; operationMessageRevision++;
-            PluginNotificationSeverity = null;
-            if (!IsBusy) { activityState = EditorActivityState.Idle; activityError = null; }
-            OnPropertyChanged(); OnPropertyChanged(nameof(LoadingStatus)); OnPropertyChanged(nameof(Status));
-            NotifyActivityChanged();
-        }
+        set => SetOperationStatus(value);
+    }
+
+    internal void ReportRejectedDrop(EditorFileDropInspection inspection)
+    {
+        // No operation was started. Keep the active operation or previous failure and its details.
+        if (IsBusy || HasActivityDetails) return;
+        SetOperationStatus(inspection.FormatMessage(), inspection.FormatMessage);
+    }
+
+    private void SetOperationStatus(string value, Func<string>? source = null)
+    {
+        operationStatusSource = source; operationStatus = value; operationMessageRevision++;
+        PluginNotificationSeverity = null;
+        if (!IsBusy) { activityState = EditorActivityState.Idle; activityError = null; }
+        OnPropertyChanged(nameof(OperationStatus)); OnPropertyChanged(nameof(LoadingStatus)); OnPropertyChanged(nameof(Status));
+        NotifyActivityChanged();
     }
     public string MotionLabel => HasProject ? EditorLocalization.Format("工程动画 · {0} 帧", Workspace.Session!.DurationFrames) : EditorLocalization.Text("未载入动作");
 
@@ -109,6 +119,13 @@ public sealed partial class EditorShellViewModel : IDisposable
         Browser.RemoveModelCommand = new WorkspaceCommand(() => Request(RemoveModelRequested), () => !IsBusy && Browser.SelectedModel is not null);
         PlayCommand = new WorkspaceCommand(TogglePlayback, () => !IsBusy && HasProject);
         GoToEndCommand = new WorkspaceCommand(() => CurrentFrame = LastFrame, () => !IsBusy && HasProject && CurrentFrame != LastFrame);
+        RegisterKeyframeCommand = new WorkspaceCommand(
+            () => ResolveRegisterKeyframeCommand()?.Execute(null),
+            () => ResolveRegisterKeyframeCommand()?.CanExecute(null) == true);
+        Animation.RegisterPoseCommand.CanExecuteChanged += (_, _) => RefreshRegisterKeyframeCommand();
+        Animation.RegisterKeyframeCommand.CanExecuteChanged += (_, _) => RefreshRegisterKeyframeCommand();
+        SceneInspector.RegisterCameraKeyframeCommand.CanExecuteChanged += (_, _) => RefreshRegisterKeyframeCommand();
+        SceneInspector.RegisterLightKeyframeCommand.CanExecuteChanged += (_, _) => RefreshRegisterKeyframeCommand();
         Workspace.NumberHistoryChanged += RefreshHistoryCommands;
         Browser.ImportModelCommand = ImportModelCommand;
         Browser.SelectionChanged += (_, _) =>
@@ -120,8 +137,8 @@ public sealed partial class EditorShellViewModel : IDisposable
         Animation.CanMutateProject = () => !IsBusy && !IsPlaying;
         Animation.IsHostBusy = () => IsBusy;
         Workspace.CapturePoseDrafts = Animation.CaptureNativeDrafts;
-        Animation.DraftContentEdited += (_, _) => { if (IsPlaying) StopPlayback(); Workspace.MarkPoseDraftEdited(); OnPropertyChanged(nameof(ProjectTitle)); };
-        Animation.ReportStatus = message => { OperationStatus = message; operationStatusSource = () => Animation.Status; };
+        Animation.DraftContentEdited += (_, _) => { if (IsPlaying) StopPlayback(); Workspace.MarkPoseDraftEdited(); OnPropertyChanged(nameof(ProjectTitle)); OnPropertyChanged(nameof(WindowTitle)); };
+        Animation.ReportStatus = message => SetOperationStatus(message, () => Animation.Status);
         Animation.PoseDraftChanged += (_, _) =>
         {
             if (!IsPlaying && !refreshingFrame && Animation.HasAnyDraft)
@@ -133,17 +150,27 @@ public sealed partial class EditorShellViewModel : IDisposable
             if (!refreshingFrame) ViewStateChanged?.Invoke(this, EventArgs.Empty);
         };
         Animation.PropertyChanged += (_, args) =>
-        { if (args.PropertyName is null or nameof(EditorAnimationViewModel.SelectionLabel)) OnPropertyChanged(nameof(AnimationSelectionLabel)); };
+        {
+            if (args.PropertyName is null or nameof(EditorAnimationViewModel.SelectionLabel)) OnPropertyChanged(nameof(AnimationSelectionLabel));
+            if (!IsSceneInspector && args.PropertyName is null or nameof(EditorAnimationViewModel.FrameSummary)) OnPropertyChanged(nameof(ActiveFrameSummary));
+            if (args.PropertyName is null or nameof(EditorAnimationViewModel.IsMorphSelected)) RefreshRegisterKeyframeCommand();
+        };
         Animation.DraftContentEdited += (_, _) => { if (Workspace.HasNumberHistory) RefreshHistoryCommands(); };
         SceneInspector.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(EditorSceneInspectorViewModel.HasDraft) && Workspace.HasNumberHistory)
                 RefreshHistoryCommands();
+            if (IsSceneInspector && args.PropertyName is null or nameof(EditorSceneInspectorViewModel.FrameSummary))
+                OnPropertyChanged(nameof(ActiveFrameSummary));
+            if (args.PropertyName is null or nameof(EditorSceneInspectorViewModel.ShowsPrimaryLightTrack)
+                or nameof(EditorSceneInspectorViewModel.IsCameraInspector) or nameof(EditorSceneInspectorViewModel.IsLightInspector))
+                RefreshRegisterKeyframeCommand();
         };
-        SceneInspector.ReportStatus = message => { OperationStatus = message; operationStatusSource = () => SceneInspector.Status; };
+        SceneInspector.ReportStatus = message => SetOperationStatus(message, () => SceneInspector.Status);
         SceneInspector.CanMutateProject = () => HasProject && !IsBusy && !IsPlaying;
         SceneInspector.CommitSceneMotion = motion => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion); };
         SceneInspector.CommitSceneMotionWithCameraParent = (motion, frame, camera) => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion, frame, camera); };
+        SceneInspector.CommitSceneMotionClearingCameraParent = (motion, frame) => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion, frame, null, clearCameraParent: true); };
         Workspace.Changed += (_, args) =>
         {
             bool preservePoseDrafts = args is EditorWorkspaceChangedEventArgs { PreservePoseDrafts: true };
@@ -218,7 +245,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         SceneInspector.RefreshInputValidation();
         SceneInspector.SetSceneMotion(Workspace.Session?.CaptureAuthoredContent().SceneMotion);
         SceneInspector.CurrentFrame = CurrentFrame;
-        OnPropertyChanged(nameof(ProjectTitle)); OnPropertyChanged(nameof(HasProject)); OnPropertyChanged(nameof(MotionLabel));
+        OnPropertyChanged(nameof(ProjectTitle)); OnPropertyChanged(nameof(WindowTitle)); OnPropertyChanged(nameof(HasProject)); OnPropertyChanged(nameof(MotionLabel));
         RefreshCommands(); ViewStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -437,11 +464,20 @@ public sealed partial class EditorShellViewModel : IDisposable
         ((WorkspaceCommand)UndoCommand).RaiseCanExecuteChanged();
         ((WorkspaceCommand)RedoCommand).RaiseCanExecuteChanged();
     }
+    internal ICommand? ResolveRegisterKeyframeCommand(bool pilotingCamera = false) =>
+        pilotingCamera || IsCameraInspector ? SceneInspector.RegisterCameraKeyframeCommand
+        : IsLightInspector && SceneInspector.ShowsPrimaryLightTrack ? SceneInspector.RegisterLightKeyframeCommand
+        : IsAnimationInspector ? (Animation.IsMorphSelected ? Animation.RegisterKeyframeCommand : Animation.RegisterPoseCommand)
+        : null;
+
+    private void RefreshRegisterKeyframeCommand() =>
+        (RegisterKeyframeCommand as WorkspaceCommand)?.RaiseCanExecuteChanged();
+
     private void RefreshCommands()
     {
         RefreshTransportCommands();
         foreach (var command in new[] { ImportModelCommand, ImportMotionCommand, OpenProjectCommand, SaveProjectCommand,
-            SaveAsCommand, ConvertProjectCommand, NewProjectCommand, UndoCommand, RedoCommand, PlayCommand, Browser.RemoveModelCommand, Browser.ReplaceModelCommand })
+            SaveAsCommand, ConvertProjectCommand, NewProjectCommand, UndoCommand, RedoCommand, PlayCommand, RegisterKeyframeCommand, Browser.RemoveModelCommand, Browser.ReplaceModelCommand })
             (command as WorkspaceCommand)?.RaiseCanExecuteChanged();
     }
     private sealed class WorkspaceCommand(Action execute, Func<bool>? canExecute = null) : ICommand
@@ -453,9 +489,17 @@ public sealed partial class EditorShellViewModel : IDisposable
     }
     public void Dispose()
     {
-        StopPlayback(); playbackTimer.Tick -= PlaybackTick;
-        scrubSeek.Dispose();
-        DisposeAudioPlayback(); PosePreview.Dispose(); PluginPanels.Dispose(); Workspace.Dispose();
-        StyleInspector.Detach();
+        EditorDisposalCleanup.RunAll(
+            [
+                StopPlayback,
+                () => playbackTimer.Tick -= PlaybackTick,
+                scrubSeek.Dispose,
+                DisposeAudioPlayback,
+                PosePreview.Dispose,
+                PluginPanels.Dispose,
+                Workspace.Dispose,
+                StyleInspector.Detach,
+            ],
+            "One or more editor shell resources failed to dispose.");
     }
 }

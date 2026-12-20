@@ -22,10 +22,12 @@ public sealed partial class CharacterAnimationController
             throw new ArgumentOutOfRangeException(nameof(elapsed));
         if (frozenReprojector.HasFrozenAnchor)
             throw new InvalidOperationException("Seek or reset the actor before editing after a frozen attachment refresh.");
-        frame = Math.Min(frame, DurationFrames);
-        var prepared = PrepareMorphs(frame, morphsEnabled);
-        var evaluation = Evaluation(frame, ikEnabled, morphsEnabled) with { LocalBoneOverrides = overrides };
-        var pose = physics is null ? animator.Sample(frame, evaluation) : physics.Advance(frame, elapsed, evaluation, []);
-        return Store(pose, frame, ikEnabled, morphsEnabled, prepared, elapsed);
+        double local = Math.Min(frame, DurationFrames);
+        var prepared = PrepareMorphs(local, morphsEnabled);
+        var evaluation = Evaluation(local, ikEnabled, morphsEnabled) with { LocalBoneOverrides = overrides };
+        var pose = physics is null ? animator.Sample(local, evaluation) : physics.Advance(frame, local, elapsed, evaluation, []);
+        var scene = Store(pose, local, ikEnabled, morphsEnabled, prepared, elapsed);
+        markerTracker.SetCursor(frame);
+        return scene;
     }
 }

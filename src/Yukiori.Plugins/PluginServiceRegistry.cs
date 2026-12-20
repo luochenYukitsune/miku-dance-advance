@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using Yukiori.Plugins.Contracts;
 
 namespace Yukiori.Plugins;
@@ -93,6 +94,7 @@ internal sealed class PluginServiceRegistry : IPluginServiceRegistry, IAsyncDisp
     private readonly IReadOnlyDictionary<Type, PluginServiceRegistration> _registrations;
     private readonly object _sync = new();
     private readonly Dictionary<Type, object> _instances = new();
+    private readonly List<object> _creationOrder = [];
     private bool _closed;
 
     internal PluginServiceRegistry(
@@ -171,6 +173,8 @@ internal sealed class PluginServiceRegistry : IPluginServiceRegistry, IAsyncDisp
                 throw new InvalidOperationException($"Service factory for '{serviceType.Name}' returned incompatible type '{created.GetType().Name}'.");
 
             _instances.Add(serviceType, created);
+            if (!_creationOrder.Any(instance => ReferenceEquals(instance, created)))
+                _creationOrder.Add(created);
             return created;
         }
     }
@@ -199,16 +203,34 @@ internal sealed class PluginServiceRegistry : IPluginServiceRegistry, IAsyncDisp
             if (_closed)
                 return;
             _closed = true;
-            toDispose = _instances.Values.Distinct().ToArray();
+            toDispose = _creationOrder.ToArray();
+            _creationOrder.Clear();
             _instances.Clear();
         }
 
-        foreach (var instance in toDispose)
+        List<Exception>? exceptions = null;
+        for (var i = toDispose.Length - 1; i >= 0; i--)
         {
-            if (instance is IAsyncDisposable asyncDisposable)
-                await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-            else if (instance is IDisposable disposable)
-                disposable.Dispose();
+            var instance = toDispose[i];
+            try
+            {
+                if (instance is IAsyncDisposable asyncDisposable)
+                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                else if (instance is IDisposable disposable)
+                    disposable.Dispose();
+            }
+            catch (Exception exception)
+            {
+                exceptions ??= [];
+                exceptions.Add(exception);
+            }
+        }
+
+        if (exceptions is not null)
+        {
+            if (exceptions.Count == 1)
+                ExceptionDispatchInfo.Capture(exceptions[0]).Throw();
+            throw new AggregateException("One or more plugin services failed during disposal.", exceptions);
         }
     }
 }

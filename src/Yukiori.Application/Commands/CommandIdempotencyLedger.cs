@@ -81,6 +81,16 @@ public sealed class CommandIdempotencyLedger
     private readonly int _maxCompletedEntries;
     private readonly Dictionary<string, LedgerEntry> _entries = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _completedEvictionOrder = new();
+    // Keep only identity, never a second copy of a discarded receipt. Admission and
+    // eviction share _gate, including submissions made outside the IPC server.
+    private readonly Dictionary<string, string> _retired = new(StringComparer.Ordinal);
+    private readonly Queue<string> _retirementOrder = new();
+    private int _retirementCapacity = CommandTransportProtocol.DefaultTrackedCompletedIds;
+    private string _recoveryWindow = Guid.NewGuid().ToString("N");
+    internal string RecoveryWindow { get { lock (_gate) return _recoveryWindow; } }
+    // A retry may overlap more evictions while its payload is being validated.
+    // Keep a guard only for the lifetime of active retries, never a second receipt.
+    private readonly Dictionary<string, (string Window, int Count)> _retries = new(StringComparer.Ordinal);
     private long _nextLeaseId;
     private int _inFlightCount;
     private int _completedCount;
@@ -91,6 +101,46 @@ public sealed class CommandIdempotencyLedger
             throw new ArgumentOutOfRangeException(nameof(maxCompletedEntries), maxCompletedEntries, "MaxCompletedEntries must be at least 1.");
 
         _maxCompletedEntries = maxCompletedEntries;
+    }
+
+    internal void ConfigureRetirementWindow(int capacity)
+    {
+        lock (_gate)
+        {
+            if (_retired.Count == 0)
+                _retirementCapacity = capacity;
+            else
+                _retirementCapacity = Math.Max(_retirementCapacity, capacity);
+        }
+    }
+
+    internal void BeginRetry(string commandId, string window)
+    {
+        lock (_gate)
+        {
+            _retries.TryGetValue(commandId, out var active);
+            // For overlapping retries, any uncertainty forbids a new execution.
+            _retries[commandId] = (active.Count > 0 && active.Window != _recoveryWindow
+                ? active.Window : window, active.Count + 1);
+        }
+    }
+
+    internal void EndRetry(string commandId)
+    {
+        lock (_gate)
+        {
+            var active = _retries[commandId];
+            if (active.Count == 1)
+                _retries.Remove(commandId);
+            else
+                _retries[commandId] = (active.Window, active.Count - 1);
+        }
+    }
+
+    internal bool WasPruned(string callerId, string commandId)
+    {
+        lock (_gate)
+            return _retired.TryGetValue(commandId, out string? owner) && owner == callerId;
     }
 
     public int MaxCompletedEntries => _maxCompletedEntries;
@@ -146,6 +196,21 @@ public sealed class CommandIdempotencyLedger
         {
             if (!_entries.TryGetValue(commandId, out LedgerEntry? existing))
             {
+                if (_retired.TryGetValue(commandId, out string? owner))
+                {
+                    if (owner != callerId)
+                        return CommandLedgerAcquisition.Unauthorized(new CommandError(
+                            CommandErrorCode.Unauthorized, "Command belongs to another caller."));
+                    return CommandLedgerAcquisition.Conflict(new CommandError(
+                        CommandErrorCode.IdempotencyConflict,
+                        "Command receipt was pruned. Reconcile the current snapshot before issuing a new command."));
+                }
+
+                if (_retries.TryGetValue(commandId, out var retry) && retry.Window != _recoveryWindow)
+                    return CommandLedgerAcquisition.Conflict(new CommandError(
+                        CommandErrorCode.SnapshotResyncRequired,
+                        "Retry window expired. Check the receipt and current snapshot before resubmitting."));
+
                 long leaseId = ++_nextLeaseId;
                 var entry = new LedgerEntry(commandId, requestHash, callerId, callerScopes, leaseId);
                 _entries.Add(commandId, entry);
@@ -306,6 +371,14 @@ public sealed class CommandIdempotencyLedger
             if (_entries.TryGetValue(oldestCommandId, out LedgerEntry? candidate) &&
                 candidate.State == CommandLedgerEntryState.Completed)
             {
+                _retired.Add(oldestCommandId, candidate.CallerId);
+                _retirementOrder.Enqueue(oldestCommandId);
+                if (_retired.Count > _retirementCapacity)
+                {
+                    _retired.Remove(_retirementOrder.Dequeue());
+                    // A disconnected SDK can no longer prove that an unknown id was never sent.
+                    _recoveryWindow = Guid.NewGuid().ToString("N");
+                }
                 _entries.Remove(oldestCommandId);
                 _completedCount--;
             }

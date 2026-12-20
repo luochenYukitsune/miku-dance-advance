@@ -115,8 +115,7 @@ public partial class EditorWindow
             }
             return false;
         }
-        if (!await CheckUnsavedAsync()) return false;
-        return await OpenProjectPathAsync(normalized);
+        return await OpenGuardedProjectFileAsync(normalized);
     }
 
     internal void ClearRecentProjects()

@@ -97,10 +97,10 @@ public static class EditorProjectInterchange
         {
             int slotCount = model.OutsideParentSubjectBoneIndices.Count;
             if (slotCount == 0 || model.OutsideParentStates.Count != slotCount) continue;
-            var registered = new[] { model.InitialModelKeyframe }.Concat(model.ModelKeyframes)
-                .OrderBy(k => k.Frame)
-                .LastOrDefault(k => k.Frame <= plan.Document.CurrentFrame)
-                ?? model.InitialModelKeyframe;
+            var registered = PmmMotionAdapter.EvaluateDiscreteKeyframe(
+                model.InitialModelKeyframe,
+                model.ModelKeyframes,
+                Math.Max(0, plan.Document.CurrentFrame));
             if (registered.OutsideParents.Count != slotCount) continue;
             int modelDiffs = 0;
             for (int slot = 0; slot < slotCount; slot++)
@@ -317,7 +317,7 @@ public static class EditorProjectInterchange
             }
             return new(session, plan, identities, diagnostics, headerOverridesRequired) { Metadata = metadata };
         }
-        catch { session.Dispose(); throw; }
+        catch (Exception error) { EditorDisposalCleanup.DisposeAfterFailure(session, error, "EditorPmmImportCleanupError"); throw; }
     }
 
     internal static EmmImportPlan CreateClassicPmmEffectsPlan(EmmDocument document, string emmPath,
@@ -367,21 +367,24 @@ public static class EditorProjectInterchange
     }
 
     internal static byte[] ReadPmmImportBytes(string path, long maximumBytes, CancellationToken token)
+        => ReadImportBytes(path, maximumBytes, token, "PMM");
+
+    internal static byte[] ReadImportBytes(string path, long maximumBytes, CancellationToken token, string format)
     {
         if (maximumBytes is < 1 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         token.ThrowIfCancellationRequested();
         using var input = File.OpenRead(path);
-        if (input.Length > maximumBytes) throw new InvalidDataException("PMM import resource exceeds its byte limit: " + path);
+        if (input.Length > maximumBytes) throw new InvalidDataException(format + " import resource exceeds its byte limit: " + path);
         var bytes = new byte[checked((int)input.Length)];
         int offset = 0;
         while (offset < bytes.Length)
         {
             token.ThrowIfCancellationRequested();
             int count = input.Read(bytes, offset, Math.Min(16 * 1024, bytes.Length - offset));
-            if (count == 0) throw new EndOfStreamException("PMM import resource changed while freezing its original bytes.");
+            if (count == 0) throw new EndOfStreamException(format + " import resource changed while freezing its original bytes.");
             offset += count;
         }
-        if (input.ReadByte() != -1) throw new InvalidDataException("PMM import resource changed while freezing its original bytes.");
+        if (input.ReadByte() != -1) throw new InvalidDataException(format + " import resource changed while freezing its original bytes.");
         token.ThrowIfCancellationRequested();
         return bytes;
     }
@@ -456,12 +459,28 @@ public static class EditorProjectInterchange
             var path = resolver.Resolve(reference);
             if (path.Status != PmmAssetResolutionStatus.Resolved)
                 throw new InvalidDataException(EditorLocalization.Format("PMM 媒体“{0}”未能定位：{1}。请保留原工程并修复资源路径。", reference.Value, path.Status));
+            // Media bytes are embedded in the project and its recovery copies. Only accept files of the
+            // media type the PMM slot is for, so a crafted PMM cannot pull an arbitrary local file into a package.
+            if (!IsAllowedMedia(kind, path.Path!))
+                throw EditorLocalization.InvalidData("Mda.Text.Pmm.UnsupportedMediaType", reference.Value);
             result.Add(new(Guid.NewGuid(), kind, SceneMediaAsset.Load(path.Path!, token), 0, enabled));
         }
         Add(source.AudioPath, SceneMediaKind.Audio, source.AudioEnabled);
         Add(source.VideoPath, SceneMediaKind.Video, source.VideoEnabledRaw != 0);
         Add(source.ImagePath, SceneMediaKind.BackgroundImage, source.ImageEnabled);
         return result.AsReadOnly();
+    }
+
+    internal static bool IsAllowedMedia(SceneMediaKind kind, string path)
+    {
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        return kind switch
+        {
+            SceneMediaKind.Audio => extension is ".wav",
+            SceneMediaKind.Video => extension is ".avi" or ".mp4" or ".mov" or ".mkv" or ".webm" or ".wmv" or ".mpg" or ".mpeg",
+            SceneMediaKind.BackgroundImage => extension is ".bmp" or ".png" or ".jpg" or ".jpeg" or ".tga" or ".gif",
+            _ => false,
+        };
     }
 
     public static SceneMotionAsset PrepareVmd(string path, PmxModel? targetModel = null, int ansiCodePage = 932,
@@ -494,15 +513,45 @@ public static class EditorProjectInterchange
     internal static void ExportSceneVmd(string path, VmdMotion motion, CancellationToken token = default)
         => ExportVmd(path, MergeSceneVmd(null, motion), token: token);
 
-    /// <summary>Returns named records for the existing MotionEditor.PrepareRegister conflict and Undo transaction.</summary>
+    /// <summary>Returns named records for the existing MotionEditor.PrepareRegister conflict and Undo transaction
+    /// using explicit read options without interactive encoding disambiguation.</summary>
+    /// <exception cref="InvalidDataException">Thrown while freezing input bytes when the file exceeds
+    /// <see cref="VpdReadOptions.MaxInputBytes"/> or changes concurrently during reading.</exception>
     public static VmdMotion PrepareVpd(string path, PmxModel model, uint frame,
         VpdReadOptions? options = null, CancellationToken token = default)
     {
-        token.ThrowIfCancellationRequested();
-        using var input = File.OpenRead(path);
-        var pose = VpdReader.Read(input, options);
-        token.ThrowIfCancellationRequested();
-        return VpdMotionAdapter.Convert(pose, model, frame);
+        ArgumentNullException.ThrowIfNull(model);
+        var effective = options ?? new VpdReadOptions();
+        var bytes = ReadVpdImportBytes(path, effective.MaxInputBytes, token);
+        return VpdMotionAdapter.Prepare(bytes, model, frame, effective, token);
+    }
+
+    /// <summary>Reads bounded VPD bytes from disk and delegates UTF-8/CP932 binding disambiguation to <see cref="VpdMotionAdapter"/>.</summary>
+    /// <exception cref="InvalidDataException">Thrown while freezing input bytes when the file exceeds
+    /// <see cref="VpdReadOptions.MaxInputBytes"/> or changes concurrently during reading.</exception>
+    public static VpdPreparedMotion PrepareVpdDisambiguated(string path, PmxModel model, uint frame,
+        VpdReadOptions? options = null, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        var effective = options ?? new VpdReadOptions();
+        var bytes = ReadVpdImportBytes(path, effective.MaxInputBytes, token);
+        return VpdMotionAdapter.PrepareDisambiguated(bytes, model, frame, effective, token);
+    }
+
+    private static byte[] ReadVpdImportBytes(string path, int maxInputBytes, CancellationToken token)
+    {
+        if (maxInputBytes < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxInputBytes), "Input limit must be nonnegative.");
+        if (maxInputBytes == 0)
+        {
+            token.ThrowIfCancellationRequested();
+            using var input = File.OpenRead(path);
+            if (input.Length > 0 || input.ReadByte() != -1)
+                throw new InvalidDataException("VPD import resource exceeds its byte limit: " + path);
+            token.ThrowIfCancellationRequested();
+            return [];
+        }
+        return ReadImportBytes(path, maxInputBytes, token, "VPD");
     }
 
     /// <summary>Strict writer errors, including header.modelName, reach the dialog; only a user-supplied override changes the header.</summary>

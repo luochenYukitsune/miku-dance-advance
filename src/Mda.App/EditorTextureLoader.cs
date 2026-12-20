@@ -22,6 +22,7 @@ public static class EditorTextureLoader
     public static SceneTexture? Load(string modelDirectory, string relative, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(relative)) return null;
         string path = ResolveLocalPath(modelDirectory, relative);
         if (!File.Exists(path)) return null;
 

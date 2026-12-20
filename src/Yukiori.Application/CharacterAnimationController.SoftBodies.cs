@@ -40,18 +40,21 @@ public sealed partial class CharacterAnimationController
             if (!SupportsSoftBodies) throw new NotSupportedException("Model contains no PMX soft bodies.");
             if (UsesCoupledSoftBodies) throw new InvalidOperationException("Disable coupled soft content before attaching a standalone soft world.");
             if (sharedPhysicsStatus is not null) throw new NotSupportedException("Soft bodies must be explicitly synchronized after shared rigid steps.");
-            frame = Math.Min(frame, DurationFrames);
-            var prepared = PrepareMorphs(frame, enableMorphs);
+            double requestedFrame = frame;
+            double local = Math.Min(frame, DurationFrames);
+            var prepared = PrepareMorphs(local, enableMorphs);
             if (physics is not null && (physics.IsFaulted || frozenReprojector.HasFrozenAnchor
-                || physics.CurrentFrame != frame || sampledFrame != frame
+                || (physics.CurrentFrame != requestedFrame && physics.CurrentFrame != local) || sampledFrame != local
                 || sampledIk != enableIk || sampledMorphs != enableMorphs || sampledPose is null))
                 throw new InvalidOperationException("Sample or reset rigid physics at the requested frame and options before enabling soft bodies.");
-            var pose = physics is not null ? sampledPose! : animator.Sample(frame, Evaluation(frame, enableIk, enableMorphs));
+            var pose = physics is not null ? sampledPose! : animator.Sample(local, Evaluation(local, enableIk, enableMorphs));
             transferred = true; candidate = new(model, backend);
             candidate.Reset(pose.Vertices, SoftRigidWorlds(pose.BoneWorldMatrices));
             var scene = CreateScene(pose, prepared, candidate.Apply(pose.Vertices));
             var previous = softBodies; softBodies = candidate; candidate = null;
-            StorePreparedScene(pose, frame, enableIk, enableMorphs, prepared, scene, atReset: physics is null || sampledAtReset);
+            StorePreparedScene(pose, local, enableIk, enableMorphs, prepared, scene, atReset: physics is null || sampledAtReset);
+            if (physics?.CurrentFrame is { } currentSource)
+                markerTracker.SetCursor(currentSource);
             softBackend = backend;
             softBackendName = backend.GetType().Name;
             diagnostics.Retire(previous, "Retired standalone soft cleanup failed");

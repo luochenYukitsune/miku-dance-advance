@@ -15,7 +15,7 @@ namespace Mda.App;
 /// Thread-safe per-workspace storage backend bridging plugin optional JSON extensions and
 /// additional binary resources with the open PMA package and save pipeline.
 /// </summary>
-internal sealed class WorkspacePluginStorageBackend : IPluginProjectStorageBackend
+internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjectStorageBackend
 {
     private readonly object sync = new();
     private PmaLoadedProject? retainedPackage;
@@ -24,6 +24,11 @@ internal sealed class WorkspacePluginStorageBackend : IPluginProjectStorageBacke
     private readonly Dictionary<string, byte[]> writtenResources = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> removedResources = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Invoked outside <see cref="sync"/> after a mutation commits. Callbacks must not synchronously
+    /// re-enter <see cref="ScopedPluginProjectStorage"/> write/remove methods because callers may hold
+    /// the per-backend manifest gate across backend mutations.
+    /// </summary>
     internal Action? OnMutated { get; set; }
 
     internal void Reset()
@@ -211,5 +216,51 @@ internal sealed class WorkspacePluginStorageBackend : IPluginProjectStorageBacke
                 paths.Add(path);
             return Task.FromResult<IReadOnlyList<string>>(paths.Order(StringComparer.OrdinalIgnoreCase).ToArray());
         }
+    }
+
+    public Task ApplyBatchAsync(PluginProjectStorageBatch batch, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(batch);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (batch.IsEmpty)
+            return Task.CompletedTask;
+
+        bool mutated = false;
+        lock (sync)
+        {
+            foreach (var key in batch.ExtensionsToRemove)
+            {
+                bool existed = writtenExtensions.Remove(key);
+                if (retainedPackage?.OptionalExtensions.ContainsKey(key) == true)
+                    existed |= removedExtensions.Add(key);
+                mutated |= existed;
+            }
+
+            foreach (var (key, json) in batch.ExtensionsToWrite)
+            {
+                removedExtensions.Remove(key);
+                writtenExtensions[key] = json;
+                mutated = true;
+            }
+
+            foreach (var path in batch.ResourcesToRemove)
+            {
+                bool existed = writtenResources.Remove(path);
+                if (retainedPackage is not null && retainedPackage.ResourcePaths.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase)))
+                    existed |= removedResources.Add(path);
+                mutated |= existed;
+            }
+
+            foreach (var (path, data) in batch.ResourcesToWrite)
+            {
+                removedResources.Remove(path);
+                writtenResources[path] = data.ToArray();
+                mutated = true;
+            }
+        }
+
+        if (mutated)
+            OnMutated?.Invoke();
+        return Task.CompletedTask;
     }
 }

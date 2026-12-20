@@ -75,51 +75,52 @@ public static class PmdPmxAdapter
                 ToonMode = toonMode, ToonTextureIndex = toon, Memo = "", FaceVertexCount = m.IndexCount
             };
         }).ToArray();
+        int boneCount = source.Bones.Length;
         var ikByBone = new Dictionary<int, PmdIkChain>();
         foreach (var ik in source.IkChains)
         {
-            if (ik.BoneIndex < 0 || ik.BoneIndex >= source.Bones.Length || !ikByBone.TryAdd(ik.BoneIndex, ik))
-                throw new InvalidDataException("Invalid or duplicate PMD IK controller.");
+            if (ik is null)
+                throw new InvalidDataException("PMD IK chain is null.");
+            if ((uint)ik.BoneIndex >= (uint)boneCount)
+                throw new InvalidDataException("Invalid PMD IK controller bone index.");
+            if ((uint)ik.TargetBoneIndex >= (uint)boneCount)
+                throw new InvalidDataException("Invalid PMD IK target bone index.");
+            if (!float.IsFinite(ik.AngleLimit) || ik.AngleLimit < 0 || !float.IsFinite(ik.AngleLimit * 4f))
+                throw new InvalidDataException("Invalid PMD IK angle limit.");
+            if (ik.Links is null)
+                throw new InvalidDataException("PMD IK link list is null.");
+            if (!ikByBone.TryAdd(ik.BoneIndex, ik))
+                throw new InvalidDataException("Duplicate PMD IK controller.");
+            foreach (int link in ik.Links)
+            {
+                if ((uint)link >= (uint)boneCount)
+                    throw new InvalidDataException("Invalid PMD IK link.");
+            }
         }
-        var appendSources = new int[source.Bones.Length]; Array.Fill(appendSources, -1);
-        for (int i = 0; i < source.Bones.Length; i++)
+        var appendSources = new int[boneCount]; Array.Fill(appendSources, -1);
+        for (int i = 0; i < boneCount; i++)
         {
             var b = source.Bones[i];
+            if (b is null)
+                throw new InvalidDataException("PMD bone is null.");
+            if (b.Parent < -1 || b.Parent >= boneCount || b.Parent == i)
+                throw new InvalidDataException("Invalid PMD bone parent.");
             int parent = b.Type switch { 5 => b.IkParent, 9 => b.TailIndex, _ => -1 };
             if (b.Type is 5 or 9)
             {
-                if ((uint)parent >= (uint)source.Bones.Length || parent == i)
+                if ((uint)parent >= (uint)boneCount || parent == i)
                     throw new InvalidDataException("Invalid PMD rotation inheritance source.");
                 appendSources[i] = parent;
             }
         }
-        // Preserve IK-list order, and make inherited local rotations available before
-        // their recipients. Exact original PMD IK/append interleaving still needs a
-        // runtime golden comparison; this is a conversion into the shared PMX path.
-        var layers = new int[source.Bones.Length];
-        for (int i = 0; i < source.IkChains.Length; i++) layers[source.IkChains[i].BoneIndex] = source.Bones.Length + i;
-        var recipients = Enumerable.Range(0, source.Bones.Length).Select(_ => new List<int>()).ToArray();
-        var incoming = new int[source.Bones.Length];
-        for (int i = 0; i < appendSources.Length; i++)
-            if (appendSources[i] >= 0) { recipients[appendSources[i]].Add(i); incoming[i]++; }
-        var ready = new Queue<int>(Enumerable.Range(0, incoming.Length).Where(i => incoming[i] == 0));
-        int visited = 0;
-        while (ready.TryDequeue(out int index))
-        {
-            visited++;
-            foreach (int recipient in recipients[index])
-            {
-                layers[recipient] = Math.Max(layers[recipient], layers[index] + 1);
-                if (--incoming[recipient] == 0) ready.Enqueue(recipient);
-            }
-        }
-        if (visited != source.Bones.Length) throw new InvalidDataException("PMD rotation inheritance cycle.");
+        ValidateParents(source.Bones);
+        var layers = DeformLayers(source, appendSources, ikByBone);
         var bones = source.Bones.Select((b, i) =>
         {
             PmxBoneFlags flags = PmxBoneFlags.AllowRotate;
             if (b.Type is 1 or 2) flags |= PmxBoneFlags.AllowTranslate;
             if (b.Type is not (3 or 6 or 7 or 9)) flags |= PmxBoneFlags.Visible | PmxBoneFlags.AllowControl;
-            bool hasTail = b.Type != 9 && b.TailIndex >= 0 && b.TailIndex < source.Bones.Length;
+            bool hasTail = b.Type != 9 && b.TailIndex >= 0 && b.TailIndex < boneCount;
             if (hasTail) flags |= PmxBoneFlags.TargetShowMode;
             if (appendSources[i] >= 0) flags |= PmxBoneFlags.AppendRotate;
             Vector3 axis = default;
@@ -133,7 +134,6 @@ public static class PmdPmxAdapter
             if (ik is not null) flags |= PmxBoneFlags.Ik;
             PmxIkLink Link(int index)
             {
-                if ((uint)index >= (uint)source.Bones.Length) throw new InvalidDataException("Invalid PMD IK link.");
                 bool knee = source.Bones[index].Name.Contains("ひざ", StringComparison.Ordinal);
                 // Saba's right-handed knee range [.5deg,180deg] changes sign
                 // when expressed in the unflipped MMD coordinate convention.
@@ -221,5 +221,108 @@ public static class PmdPmxAdapter
             Textures = textures.AsReadOnly(), Materials = materials, Bones = bones, Morphs = morphs,
             DisplayFrames = frames.AsReadOnly(), RigidBodies = bodies, Joints = joints, SoftBodies = []
         };
+    }
+
+    // A link or effector may be parented to its own controller. Validate the stored
+    // hierarchy independently, before omitting that post-solve dependency for IK inputs.
+    private static void ValidateParents(ModelBone[] bones)
+    {
+        var state = new byte[bones.Length];
+        for (int i = 0; i < bones.Length; i++)
+        {
+            int current = i;
+            while (current >= 0 && state[current] == 0)
+            {
+                state[current] = 1;
+                current = bones[current].Parent;
+            }
+            if (current >= 0 && state[current] == 1)
+                throw new InvalidDataException("PMD bone parent cycle.");
+            for (current = i; current >= 0 && state[current] == 1; current = bones[current].Parent)
+                state[current] = 2;
+        }
+    }
+
+    // Increasing a controller's depth must move later solves and all downstream
+    // consumers of its links, even through alternating parent and grant paths.
+    private static int[] DeformLayers(PmdModel source, int[] appendSources, Dictionary<int, PmdIkChain> controllers)
+    {
+        int count = source.Bones.Length;
+        var layers = new int[count];
+        var incoming = new int[count];
+        var successors = new List<(int Bone, int Gap)>?[count];
+        var lastSolver = new int[count];
+        Array.Fill(lastSolver, -1);
+
+        void Before(int from, int to, int gap = 1)
+        {
+            (successors[from] ??= []).Add((to, gap));
+            incoming[to]++;
+        }
+
+        void AddDependencies(int index, int neededBy)
+        {
+            int parent = source.Bones[index].Parent;
+            if (parent >= 0 && parent != neededBy)
+            {
+                // Equal depths run in stored index order.
+                Before(parent, index, index < parent ? 1 : 0);
+                if (neededBy < 0 && !controllers.ContainsKey(index) && lastSolver[parent] >= 0)
+                    Before(lastSolver[parent], index);
+            }
+            int grant = appendSources[index];
+            if (grant < 0) return;
+            Before(grant, index);
+            if (lastSolver[grant] >= 0) Before(lastSolver[grant], index);
+        }
+
+        // Claim each input and its prerequisites at the first solve that reads it.
+        // An input grant uses the last *preceding* solve, never its own or a future
+        // solve of the same link. All other grants wait for the final solve.
+        var inputs = new bool[count];
+        var pending = new Stack<int>();
+        int previous = -1;
+        foreach (var ik in source.IkChains)
+        {
+            int controller = ik.BoneIndex;
+            // A pure pre-IK path has at most count - 1 edges of cost at most one.
+            layers[controller] = count;
+            if (previous >= 0) Before(previous, controller);
+            previous = controller;
+
+            pending.Push(ik.TargetBoneIndex);
+            foreach (int link in ik.Links) pending.Push(link);
+            while (pending.TryPop(out int index))
+            {
+                if (inputs[index] || controllers.ContainsKey(index)) continue;
+                inputs[index] = true;
+                AddDependencies(index, controller);
+                Before(index, controller);
+                int parent = source.Bones[index].Parent;
+                if (parent >= 0) pending.Push(parent);
+                if (appendSources[index] >= 0) pending.Push(appendSources[index]);
+            }
+            foreach (int link in ik.Links) lastSolver[link] = controller;
+        }
+        for (int i = 0; i < count; i++)
+            if (!inputs[i]) AddDependencies(i, -1);
+
+        var ready = new Queue<int>();
+        for (int i = 0; i < count; i++)
+            if (incoming[i] == 0) ready.Enqueue(i);
+        int processed = 0;
+        while (ready.TryDequeue(out int index))
+        {
+            processed++;
+            if (successors[index] is not { } next) continue;
+            foreach (var (bone, gap) in next)
+            {
+                layers[bone] = Math.Max(layers[bone], layers[index] + gap);
+                if (--incoming[bone] == 0) ready.Enqueue(bone);
+            }
+        }
+        if (processed != count)
+            throw new InvalidDataException("PMD deformation cycle between bone parents, rotation inheritance or IK order.");
+        return layers;
     }
 }

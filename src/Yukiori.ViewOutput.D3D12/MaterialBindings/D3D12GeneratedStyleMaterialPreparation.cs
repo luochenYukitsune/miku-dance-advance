@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Collections.ObjectModel;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -42,28 +41,18 @@ public sealed class D3D12GeneratedStyleMaterialResult
         int map = Array.FindIndex(entry.Outputs, value => value.Name == mapName);
         if (map < 0) throw new ArgumentException("Select a named generated map from this material.", nameof(mapName));
         var old = entry.Outputs[map];
-        if (replacement.Kind != SceneTextureKind.Image || replacement.Width != old.Guard.Width || replacement.Height != old.Guard.Height)
-            throw new ArgumentException("An edited map must retain generated Image dimensions.", nameof(replacement));
         var textures = SourceRest.Surface.Snapshot.Textures.ToArray();
-        textures[old.Guard.SourceSceneTextureOrdinal] = replacement;
-        var frame = D3D12GeneratedEndfieldMaterialPreparation.ReplaceTextures(SourceRest, textures);
-        var layout = D3D12MaterialBindingLayout.Capture(frame);
+        D3D12GeneratedMaterialShared.ReplaceGeneratedSlot(
+            textures, manifest.FirstGeneratedOrdinal, old.Guard.SourceSceneTextureOrdinal, replacement);
+        var (frame, layout, profile) = D3D12GeneratedMaterialShared.ApplyEditedTextures(SourceRest, Profile, textures);
         var entries = manifest.Materials.ToArray(); var outputs = entry.Outputs.ToArray();
         outputs[map] = old with { Guard = layout.CaptureTexture(old.Guard.SourceSceneTextureOrdinal), UserEdited = true };
         entries[material] = entry with { Outputs = outputs };
-        var rows = Profile.Materials.Select(row => RefreshGuards(row, layout));
-        var profile = new D3D12MaterialBindingProfile(Profile.StableId, Profile.Name, layout.Fingerprint, rows, layout.Version,
-            Profile.OutlineWidths, Profile.PipelineId, Profile.GuessMaterialRoles);
         return new(frame, profile, manifest with { Materials = entries });
     }
 
     internal static D3D12MaterialBindingProfileRow RefreshGuards(D3D12MaterialBindingProfileRow row, D3D12MaterialBindingLayout layout)
-        => row with
-        {
-            TextureGuards = row.TextureGuards
-                .Select(guard => layout.CaptureTexture(guard.SourceSceneTextureOrdinal))
-                .ToArray()
-        };
+        => D3D12GeneratedMaterialShared.RefreshGuards(row, layout);
 }
 
 /// <summary>Four-family data adapters over existing shaders. All generated maps are original MDA
@@ -71,7 +60,7 @@ public sealed class D3D12GeneratedStyleMaterialResult
 public static class D3D12GeneratedStyleMaterialPreparation
 {
     public const string GeneratorRevision = "mda-four-style-aux-v1";
-    public const int MaxManifestBytes = 16 * 1024 * 1024;
+    public const int MaxManifestBytes = D3D12GeneratedMaterialShared.MaxManifestBytes;
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true,
@@ -86,35 +75,16 @@ public static class D3D12GeneratedStyleMaterialPreparation
         ArgumentNullException.ThrowIfNull(sourceRest); ArgumentNullException.ThrowIfNull(selections);
         if (pipelineId is not ("star-rail" or "wuthering-waves" or "endfield"))
             throw new ArgumentException("Select one of the three modern styles explicitly.", nameof(pipelineId));
+        int mapsPerMaterial = pipelineId == "endfield" ? 3 : 4;
+        var selected = D3D12GeneratedMaterialShared.ValidateAndSortSelections(
+            sourceRest, selections, stableId, name, mapsPerMaterial,
+            static item => item.LocalMaterialIndex, static item => item.Options, cancellationToken);
         var source = sourceRest.Surface.Snapshot;
-        var originalLayout = D3D12MaterialBindingLayout.Capture(sourceRest);
-        _ = new D3D12MaterialBindingProfile(stableId, name, originalLayout.Fingerprint, []);
-        var selected = selections.Take(4097).ToArray();
-        if (selected.Length is 0 or > 4096) throw new ArgumentException("Select 1..4096 materials.", nameof(selections));
-        var seen = new HashSet<int>(); long bytes = 0; int count = source.Textures.Count;
+        var textures = source.Textures.ToList(); var entries = new List<Entry>(selected.Length);
         foreach (var item in selected)
         {
-            cancellationToken.ThrowIfCancellationRequested(); ArgumentNullException.ThrowIfNull(item); ArgumentNullException.ThrowIfNull(item.Options);
-            item.Options.Validate();
-            if ((uint)item.LocalMaterialIndex >= (uint)source.Materials.Count || !seen.Add(item.LocalMaterialIndex))
-                throw new ArgumentException("Select existing distinct source-local material indices.", nameof(selections));
-            int maps = pipelineId is "star-rail" or "wuthering-waves" ? 4 : pipelineId == "endfield" ? 3 : 2;
-            count += maps; bytes += (long)item.Options.MapSize * item.Options.MapSize * 4 * maps;
-            if (count > 4096 || bytes > D3D12GeneratedEndfieldMaterialPreparation.MaxGeneratedBytes)
-                throw new ArgumentException("Generated materials exceed the texture/pixel budget.", nameof(selections));
-            int diffuse = source.Materials[item.LocalMaterialIndex].DiffuseTexture;
-            if (diffuse >= 0 && source.Textures[diffuse].Kind != SceneTextureKind.Image)
-                throw new ArgumentException("Generation requires an Image diffuse input.", nameof(selections));
-        }
-        Array.Sort(selected, (a, b) => a.LocalMaterialIndex.CompareTo(b.LocalMaterialIndex));
-        var textures = source.Textures.ToList(); var entries = new List<Entry>();
-        foreach (var item in selected)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            int diffuse = source.Materials[item.LocalMaterialIndex].DiffuseTexture;
-            var input = diffuse < 0 ? new SceneTexture("white fallback", 1, 1, [255, 255, 255, 255]) : source.Textures[diffuse];
-            var generated = D3D12GeneratedPmxMaterialMaps.Generate(input, item.Options, cancellationToken);
-            var outputs = new List<Output>();
+            var (diffuse, input, generated) = D3D12GeneratedMaterialShared.GenerateBaseMaps(source, item, cancellationToken);
+            var outputs = new List<Output>(mapsPerMaterial);
             void Add(string key, SceneTexture texture)
             {
                 int slot = textures.Count; textures.Add(texture);
@@ -133,7 +103,7 @@ public static class D3D12GeneratedStyleMaterialPreparation
             entries.Add(new(item.LocalMaterialIndex, diffuse, generated.SourceRgbaSha256, input.Width, input.Height,
                 item.Options, outputs.ToArray()));
         }
-        var frame = D3D12GeneratedEndfieldMaterialPreparation.ReplaceTextures(sourceRest, textures);
+        var frame = D3D12GeneratedMaterialShared.ReplaceTextures(sourceRest, textures);
         var layout = D3D12MaterialBindingLayout.Capture(frame);
         var rows = entries.Select(entry => CreateRow(frame, pipelineId, entry));
         var profile = new D3D12MaterialBindingProfile(stableId, name, layout.Fingerprint, rows, layout.Version, pipelineId: pipelineId);
@@ -142,11 +112,8 @@ public static class D3D12GeneratedStyleMaterialPreparation
 
     private static D3D12MaterialBindingProfileRow CreateRow(OriginalFrameScene frame, string pipeline, Entry entry)
     {
-        var source = frame.Surface.Snapshot;
-        var eg = OriginalStyleMath.ResolveHostColors(source.Materials[entry.LocalMaterialIndex], frame.Surface.Profile).EgColor;
-        Vector3 baseColor = Vector3.Clamp(new(eg.X, eg.Y, eg.Z), Vector3.Zero, Vector3.One);
         bool hair = entry.Options.Kind == D3D12GeneratedPmxSurfaceKind.Hair;
-        var role = hair ? D3D12CharacterMaterialRole.Hair : D3D12CharacterMaterialRole.Body;
+        var role = D3D12GeneratedMaterialShared.ResolveRole(entry.Options.Kind);
         D3D12MaterialBindingProfileTexture Map(string name) => entry.Outputs.Single(output => output.Name == name).Guard;
 
         if (pipeline is "star-rail" or "wuthering-waves")
@@ -160,8 +127,8 @@ public static class D3D12GeneratedStyleMaterialPreparation
             var binding = new StyleMaterialBindingData(
                 pipeline,
                 "body",
-                Slots(("normal", normal), ("detail", detail), ("mask", mask), ("matcap", matcap)),
-                Numbers(
+                D3D12GeneratedMaterialShared.Slots(("normal", normal), ("detail", detail), ("mask", mask), ("matcap", matcap)),
+                D3D12GeneratedMaterialShared.Numbers(
                     ("uvChannel", 0),
                     ("normalStrength", 1),
                     ("detailStrength", 1),
@@ -176,8 +143,8 @@ public static class D3D12GeneratedStyleMaterialPreparation
                     ("rimStrength", hair ? 0.04 : 0.025),
                     ("rimSize", 0.75),
                     ("rimDirectionRadians", 0)),
-                VectorValues: Vectors(("shadowColor", shadowColor), ("rimColor", new Vector3(0.8f, 0.84f, 0.9f))),
-                StringValues: Strings(("matcapEncoding", "LinearRgb"), ("generatorRevision", "mikk-v1")));
+                VectorValues: D3D12GeneratedMaterialShared.Vectors(("shadowColor", shadowColor), ("rimColor", new Vector3(0.8f, 0.84f, 0.9f))),
+                StringValues: D3D12GeneratedMaterialShared.Strings(("matcapEncoding", "LinearRgb"), ("generatorRevision", "mikk-v1")));
 
             return new D3D12MaterialBindingProfileRow(
                 entry.LocalMaterialIndex,
@@ -186,141 +153,53 @@ public static class D3D12GeneratedStyleMaterialPreparation
                 textureGuards: [normal, detail, mask, matcap]);
         }
 
-        if (pipeline == "genshin")
-        {
-            var lightmap = Map("lightmap");
-            if (entry.Options.Kind is D3D12GeneratedPmxSurfaceKind.Hair or D3D12GeneratedPmxSurfaceKind.Cloth)
-            {
-                var atlas = Map("atlas");
-                var binding = new StyleMaterialBindingData(
-                    "genshin",
-                    "hair-atlas",
-                    Slots(("lightmap", lightmap), ("atlas", atlas)),
-                    Numbers(
-                        ("explicitRowId", 1),
-                        ("dayNight", 0),
-                        ("shadowPosition", 0.7),
-                        ("shadowRampWidth", 0.18),
-                        ("vertexWidth", 1),
-                        ("vertexAo", 1),
-                        ("useLightmapAo", 0),
-                        ("useVertexColorAo", 0)),
-                    StringValues: Strings(("atlasEncoding", "LinearRgb")));
+        Vector3 baseColor = D3D12GeneratedMaterialShared.ResolveBaseColor(frame, entry.LocalMaterialIndex);
+        Vector3 light = Vector3.Normalize(frame.Surface.Snapshot.LightDirection);
+        var efNormal = Map("normal");
+        var efP = Map("p");
+        var efMatcap = Map("matcap");
 
-                return new D3D12MaterialBindingProfileRow(
-                    entry.LocalMaterialIndex,
-                    role,
-                    pluginBindings: [binding],
-                    textureGuards: [lightmap, atlas]);
-            }
+        var endfieldBinding = new StyleMaterialBindingData(
+            "endfield",
+            "matcap",
+            D3D12GeneratedMaterialShared.Slots(("normal", efNormal), ("p", efP), ("matcap", efMatcap)),
+            D3D12GeneratedMaterialShared.Numbers(
+                ("uvChannel", 0),
+                ("normalStrength", 1),
+                ("rotationRadians", 0),
+                ("highlightCoefficient", 0),
+                ("shadowHardness", 0.5),
+                ("baselineStrength", 0.22),
+                ("paletteEmissionStrength", 0),
+                ("paletteUniformEmissionBlue", 0),
+                ("paletteLightInfluence", 0.08),
+                ("paletteDensity", 0),
+                ("highlightRangeOverallBrightness", 0.22),
+                ("highlightRangeHighlightBrightness", 0.12),
+                ("highlightRangeDirectionalShadowWidth", 0.3),
+                ("highlightRangeDirectionalShadowNormalStrength", 1)),
+            D3D12GeneratedMaterialShared.Bools(
+                ("coupleEndfieldPalette", true),
+                ("hasPalette", true),
+                ("hasHighlightRange", true),
+                ("hasHighlightRangeDirectionalShadow", true)),
+            D3D12GeneratedMaterialShared.Vectors(
+                ("baseColor", baseColor),
+                ("highlightColor", Vector3.Zero),
+                ("lightControlDirection", light),
+                ("paletteReceivedLightLinearRgb", Vector3.Zero),
+                ("highlightRangeDirectionalShadowWorldDirection", light)),
+            D3D12GeneratedMaterialShared.Strings(
+                ("matcapEncoding", "LinearRgb"),
+                ("generatorRevision", "mikk-v1"),
+                ("paletteEmissionInputMode", "Uniform"),
+                ("paletteReceivedLightInputMode", "RendererDiffuse")));
 
-            var genshinMatcap = Map("matcap");
-            bool metal = entry.Options.Kind is D3D12GeneratedPmxSurfaceKind.Metal or D3D12GeneratedPmxSurfaceKind.Coated;
-            var metalBinding = new StyleMaterialBindingData(
-                "genshin",
-                "metallic",
-                Slots(("lightmap", lightmap), ("matcap", genshinMatcap)),
-                Numbers(
-                    ("enableMetallics", metal ? 0.3 : 0),
-                    ("tileScale", 1),
-                    ("brightness", 1),
-                    ("uniformLitFactor", 1)),
-                VectorValues: Vectors(
-                    ("darkColor", new Vector3(0.7f)),
-                    ("lightColor", Vector3.One),
-                    ("shadowMultiplyColor", new Vector3(0.85f))),
-                StringValues: Strings(("matcapEncoding", "LinearRgb"), ("litMode", "PrimaryResponse")));
-
-            return new D3D12MaterialBindingProfileRow(
-                entry.LocalMaterialIndex,
-                role,
-                pluginBindings: [metalBinding],
-                textureGuards: [lightmap, genshinMatcap]);
-        }
-
-        {
-            Vector3 light = Vector3.Normalize(source.LightDirection);
-            var normal = Map("normal");
-            var p = Map("p");
-            var matcap = Map("matcap");
-
-            var binding = new StyleMaterialBindingData(
-                "endfield",
-                "matcap",
-                Slots(("normal", normal), ("p", p), ("matcap", matcap)),
-                Numbers(
-                    ("uvChannel", 0),
-                    ("normalStrength", 1),
-                    ("rotationRadians", 0),
-                    ("highlightCoefficient", 0),
-                    ("shadowHardness", 0.5),
-                    ("baselineStrength", 0.22),
-                    ("paletteEmissionStrength", 0),
-                    ("paletteUniformEmissionBlue", 0),
-                    ("paletteLightInfluence", 0.08),
-                    ("paletteDensity", 0),
-                    ("highlightRangeOverallBrightness", 0.22),
-                    ("highlightRangeHighlightBrightness", 0.12),
-                    ("highlightRangeDirectionalShadowWidth", 0.3),
-                    ("highlightRangeDirectionalShadowNormalStrength", 1)),
-                Bools(
-                    ("coupleEndfieldPalette", true),
-                    ("hasPalette", true),
-                    ("hasHighlightRange", true),
-                    ("hasHighlightRangeDirectionalShadow", true)),
-                Vectors(
-                    ("baseColor", baseColor),
-                    ("highlightColor", Vector3.Zero),
-                    ("lightControlDirection", light),
-                    ("paletteReceivedLightLinearRgb", Vector3.Zero),
-                    ("highlightRangeDirectionalShadowWorldDirection", light)),
-                Strings(
-                    ("matcapEncoding", "LinearRgb"),
-                    ("generatorRevision", "mikk-v1"),
-                    ("paletteEmissionInputMode", "Uniform"),
-                    ("paletteReceivedLightInputMode", "RendererDiffuse")));
-
-            return new D3D12MaterialBindingProfileRow(
-                entry.LocalMaterialIndex,
-                role,
-                pluginBindings: [binding],
-                textureGuards: [normal, p, matcap]);
-        }
-    }
-
-    private static IReadOnlyDictionary<string, int> Slots(params (string Key, D3D12MaterialBindingProfileTexture Guard)[] entries)
-    {
-        var dict = new Dictionary<string, int>(entries.Length, StringComparer.Ordinal);
-        foreach (var (k, g) in entries) dict.Add(k, g.SourceSceneTextureOrdinal);
-        return new ReadOnlyDictionary<string, int>(dict);
-    }
-
-    private static IReadOnlyDictionary<string, double> Numbers(params (string Key, double Value)[] entries)
-    {
-        var dict = new Dictionary<string, double>(entries.Length, StringComparer.Ordinal);
-        foreach (var (k, v) in entries) dict.Add(k, v);
-        return new ReadOnlyDictionary<string, double>(dict);
-    }
-
-    private static IReadOnlyDictionary<string, bool> Bools(params (string Key, bool Value)[] entries)
-    {
-        var dict = new Dictionary<string, bool>(entries.Length, StringComparer.Ordinal);
-        foreach (var (k, v) in entries) dict.Add(k, v);
-        return new ReadOnlyDictionary<string, bool>(dict);
-    }
-
-    private static IReadOnlyDictionary<string, float[]> Vectors(params (string Key, Vector3 Value)[] entries)
-    {
-        var dict = new Dictionary<string, float[]>(entries.Length, StringComparer.Ordinal);
-        foreach (var (k, v) in entries) dict.Add(k, [v.X, v.Y, v.Z]);
-        return new ReadOnlyDictionary<string, float[]>(dict);
-    }
-
-    private static IReadOnlyDictionary<string, string> Strings(params (string Key, string Value)[] entries)
-    {
-        var dict = new Dictionary<string, string>(entries.Length, StringComparer.Ordinal);
-        foreach (var (k, v) in entries) dict.Add(k, v);
-        return new ReadOnlyDictionary<string, string>(dict);
+        return new D3D12MaterialBindingProfileRow(
+            entry.LocalMaterialIndex,
+            role,
+            pluginBindings: [endfieldBinding],
+            textureGuards: [efNormal, efP, efMatcap]);
     }
 
     /// <summary>Strict byte-consistent restore, including generated suffix boundaries; not an authorship signature.</summary>
@@ -328,22 +207,17 @@ public static class D3D12GeneratedStyleMaterialPreparation
         D3D12MaterialBindingProfile profile, ReadOnlySpan<byte> manifest)
     {
         ArgumentNullException.ThrowIfNull(sourceRest); ArgumentNullException.ThrowIfNull(profile);
-        if (manifest.Length is 0 or > MaxManifestBytes) throw new InvalidDataException("Invalid manifest byte budget.");
-        Manifest data;
-        try { data = JsonSerializer.Deserialize<Manifest>(manifest, Json) ?? throw new InvalidDataException("Missing manifest."); }
-        catch (JsonException error) { throw new InvalidDataException("Malformed generated material manifest.", error); }
+        var data = D3D12GeneratedMaterialShared.DeserializeManifest<Manifest>(manifest, Json);
         if (data.SchemaVersion != 2 || data.GeneratorRevision != GeneratorRevision || !data.IsGenerated || data.ProfileStableId != profile.StableId
             || data.PipelineId is not ("genshin" or "star-rail" or "wuthering-waves" or "endfield") || data.Materials is null
-            || data.Materials.Length is 0 or > 4096 || data.Materials.Length != profile.Materials.Count)
+            || data.Materials.Length is 0 or > D3D12MaterialBindingProfile.MaxMaterials || data.Materials.Length != profile.Materials.Count)
             throw new InvalidDataException("Unsupported generated material identity or selection.");
         var source = sourceRest.Surface.Snapshot; var layout = D3D12MaterialBindingLayout.Capture(sourceRest);
         layout.ValidateFingerprint(profile.LayoutFingerprint, profile.LayoutVersion);
-        if (data.FirstGeneratedOrdinal < 0 || data.FirstGeneratedOrdinal > source.Textures.Count || source.Textures.Count > 4096)
+        if (data.FirstGeneratedOrdinal < 0 || data.FirstGeneratedOrdinal > source.Textures.Count
+            || source.Textures.Count > D3D12GeneratedMaterialShared.MaxPreparedTextures)
             throw new InvalidDataException("Invalid generated suffix.");
-        for (int i = 0; i < source.Materials.Count; i++)
-            if (source.Materials[i].DiffuseTexture >= data.FirstGeneratedOrdinal || source.Materials[i].ToonTexture >= data.FirstGeneratedOrdinal
-                || sourceRest.Surface.Materials[i].SphereTexture >= data.FirstGeneratedOrdinal)
-                throw new InvalidDataException("Generated slots overlap authored material inputs.");
+        D3D12GeneratedMaterialShared.EnsureNoAuthoredSlotOverlap(sourceRest, data.FirstGeneratedOrdinal);
         int next = data.FirstGeneratedOrdinal, previous = -1; long bytes = 0;
         var sourceHashes = new Dictionary<int, string>();
         foreach (var entry in data.Materials)
@@ -353,25 +227,11 @@ public static class D3D12GeneratedStyleMaterialPreparation
                 throw new InvalidDataException("Invalid generated selection.");
             previous = entry.LocalMaterialIndex;
             try { entry.Options.Validate(); } catch (ArgumentException e) { throw new InvalidDataException("Invalid generator options.", e); }
-            int diffuse = source.Materials[entry.LocalMaterialIndex].DiffuseTexture;
-            if (diffuse != entry.SourceOrdinal || diffuse < -1 || diffuse >= data.FirstGeneratedOrdinal
-                || entry.SourceWidth != (diffuse < 0 ? 1 : source.Textures[diffuse].Width)
-                || entry.SourceHeight != (diffuse < 0 ? 1 : source.Textures[diffuse].Height)
-                || diffuse >= 0 && source.Textures[diffuse].Kind != SceneTextureKind.Image)
-                throw new InvalidDataException("Original diffuse input changed.");
-            if (!sourceHashes.TryGetValue(diffuse, out string? hash))
-            {
-                hash = Convert.ToHexString(SHA256.HashData(diffuse < 0 ? new byte[] {255,255,255,255} : source.Textures[diffuse].Rgba));
-                sourceHashes.Add(diffuse, hash);
-            }
-            if (hash != entry.SourceRgbaSha256) throw new InvalidDataException("Original diffuse pixels changed.");
-            string[] expected = data.PipelineId switch
-            {
-                "endfield" => ["normal", "p", "matcap"],
-                "genshin" when entry.Options.Kind is D3D12GeneratedPmxSurfaceKind.Hair or D3D12GeneratedPmxSurfaceKind.Cloth => ["lightmap", "atlas"],
-                "genshin" => ["lightmap", "matcap"],
-                _ => ["normal", "detail", "mask", "matcap"]
-            };
+            D3D12GeneratedMaterialShared.ValidateSourceDiffuseInput(
+                source, entry.LocalMaterialIndex, data.FirstGeneratedOrdinal,
+                entry.SourceOrdinal, entry.SourceWidth, entry.SourceHeight, requireDimensions: true,
+                entry.SourceRgbaSha256, sourceHashes, out _, out _, out _, out _);
+            string[] expected = ExpectedOutputs(data.PipelineId, entry.Options.Kind);
             if (entry.Outputs.Length != expected.Length) throw new InvalidDataException("Wrong generated map set.");
             for (int i = 0; i < expected.Length; i++)
             {
@@ -383,13 +243,12 @@ public static class D3D12GeneratedStyleMaterialPreparation
                     throw new InvalidDataException("Generated output bytes or slots changed.");
                 bytes += source.Textures[next++].Rgba.Length;
             }
-            if (bytes > D3D12GeneratedEndfieldMaterialPreparation.MaxGeneratedBytes)
+            if (bytes > D3D12GeneratedMaterialShared.MaxGeneratedBytes)
                 throw new InvalidDataException("Generated pixel budget exceeded.");
             var row = profile.Materials.SingleOrDefault(value => value.LocalMaterialIndex == entry.LocalMaterialIndex)
                 ?? throw new InvalidDataException("Missing profile material.");
-            var expectedRow = CreateRow(sourceRest, data.PipelineId, entry);
             // Scalar parameters can be artist-edited; guards and the selected family must stay exact.
-            if (row.Role != expectedRow.Role || !SameMaps(row, expectedRow))
+            if (!MatchesExpectedBinding(row, data.PipelineId, entry))
                 throw new InvalidDataException("Generated map/profile selections disagree.");
         }
         if (next != source.Textures.Count) throw new InvalidDataException("Unaccounted generated suffix.");
@@ -397,41 +256,47 @@ public static class D3D12GeneratedStyleMaterialPreparation
         return new(sourceRest, profile, data);
     }
 
-    private static bool SameMaps(D3D12MaterialBindingProfileRow a, D3D12MaterialBindingProfileRow b)
+    private static string[] ExpectedOutputs(string pipelineId, D3D12GeneratedPmxSurfaceKind kind) => pipelineId switch
     {
-        var guardsA = a.TextureGuards.ToDictionary(static g => g.SourceSceneTextureOrdinal);
-        var guardsB = b.TextureGuards.ToDictionary(static g => g.SourceSceneTextureOrdinal);
-        foreach (var expected in b.PluginBindings)
-        {
-            var actual = a.PluginBindings.FirstOrDefault(x =>
-                string.Equals(x.StyleId, expected.StyleId, StringComparison.Ordinal)
-                && string.Equals(x.ModeId, expected.ModeId, StringComparison.Ordinal));
-            if (actual is null)
-                return false;
+        "endfield" => ["normal", "p", "matcap"],
+        "genshin" when kind is D3D12GeneratedPmxSurfaceKind.Hair or D3D12GeneratedPmxSurfaceKind.Cloth => ["lightmap", "atlas"],
+        "genshin" => ["lightmap", "matcap"],
+        _ => ["normal", "detail", "mask", "matcap"]
+    };
 
-            if (expected.TextureSlots is not null)
+    private static bool MatchesExpectedBinding(D3D12MaterialBindingProfileRow row, string pipelineId, Entry entry)
+    {
+        if (row.Role != D3D12GeneratedMaterialShared.ResolveRole(entry.Options.Kind))
+            return false;
+        string expectedMode = pipelineId switch
+        {
+            "endfield" => "matcap",
+            "genshin" when entry.Options.Kind is D3D12GeneratedPmxSurfaceKind.Hair or D3D12GeneratedPmxSurfaceKind.Cloth => "hair-atlas",
+            "genshin" => "metallic",
+            _ => "body"
+        };
+        var actual = row.PluginBindings.FirstOrDefault(x =>
+            string.Equals(x.StyleId, pipelineId, StringComparison.Ordinal)
+            && string.Equals(x.ModeId, expectedMode, StringComparison.Ordinal));
+        if (actual?.TextureSlots is null)
+            return false;
+        var actualGuards = row.TextureGuards.ToDictionary(static g => g.SourceSceneTextureOrdinal);
+        foreach (var output in entry.Outputs)
+        {
+            if (!actual.TextureSlots.TryGetValue(output.Name, out int actualSlot)
+                || actualSlot != output.Guard.SourceSceneTextureOrdinal
+                || !actualGuards.TryGetValue(actualSlot, out var guard)
+                || guard != output.Guard)
             {
-                if (actual.TextureSlots is null)
-                    return false;
-                foreach (var (slotKey, slotVal) in expected.TextureSlots)
-                {
-                    if (!actual.TextureSlots.TryGetValue(slotKey, out int actualSlot)
-                        || actualSlot != slotVal
-                        || !guardsA.TryGetValue(actualSlot, out var guardA)
-                        || !guardsB.TryGetValue(slotVal, out var guardB)
-                        || guardA != guardB)
-                    {
-                        return false;
-                    }
-                }
+                return false;
             }
         }
         return true;
     }
+
     internal static byte[] Encode(Manifest manifest) => JsonSerializer.SerializeToUtf8Bytes(manifest, Json);
     private static string Digest(ReadOnlySpan<byte> rgba) => Convert.ToHexString(SHA256.HashData(rgba)).ToLowerInvariant();
     private readonly record struct Pixel(byte R, byte G, byte B, byte A);
-    private static byte Byte(float x) => (byte)MathF.Round(Math.Clamp(x, 0, 1) * 255);
     private static SceneTexture Image(string label, int size, Func<int, int, Pixel> pixel, CancellationToken token)
     {
         byte[] rgba = new byte[checked(size * size * 4)];

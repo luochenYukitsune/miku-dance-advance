@@ -35,17 +35,60 @@ public sealed class PmaSaveSnapshot : IDisposable
     public void Save(string path, CancellationToken cancellationToken = default)
         => SaveCore(path, cancellationToken);
 
+    /// <summary>Writes a new recovery or conversion copy without registering its temporary path as a session target.
+    /// An existing file is never replaced.</summary>
+    public void SaveNewCopy(string path, CancellationToken cancellationToken = default)
+        => SaveCore(path, cancellationToken, newCopy: true);
+
+    /// <summary>Writes a private sibling file and returns a one-shot action to publish it as a new session target.
+    /// The caller owns cleanup of the stage if publication is abandoned or fails. The action retains only
+    /// the verified content identity and shared destination guards, even when the snapshot is released.</summary>
+    public Action StageNewCopy(string stagedPath, string destinationPath, bool disposeAfterSave,
+        CancellationToken cancellationToken = default)
+    {
+        string destination;
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            destination = PmaProjectStore.SaveDestination(destinationPath, data!);
+        }
+        stagedPath = SaveExecutionContext.RequireSibling(stagedPath, destination);
+        var (stage, targets) = disposeAfterSave
+            ? SaveAndDisposeCore(stagedPath, cancellationToken, newCopy: true)
+            : SaveCore(stagedPath, cancellationToken, newCopy: true);
+        int used = 0;
+        return () =>
+        {
+            if (Interlocked.Exchange(ref used, 1) != 0)
+                throw new InvalidOperationException("This staged copy has already been consumed.");
+            var expected = SaveTargetToken.ForNewFile(destination);
+            targets.ForNewDestination(expected).ExecuteGuardedSave(destination, SaveOperationKind.SaveAs,
+                context => context.PublishFileCore(stage.Path, cancellationToken, stage), expected,
+                cancellationToken: cancellationToken);
+        };
+    }
+
     /// <summary>Saves once and releases the lease without masking a save failure or a committed result.</summary>
     public void SaveAndDispose(string path, CancellationToken cancellationToken = default)
+        => SaveAndDisposeCore(path, cancellationToken, newCopy: false);
+
+    private (SaveTargetToken Token, PmaSaveTargets Targets) SaveAndDisposeCore(
+        string path, CancellationToken cancellationToken, bool newCopy)
     {
         Exception? failure = null;
         string? committedDestination = null;
-        try { committedDestination = SaveCore(path, cancellationToken); }
+        try
+        {
+            var result = SaveCore(path, cancellationToken, newCopy);
+            committedDestination = result.Token.Path;
+            return result;
+        }
         catch (Exception exception) { failure = exception; throw; }
         finally { PmaSaveCleanup.Complete(failure, committedDestination, Dispose); }
     }
 
-    private string SaveCore(string path, CancellationToken cancellationToken)
+    private (SaveTargetToken Token, PmaSaveTargets Targets) SaveCore(
+        string path, CancellationToken cancellationToken, bool newCopy = false)
     {
         PmaSaveData captured;
         lock (gate)
@@ -59,10 +102,10 @@ public sealed class PmaSaveSnapshot : IDisposable
         string? committedDestination = null;
         try
         {
-            string destination = PmaProjectStore.PackagePath(path, captured.Kind);
-            PmaProjectStore.SaveSnapshot(destination, captured, cancellationToken);
+            string destination = PmaProjectStore.SaveDestination(path, captured);
+            var committed = PmaProjectStore.SaveSnapshot(destination, captured, cancellationToken, newCopy);
             committedDestination = destination;
-            return destination;
+            return (committed, captured.Targets);
         }
         catch (Exception exception) { failure = exception; throw; }
         finally
@@ -99,6 +142,35 @@ internal sealed record PmaProjectInputs(SceneCompositionEditor Composition, Scen
 
 internal sealed record PmaSaveData(PmaProjectInputs Project, PmaSaveOptions Options,
     Dictionary<string, byte[]> AdditionalResources, Dictionary<string, JsonElement> Extensions,
-    Guid ProjectId, IDisposable? Lease, PmaPackageKind Kind);
+    Guid ProjectId, IDisposable? Lease, PmaPackageKind Kind, PmaSaveTargets Targets);
+
+// Detached snapshots share only the destination baselines, never the mutable editor session.
+// A recovery copy or Save As must not displace the baseline of the original package.
+internal sealed class PmaSaveTargets
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SaveConcurrencyGuard> guards =
+        new(AssetPathSafety.PathComparer);
+
+    private static SaveConcurrencyGuard FromToken(SaveTargetToken token)
+    {
+        var guard = new SaveConcurrencyGuard();
+        guard.TrackToken(token);
+        return guard;
+    }
+
+    internal void TrackLoaded(SaveTargetToken loaded) => guards[loaded.Path] = FromToken(loaded);
+
+    // Reuse any uncertain-commit lock. Never initialize a new guard from another writer's file.
+    internal SaveConcurrencyGuard ForNewDestination(SaveTargetToken expected)
+        => guards.GetOrAdd(expected.Path, static (_, token) => FromToken(token), expected);
+
+    internal SaveConcurrencyGuard ForDestination(string path, CancellationToken token)
+        => guards.GetOrAdd(path, static (destination, ct) =>
+        {
+            var guard = new SaveConcurrencyGuard();
+            guard.TrackLoadedTarget(destination, ct);
+            return guard;
+        }, token);
+}
 
 internal enum PmaPackageKind { Modern, Classic }

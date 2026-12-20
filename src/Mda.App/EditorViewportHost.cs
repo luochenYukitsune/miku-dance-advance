@@ -56,16 +56,17 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
     private PmmCameraPose? manualCameraPose, sampledCameraPose, freeEditorCameraPose;
     private bool isPilotingCamera = true;
     private PmmLightPose? manualLightPose;
+    private VmdSelfShadowPose? manualSelfShadowPose;
     // UI-owned immutable input identity from the last capture. An ordinary repaint of the same
     // failed frame stays stopped, while a corrected draft or Undo can start a fresh attempt.
     private readonly record struct LightingInputs(SceneLightingSnapshot? Authored, SceneLightingSnapshot? Draft,
-        PmmLightPose? MainLight, Vector3? DragDirection);
+        PmmLightPose? MainLight, VmdSelfShadowPose? SelfShadow, Vector3? DragDirection);
     private LightingInputs lightingAtCapture;
     private bool canRetryLightingFrame;
     private bool backendRetryUsed;
     internal event Action? LightingFrameRetrying;
     private LightingInputs CurrentLightingInputs() => new(project is { IsDisposed: false } ? project.Lighting : null,
-        LightController?.TransientLighting, manualLightPose, MainLightViewport?.PreviewDirection);
+        LightController?.TransientLighting, manualLightPose, manualSelfShadowPose, MainLightViewport?.PreviewDirection);
     private bool showWorldGuides = true;
     private ViewQualityOptions quality = EditorPreferences.DefaultPreviewQuality;
     private IEditorRenderEngine renderEngine = EditorModernRenderEngine.Instance;
@@ -414,6 +415,15 @@ public sealed partial class EditorViewportHost : NativeControlHost, IDisposable
         Dispatcher.UIThread.VerifyAccess();
         if (manualLightPose != pose) lock (workerGate) InvalidateRecordingAheadLocked();
         manualLightPose = pose; RequestRender();
+    }
+
+    internal VmdSelfShadowPose? ManualSelfShadowPose => manualSelfShadowPose;
+
+    public void SetSelfShadowPose(VmdSelfShadowPose? pose)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (manualSelfShadowPose != pose) lock (workerGate) InvalidateRecordingAheadLocked();
+        manualSelfShadowPose = pose; RequestRender();
     }
 
     /// <summary>Freeze the selected engine's inputs after project load, edit or style changes.</summary>

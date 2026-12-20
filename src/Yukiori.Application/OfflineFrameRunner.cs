@@ -175,7 +175,7 @@ public static partial class OfflineFrameRunner
         }
         catch (Exception error)
         {
-            // No capture may outlive the run. The earliest failure of either side is the one propagated.
+            // No capture may outlive the run. Drain also resolves simultaneous observations of one cancellation.
             var failure = error;
             if (overlap is not null) { failure = await overlap.DrainAsync(error, progress).ConfigureAwait(false); completed = overlap.Completed; }
             if (!ReferenceEquals(failure, overlap?.Attributed))
@@ -252,9 +252,11 @@ public static partial class OfflineFrameRunner
             }
         }
 
-        /// <summary>Stops and awaits an in-flight capture after an owner-side failure; returns the first failure overall.</summary>
+        /// <summary>Preserves the first failure. If both sides observe the same cancellation,
+        /// the earlier frame's capture owns the failure context, as in a serial run.</summary>
         public async Task<Exception> DrainAsync(Exception error, IProgress<OfflineFrameProgress>? progress)
         {
+            bool ownerCancelled = IsRunCancellation(error); // Fail itself cancels the linked token.
             Fail(error);
             if (pending is not null)
             {
@@ -265,11 +267,19 @@ public static partial class OfflineFrameRunner
                     // The sequential run had reported this frame before failing; a notification error cannot replace the failure.
                     try { progress?.Report(new(Completed, plan.FrameCount, ticks, sample!.PresentationTime)); } catch { }
                 }
-                else if (ReferenceEquals(captureError, Volatile.Read(ref first)))
-                { Attributed = captureError; Describe(captureError, "capture", index, sample, ticks, null, plan.SimulationStartFrame, clock); }
+                else if (ReferenceEquals(captureError, Volatile.Read(ref first))
+                    || (ownerCancelled && IsRunCancellation(captureError)))
+                {
+                    Attributed = captureError;
+                    Describe(captureError, "capture", index, sample, ticks, null, plan.SimulationStartFrame, clock);
+                    return captureError;
+                }
             }
             return Volatile.Read(ref first) ?? error;
         }
+
+        private bool IsRunCancellation(Exception error)
+            => error is OperationCanceledException cancelled && cancelled.CancellationToken == Token && Token.IsCancellationRequested;
 
         private void Fail(Exception error)
         {

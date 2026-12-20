@@ -7,7 +7,9 @@
 using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Yukiori.Application;
 using Yukiori.Core;
+using Yukiori.Physics;
 using Yukiori.Plugins.Contracts;
 using Yukiori.Rendering.D3D12;
 using Yukiori.ViewOutput.D3D12;
@@ -183,6 +185,165 @@ public sealed class GeneratedStyleMaterialTests
         var edited = restored.WithEditedMap(0, "lightmap", new("edited", 16, 16, editedBytes));
         var reRestored = D3D12GeneratedStyleMaterialPreparation.Restore(edited.SourceRest, edited.Profile, edited.ManifestBytes);
         Assert.Equal(edited.ManifestBytes, reRestored.ManifestBytes);
+    }
+
+    [Fact]
+    public void HistoricalGenshinMetallicRestoreRemainsCompatibleAndRejectsModeMismatch()
+    {
+        var source = Source();
+        var srcTex = source.Surface.Snapshot.Textures[0];
+        var lightmap = new SceneTexture("GENERATED/mda-four-style-aux-v1/lightmap", 16, 16, new byte[16 * 16 * 4]);
+        var matcap = new SceneTexture("GENERATED/mda-four-style-aux-v1/matcap", 16, 16, new byte[16 * 16 * 4]);
+        var withGenerated = D3D12GeneratedEndfieldMaterialPreparation.ReplaceTextures(source, [srcTex, lightmap, matcap]);
+        var layout = D3D12MaterialBindingLayout.Capture(withGenerated);
+        var lightmapGuard = layout.CaptureTexture(1);
+        var matcapGuard = layout.CaptureTexture(2);
+        var metallicBinding = new StyleMaterialBindingData(
+            "genshin",
+            "metallic",
+            new Dictionary<string, int> { ["lightmap"] = 1, ["matcap"] = 2 });
+        var profile = new D3D12MaterialBindingProfile(
+            "generated-genshin-metal",
+            "Generated genshin metal",
+            layout.Fingerprint,
+            [new(0, D3D12CharacterMaterialRole.Body, pluginBindings: [metallicBinding], textureGuards: [lightmapGuard, matcapGuard])],
+            layout.Version,
+            pipelineId: "genshin");
+        string sourceHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(srcTex.Rgba));
+        var manifestObj = new JsonObject
+        {
+            ["schemaVersion"] = 2,
+            ["generatorRevision"] = D3D12GeneratedStyleMaterialPreparation.GeneratorRevision,
+            ["isGenerated"] = true,
+            ["pipelineId"] = "genshin",
+            ["profileStableId"] = "generated-genshin-metal",
+            ["firstGeneratedOrdinal"] = 1,
+            ["materials"] = new JsonArray(new JsonObject
+            {
+                ["localMaterialIndex"] = 0,
+                ["sourceOrdinal"] = 0,
+                ["sourceRgbaSha256"] = sourceHash,
+                ["sourceWidth"] = 1,
+                ["sourceHeight"] = 1,
+                ["options"] = JsonNode.Parse(JsonSerializer.Serialize(new D3D12GeneratedPmxMapOptions(D3D12GeneratedPmxSurfaceKind.Metal, 16), new JsonSerializerOptions(JsonSerializerDefaults.Web))),
+                ["outputs"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["name"] = "lightmap",
+                        ["guard"] = JsonNode.Parse(JsonSerializer.Serialize(lightmapGuard, new JsonSerializerOptions(JsonSerializerDefaults.Web))),
+                        ["userEdited"] = false
+                    },
+                    new JsonObject
+                    {
+                        ["name"] = "matcap",
+                        ["guard"] = JsonNode.Parse(JsonSerializer.Serialize(matcapGuard, new JsonSerializerOptions(JsonSerializerDefaults.Web))),
+                        ["userEdited"] = false
+                    })
+            })
+        };
+        byte[] manifestBytes = System.Text.Encoding.UTF8.GetBytes(manifestObj.ToJsonString());
+        var restored = D3D12GeneratedStyleMaterialPreparation.Restore(withGenerated, profile, manifestBytes);
+        Assert.Equal("genshin", restored.PipelineId);
+        byte[] editedBytes = matcap.Rgba.ToArray();
+        editedBytes[0] ^= 127;
+        var edited = restored.WithEditedMap(0, "matcap", new("edited-matcap", 16, 16, editedBytes));
+        Assert.Equal(edited.ManifestBytes,
+            D3D12GeneratedStyleMaterialPreparation.Restore(edited.SourceRest, edited.Profile, edited.ManifestBytes).ManifestBytes);
+
+        var wrongModeProfile = new D3D12MaterialBindingProfile(
+            profile.StableId,
+            profile.Name,
+            layout.Fingerprint,
+            [new(0, D3D12CharacterMaterialRole.Body,
+                pluginBindings: [new StyleMaterialBindingData("genshin", "hair-atlas", new Dictionary<string, int> { ["lightmap"] = 1, ["matcap"] = 2 })],
+                textureGuards: [lightmapGuard, matcapGuard])],
+            layout.Version,
+            pipelineId: "genshin");
+        Assert.Throws<InvalidDataException>(() => D3D12GeneratedStyleMaterialPreparation.Restore(withGenerated, wrongModeProfile, manifestBytes));
+    }
+
+    [Fact]
+    public void GeneratedPmaSaveOptionsPreserveDistinctManifestPathsAndRejectDuplicates()
+    {
+        var source = SourceWithOutline();
+        var endfield = D3D12GeneratedEndfieldMaterialPreparation.Prepare(
+            source, [new(0, new(D3D12GeneratedPmxSurfaceKind.Cloth, 16))], "pma-ef", "PMA Endfield",
+            TestContext.Current.CancellationToken);
+        var style = Prepare(source, "star-rail", D3D12GeneratedPmxSurfaceKind.Cloth);
+
+        Assert.Throws<ArgumentException>(() => D3D12GeneratedMaterialPma.ManifestPath(Guid.Empty));
+        Assert.Throws<ArgumentException>(() => D3D12GeneratedStyleMaterialPma.ManifestPath(Guid.Empty));
+
+        var composition = new SceneCompositionEditor();
+        Guid endfieldId = composition.Add("endfield-actor", "endfield.pmx", ModelRole.Character, endfield.SourceRest).Id;
+        Guid styleId = composition.Add("style-actor", "style.pmx", ModelRole.Character, style.SourceRest).Id;
+        using var project = new SceneProjectSession(composition, new(), [], new NoPhysics(), cancellationToken: TestContext.Current.CancellationToken);
+
+        string expectedEndfieldPath = "render-resources/generated-materials/" + endfieldId.ToString("N") + ".json";
+        string expectedStylePath = "render-resources/generated-styles/" + styleId.ToString("N") + ".json";
+        Assert.Equal(expectedEndfieldPath, D3D12GeneratedMaterialPma.ManifestPath(endfieldId));
+        Assert.Equal(expectedStylePath, D3D12GeneratedStyleMaterialPma.ManifestPath(styleId));
+
+        var extra = new PmaSaveOptions
+        {
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+            {
+                ["render-resources/custom/note.txt"] = new byte[] { 1, 2, 3 }
+            }
+        };
+
+        var endfieldSave = D3D12GeneratedMaterialPma.CreateSaveOptions(project, [new(endfieldId, endfield)], extra);
+        Assert.Equal(endfield.ManifestBytes, endfieldSave.AdditionalResources[expectedEndfieldPath].ToArray());
+        Assert.Equal(new byte[] { 1, 2, 3 }, endfieldSave.AdditionalResources["render-resources/custom/note.txt"].ToArray());
+
+        var styleSave = D3D12GeneratedStyleMaterialPma.CreateSaveOptions(project, [new(styleId, style)], extra);
+        Assert.Equal(style.ManifestBytes, styleSave.AdditionalResources[expectedStylePath].ToArray());
+        Assert.Equal(new byte[] { 1, 2, 3 }, styleSave.AdditionalResources["render-resources/custom/note.txt"].ToArray());
+
+        Assert.Throws<ArgumentException>(() => D3D12GeneratedMaterialPma.CreateSaveOptions(
+            project, [new(endfieldId, endfield), new(endfieldId, endfield)]));
+        Assert.Throws<ArgumentException>(() => D3D12GeneratedStyleMaterialPma.CreateSaveOptions(
+            project, [new(styleId, style), new(styleId, style)]));
+
+        var collidingEndfield = new PmaSaveOptions
+        {
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+            {
+                [expectedEndfieldPath.ToUpperInvariant()] = new byte[] { 9 }
+            }
+        };
+        var collidingStyle = new PmaSaveOptions
+        {
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+            {
+                [expectedStylePath.ToUpperInvariant()] = new byte[] { 9 }
+            }
+        };
+        Assert.Throws<ArgumentException>(() => D3D12GeneratedMaterialPma.CreateSaveOptions(
+            project, [new(endfieldId, endfield)], collidingEndfield));
+        Assert.Throws<ArgumentException>(() => D3D12GeneratedStyleMaterialPma.CreateSaveOptions(
+            project, [new(styleId, style)], collidingStyle));
+
+        Assert.Throws<ArgumentNullException>(() => D3D12GeneratedMaterialPma.CreateSaveOptions(project, [null!]));
+        Assert.Throws<ArgumentNullException>(() => D3D12GeneratedMaterialPma.CreateSaveOptions(project, [new(endfieldId, null!)]));
+        Assert.Throws<ArgumentNullException>(() => D3D12GeneratedStyleMaterialPma.CreateSaveOptions(project, [null!]));
+        Assert.Throws<ArgumentNullException>(() => D3D12GeneratedStyleMaterialPma.CreateSaveOptions(project, [new(styleId, null!)]));
+    }
+
+    private static OriginalFrameScene SourceWithOutline()
+    {
+        var baseFrame = Source();
+        var snapshot = baseFrame.Surface.Snapshot;
+        var outline = new OriginalOutlineData(
+            snapshot.Vertices.ToArray().Select(v => new OriginalOutlineVertex(v.Position, v.Normal, OriginalOutlineVertexMode.Expand, 1, 0)),
+            [new(.18f, Vector4.One)]);
+        return new(baseFrame.Surface, outline, new(Vector4.One, Matrix4x4.Identity, Vector3.Zero, 30, 1));
+    }
+
+    private sealed class NoPhysics : IProjectPhysicsBackendProvider
+    {
+        public ICharacterPhysicsBackend CreateIndependent(ProjectPhysicsSettings settings, EditableSceneObject obj) => throw new InvalidOperationException();
+        public ICharacterPhysicsMutableBackend CreateShared(ProjectPhysicsSettings settings) => throw new InvalidOperationException();
     }
 
     internal static D3D12GeneratedStyleMaterialResult Prepare(OriginalFrameScene source, string pipeline, D3D12GeneratedPmxSurfaceKind kind)

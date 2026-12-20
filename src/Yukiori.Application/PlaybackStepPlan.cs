@@ -9,6 +9,41 @@ using Yukiori.Physics;
 
 namespace Yukiori.Application;
 
+internal readonly record struct RealtimeBoundary(double Frame, bool Step, bool Display, double SoftElapsed);
+
+internal readonly record struct RealtimeAdvance(double Start, int Steps, double PendingSeconds)
+{
+    internal const double FramesPerTick = CharacterPhysicsSession.FixedStepSeconds * SceneAnimationSession.FramesPerSecond;
+    internal double FrameAt(int tick) => NormalizeTick(Start + tick * FramesPerTick);
+
+    // All discrete keys on a physical tick must agree with the precision used to count it.
+    // Display samples keep their requested time, even one representable value before a key.
+    internal static double NormalizeTick(double frame)
+    {
+        double whole = Math.Round(frame);
+        return Math.Abs(frame - whole) <= CharacterPhysicsSession.StepToleranceSeconds * SceneAnimationSession.FramesPerSecond
+            ? whole : frame;
+    }
+
+    // Sample every executed tick. A fractional remainder or discarded interval only needs a
+    // display reflection. Standalone cloth still receives the complete elapsed interval once.
+    internal ReadOnlySpan<RealtimeBoundary> Boundaries(double frame, double elapsed, Span<RealtimeBoundary> buffer)
+    {
+        double consumed = 0;
+        for (int i = 1; i <= Steps; i++)
+        {
+            double boundary = FrameAt(i);
+            bool display = i == Steps && boundary == frame;
+            double through = display ? elapsed : Math.Min(elapsed, i * CharacterPhysicsSession.FixedStepSeconds - PendingSeconds);
+            buffer[i - 1] = new(boundary, true, display, through - consumed);
+            if (display) return buffer[..Steps];
+            consumed = through;
+        }
+        buffer[Steps] = new(frame, false, true, elapsed - consumed);
+        return buffer[..(Steps + 1)];
+    }
+}
+
 // The host supplies elapsed seconds. Discarded whole ticks move the sampling grid,
 // never the solver. Keep the last actual sample separate until display is complete.
 internal readonly record struct PlaybackStepPlan(int Steps, int Discarded, double RemainderSeconds)

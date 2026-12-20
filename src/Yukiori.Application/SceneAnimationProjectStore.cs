@@ -141,7 +141,10 @@ public static class SceneAnimationProjectStore
         if (unique.Sum(asset => (long)asset.Length) > MaxAssetBytes)
             throw new InvalidDataException("Copied motion assets exceed the supported total size.");
         string layoutJson = SceneProjectStore.Serialize(destination, composition, lighting);
-        using var portable = options.CopyModelAssets ? PortableModelAssets.Prepare(composition.Objects, cancellationToken, limits: options.PortableLimits) : null;
+        using var portable = options.CopyModelAssets
+            ? PortableModelAssets.Prepare(composition.Objects, cancellationToken, limits: options.PortableLimits,
+                leaveMissingDependenciesEmpty: options.LeaveMissingModelDependenciesEmpty)
+            : null;
         if (portable is not null) layoutJson = SceneProjectStore.Serialize(destination, composition, lighting, portable);
         using var layout = JsonDocument.Parse(layoutJson);
         int version = SelectDocumentVersion(state, settings);
@@ -282,7 +285,7 @@ public static class SceneAnimationProjectStore
         if (version < DefaultRigidBackendVersion && settings.Physics.Backend == ProjectPhysicsBackend.HostDefault)
             settings = settings with { Physics = settings.Physics with { DefaultRigidBackend = ProjectPhysicsBackend.Bullet } };
         if (accessoryPersistence is not null)
-            ScenePmmControlState.ValidateAccessoryPersistencePayload(accessoryPersistence, pmmPayload,
+            accessoryPersistence.ValidateControlPayload(pmmPayload,
                 SceneProjectStore.ValidateLayoutDocument(layoutJson, fullPath));
         var media = new List<SceneMediaTrack>(); var mediaByHash = new Dictionary<string, SceneMediaAsset>(); long mediaBytes = 0;
         foreach (var resource in mediaResources)
@@ -370,7 +373,7 @@ public static class SceneAnimationProjectStore
             cancellationToken.ThrowIfCancellationRequested();
             return new(prepared, candidate, settings, media, accessories);
         }
-        catch { candidate?.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(candidate, error); throw; }
     }
 
     internal static int ValidatePackageDocument(JsonElement project, string path, PortableModelAssets.Limits? verifyPortableAssets = null,

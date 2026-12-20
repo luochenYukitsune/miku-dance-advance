@@ -58,7 +58,7 @@ public static partial class PmaProjectStore
         try
         {
             string source = Path.Combine(stage, "source" + snapshot.FileExtension);
-            try { snapshot.Save(source, cancellationToken); }
+            try { snapshot.SaveNewCopy(source, cancellationToken); }
             catch (PmaSaveCommittedException error)
             { throw new IOException("The temporary source snapshot could not be finalized.", error); }
             var result = ConvertPackage(source, destination, stage, cancellationToken, limits, prepareMissingClassicToons);

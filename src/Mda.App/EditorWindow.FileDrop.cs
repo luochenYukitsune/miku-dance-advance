@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -20,7 +21,9 @@ public partial class EditorWindow
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DragEnterEvent, OnEditorFilesDragged, RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(DragDrop.DragOverEvent, OnEditorFilesDragged, RoutingStrategies.Bubble, handledEventsToo: true);
+        AddHandler(DragDrop.DragLeaveEvent, OnEditorFilesDragLeft, RoutingStrategies.Bubble, handledEventsToo: true);
         AddHandler(DragDrop.DropEvent, OnEditorFilesDropped, RoutingStrategies.Bubble, handledEventsToo: true);
+        Deactivated += (_, _) => HideFileDropHint();
     }
 
     private bool CanReceiveFileDrop => !processingFileDrop && !_closingConfirmed && !_closingPrompt
@@ -32,30 +35,69 @@ public partial class EditorWindow
         // Leave text and other native control transfers alone. File drops are routed
         // through the editor even when the pointer is over an editable text field.
         if (!args.DataTransfer.Contains(DataFormat.File)) return;
-        args.DragEffects = CanReceiveFileDrop && args.DragEffects.HasFlag(DragDropEffects.Copy)
-            && GetDroppedFilePaths(args) is { } paths && EditorFileDropPlan.CanAcceptPaths(paths)
-                ? DragDropEffects.Copy : DragDropEffects.None;
+        var (inspection, _) = InspectDraggedFiles(args);
+        bool accepted = inspection.CanAccept && args.DragEffects.HasFlag(DragDropEffects.Copy);
+        args.DragEffects = accepted ? DragDropEffects.Copy : DragDropEffects.None;
+        if (!inspection.CanAccept || accepted) ShowFileDropHint(inspection, accepted);
+        else HideFileDropHint();
         args.Handled = true;
     }
 
+    private void OnEditorFilesDragLeft(object? sender, DragEventArgs args) => HideFileDropHint();
+
     private async void OnEditorFilesDropped(object? sender, DragEventArgs args)
     {
+        HideFileDropHint();
         if (!args.DataTransfer.Contains(DataFormat.File)) return;
-        var paths = GetDroppedFilePaths(args); // Platform transfer objects need not survive an await.
+        var (inspection, paths) = InspectDraggedFiles(args); // Platform transfer objects need not survive an await.
         args.Handled = true;
-        if (!CanReceiveFileDrop || !args.DragEffects.HasFlag(DragDropEffects.Copy)
-            || paths is null || !EditorFileDropPlan.CanAcceptPaths(paths))
-        { args.DragEffects = DragDropEffects.None; return; }
+        if (!inspection.CanAccept || !args.DragEffects.HasFlag(DragDropEffects.Copy) || paths is null)
+        {
+            args.DragEffects = DragDropEffects.None;
+            if (!inspection.CanAccept) _shell?.ReportRejectedDrop(inspection);
+            return;
+        }
         args.DragEffects = DragDropEffects.Copy;
         await ImportDroppedFilesAsync(paths);
     }
 
-    private static string[]? GetDroppedFilePaths(DragEventArgs args)
+    private (EditorFileDropInspection Inspection, string[]? Paths) InspectDraggedFiles(DragEventArgs args)
     {
-        var items = args.DataTransfer.TryGetFiles()?.Take(33).ToArray();
-        if (items is null || items.Length is 0 or > 32 || items.Any(item => item is not IStorageFile)) return null;
-        var paths = items.Select(item => item.TryGetLocalPath()).ToArray();
-        return paths.Any(path => path is null) ? null : paths.Select(path => path!).ToArray();
+        if (!CanReceiveFileDrop)
+            return (EditorFileDropPlan.InspectSelection(null, blockedByDialogOrBusy: true), null);
+        var items = args.DataTransfer.TryGetFiles()?.Take(EditorFileDropPlan.MaximumPaths + 1).ToArray();
+        if (items is null || items.Length == 0)
+            return (EditorFileDropPlan.InspectSelection([]), null);
+        if (items.Any(item => item is IStorageFolder || item is not IStorageFile))
+            return (EditorFileDropPlan.InspectSelection(null, containsFolder: true), null);
+        if (items.Length > EditorFileDropPlan.MaximumPaths)
+            return (EditorFileDropPlan.InspectSelection(null, exceedsLimit: true), null);
+        var paths = new string[items.Length];
+        for (int i = 0; i < items.Length; i++)
+        {
+            string? local = items[i].TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(local))
+                return (EditorFileDropPlan.InspectSelection([" "]), null);
+            paths[i] = local;
+        }
+        var inspection = EditorFileDropPlan.InspectSelection(paths);
+        return (inspection, inspection.CanAccept ? paths : null);
+    }
+
+    private void ShowFileDropHint(EditorFileDropInspection inspection, bool accepted)
+    {
+        if (this.FindControl<Border>("FileDropHintBanner") is not { } banner) return;
+        banner.Classes.Set("rejected", !accepted);
+        if (this.FindControl<PathIcon>("FileDropHintAcceptIcon") is { } acceptIcon) acceptIcon.IsVisible = accepted;
+        if (this.FindControl<PathIcon>("FileDropHintRejectIcon") is { } rejectIcon) rejectIcon.IsVisible = !accepted;
+        if (this.FindControl<TextBlock>("FileDropHintText") is { } text) text.Text = inspection.FormatMessage();
+        banner.IsVisible = true;
+    }
+
+    private void HideFileDropHint()
+    {
+        if (this.FindControl<Border>("FileDropHintBanner") is { } banner)
+            banner.IsVisible = false;
     }
 
     internal async Task<bool> ImportDroppedFilesAsync(IReadOnlyList<string> paths)

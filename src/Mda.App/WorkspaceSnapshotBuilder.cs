@@ -339,7 +339,7 @@ internal static class WorkspaceSnapshotBuilder
             var purpose = stagedEdit is not null
                 ? SceneModelShadingPolicy.ResolvePurpose(obj, stagedEdit.Lighting.ModelRoles)
                 : session!.GetModelPurpose(obj.Id);
-            bool visible = actorStateMap is not null && actorStateMap.TryGetValue(obj.Id, out var pb)
+            bool visible = canUseLiveEvaluation && actorStateMap is not null && actorStateMap.TryGetValue(obj.Id, out var pb)
                 ? pb.Visible
                 : EvaluateActorVisibility(actor, currentFrame);
             string? styleOverride = styles.ModelOverrides.TryGetValue(obj.Id, out var ov) ? ov.StableId : null;
@@ -674,22 +674,8 @@ internal static class WorkspaceSnapshotBuilder
         if (actor is null)
             return true;
         var motion = actor.Detachment?.Filter(actor.Motion) ?? actor.Motion;
-        if (motion.IkKeyframes.Count == 0)
-            return true;
-        bool visible = true;
-        uint bestFrame = 0;
-        bool found = false;
-        foreach (var key in motion.IkKeyframes)
-        {
-            if (key.Frame <= frame && (!found || key.Frame >= bestFrame))
-            {
-                bestFrame = key.Frame;
-                visible = key.Visible;
-                found = true;
-            }
-        }
-
-        return visible;
+        double clampedFrame = double.IsFinite(frame) ? Math.Clamp(frame, 0, uint.MaxValue) : 0;
+        return MmdModelVisibilityTrack.Evaluate(motion, clampedFrame);
     }
 
     private static IReadOnlyList<MaterialSnapshot> BuildMaterialSnapshots(

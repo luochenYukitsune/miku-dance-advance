@@ -23,6 +23,151 @@ public sealed class PmaSaveCommitBoundaryTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void StagedCopyOnlyPublishesVerifiedBytesOnceToADistinctSibling(bool classic)
+    {
+        using var project = Fixture(out _, out _);
+        using var snapshot = Capture(classic, project, Options());
+        string destination = Package("destination", classic);
+        string stage = Package("private", classic);
+        Assert.Throws<ArgumentException>(() => snapshot.StageNewCopy(destination, destination, false, Token));
+        Assert.Throws<ArgumentException>(() => snapshot.StageNewCopy(stage,
+            Path.Combine(directory, "other", Path.GetFileName(destination)), false, Token));
+        Assert.False(File.Exists(destination));
+        Assert.False(File.Exists(stage));
+
+        var publish = snapshot.StageNewCopy(stage, destination, true, Token);
+        byte[] bytes = File.ReadAllBytes(stage);
+        Assert.False(File.Exists(destination));
+        Assert.Throws<ObjectDisposedException>(() => snapshot.Save(destination, Token));
+        publish();
+        Assert.False(File.Exists(stage));
+        Assert.Equal(bytes, File.ReadAllBytes(destination));
+        Assert.Throws<InvalidOperationException>(publish);
+
+        File.Delete(destination);
+        Assert.Equal(SavePreflightOutcome.TargetDeleted,
+            Assert.Throws<SaveConcurrencyException>(() => Save(classic, destination, project, Options(), Token)).Outcome);
+        Assert.False(File.Exists(destination));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StaleLoadedSessionCannotOverwriteAnotherWriterEvenAfterSavingACopy(bool classic)
+    {
+        using var project = Fixture(out _, out _);
+        string original = Package("shared", classic), copy = Package("copy", classic);
+        Save(classic, original, project, Options(), Token);
+        using var first = Load(classic, original);
+        using var second = Load(classic, original);
+        using var detached = Capture(classic, first.Session, Options());
+        string recovery = Package("recovery", classic);
+        detached.SaveNewCopy(recovery, Token);
+        byte[] prior = File.ReadAllBytes(recovery);
+        Assert.Equal(SavePreflightOutcome.TargetUnexpectedlyCreated,
+            Assert.Throws<SaveConcurrencyException>(() => detached.SaveNewCopy(recovery, Token)).Outcome);
+        Assert.Equal(prior, File.ReadAllBytes(recovery));
+        detached.Save(copy, Token);
+        Save(classic, copy, first.Session, Options(), Token);
+
+        const string key = "org.example.writer";
+        var options = Options() with
+        {
+            OptionalExtensions = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                [key] = System.Text.Json.JsonSerializer.SerializeToElement("B")
+            }
+        };
+        Save(classic, original, second.Session, options, Token);
+        byte[] newer = File.ReadAllBytes(original);
+        Assert.Equal(SavePreflightOutcome.TargetModified,
+            Assert.Throws<SaveConcurrencyException>(() => detached.Save(original, Token)).Outcome);
+        Assert.Throws<SaveConcurrencyException>(() => Save(classic, original, first.Session, Options(), Token));
+        Assert.Equal(newer, File.ReadAllBytes(original));
+        using var reopened = Load(classic, original);
+        Assert.Equal("B", reopened.OptionalExtensions[key].GetString());
+        Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyMarkCannotAuthorizeOverwritingALaterPackage(bool classic)
+    {
+        var ct = Token;
+        string path = Package("legacy-overlap", classic);
+        string stale = Package("stale", classic);
+        const string key = "org.example.writer";
+        using var project = Fixture(out _, out _);
+        Save(classic, path, project, Options(), ct);
+        File.Copy(path, stale);
+        using var later = Capture(classic, project, Options() with
+        {
+            OptionalExtensions = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                [key] = System.Text.Json.JsonSerializer.SerializeToElement("B")
+            }
+        });
+        var guard = new SaveConcurrencyGuard();
+        var baseline = guard.TrackLoadedTarget(path, ct);
+        var markAttempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var laterSaved = new ManualResetEventSlim();
+        Task<Exception?> earlier = Task.Run(() => Record.Exception(() =>
+            guard.ExecuteGuardedSave(path, SaveOperationKind.Save, context =>
+            {
+                try { context.MarkEnteringPublish(ct); }
+                finally
+                {
+                    // B publishes even if A was rejected. Only a returning mark can reach A's raw move.
+                    markAttempted.SetResult();
+                    laterSaved.Wait(ct);
+                }
+                File.Move(stale, path, overwrite: true);
+            }, cancellationToken: ct)), ct);
+
+        byte[] newer;
+        Exception? error;
+        try
+        {
+            Assert.Same(markAttempted.Task, await Task.WhenAny(markAttempted.Task, earlier));
+            later.Save(path, ct);
+            newer = File.ReadAllBytes(path);
+        }
+        finally
+        {
+            laterSaved.Set();
+            error = await earlier;
+        }
+
+        Assert.Equal(newer, File.ReadAllBytes(path));
+        Assert.True(File.Exists(stale));
+        Assert.Equal(SavePreflightOutcome.UnprotectedPublication, Assert.IsType<SaveConcurrencyException>(error).Outcome);
+        Assert.Equal(baseline, guard.CurrentToken);
+        Assert.False(guard.IsSaveInProgress);
+        Assert.Equal(SavePreflightOutcome.TargetModified, guard.Preflight(path, SaveOperationKind.AutoSave, cancellationToken: ct).Outcome);
+        using var reopened = Load(classic, path);
+        Assert.Equal("B", reopened.OptionalExtensions[key].GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExternalWriteWhileStagingPreventsPublication(bool classic)
+    {
+        using var project = Fixture(out var model, out var id);
+        string path = Package("staging", classic);
+        Save(classic, path, project, Options(), Token);
+        byte[] other = [1, 2, 3];
+        var options = Override(model, id, () => File.WriteAllBytes(path, other));
+        var error = Assert.Throws<SaveConcurrencyException>(() => Save(classic, path, project, options, Token));
+        Assert.Equal(SavePreflightOutcome.TargetModified, error.Outcome);
+        Assert.Equal(other, File.ReadAllBytes(path));
+        Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void CapturedFormatAndExtensionArePublicReadOnlyAndSurviveDisposal(bool classic)
     {
         using var project = Fixture(out _, out _);

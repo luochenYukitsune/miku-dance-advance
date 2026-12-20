@@ -32,7 +32,8 @@ public partial class EditorLightInspector
     }
     private void CommitGlobalInput(object? sender, RoutedEventArgs args)
     {
-        if (!refreshing && !committing && globalParameterEdit is null && recoveryRestoreDepth == 0) TryCommitGlobalSettings();
+        if (!refreshing && !committing && globalParameterEdit is null && recoveryRestoreDepth == 0 && !KeepWorkspaceDraft(args))
+            TryCommitGlobalSettings();
     }
     private bool TryReadGlobalSettings(out SceneLightingSettings? settings)
     {

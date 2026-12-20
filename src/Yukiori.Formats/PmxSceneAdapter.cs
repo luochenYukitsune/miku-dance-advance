@@ -20,7 +20,7 @@ public static class PmxSceneAdapter
         ArgumentNullException.ThrowIfNull(model);
         var result = new List<string>();
         var seen = new HashSet<int>();
-        void Add(int index) { if (index >= 0 && index < model.Textures.Count && seen.Add(index)) result.Add(model.Textures[index]); }
+        void Add(int index) { if (index >= 0 && index < model.Textures.Count && seen.Add(index) && !string.IsNullOrWhiteSpace(model.Textures[index])) result.Add(model.Textures[index]); }
         foreach (var m in model.Materials)
         {
             Add(m.TextureIndex);
@@ -53,6 +53,7 @@ public static class PmxSceneAdapter
         {
             if (index < 0 || index >= model.Textures.Count || pending.ContainsKey(index)) return;
             string token = model.Textures[index];
+            if (string.IsNullOrWhiteSpace(token)) return;
             var task = Task.Run(async () =>
             {
                 await budget.WaitAsync(cts.Token).ConfigureAwait(false);
@@ -150,9 +151,10 @@ public static class PmxSceneAdapter
             if (index == -1) return -1;
             if (index < 0 || index >= model.Textures.Count) throw new ArgumentException($"Invalid PMX {label} texture identity {index}.");
             if (cache.TryGetValue(index, out int existing)) return existing;
-            if (loadByIndex?.Invoke(index, model.Textures[index]) is not { } loaded)
+            string token = model.Textures[index];
+            if (string.IsNullOrWhiteSpace(token) || loadByIndex?.Invoke(index, token) is not { } loaded)
             {
-                diagnostics.Add($"PMX {label} texture '{model.Textures[index]}' not loaded; explicit modern fallback.");
+                diagnostics.Add($"PMX {label} texture '{token}' not loaded; explicit modern fallback.");
                 cache[index] = -1; return -1;
             }
             int mapped = textures.Count; textures.Add(loaded); cache[index] = mapped; return mapped;

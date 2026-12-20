@@ -36,8 +36,10 @@ public partial class EditorWindow : Window
     private (EditorPreviewCapabilities Capabilities, string RequestedAdapter, string? ObservedAdapter, int Width, int Height)? _overrideCachedCapabilities;
 
     public EditorWindow() : this(true) { }
-    public EditorWindow(bool persistPreferences) : this(persistPreferences, null) { }
+    public EditorWindow(bool persistPreferences) : this(persistPreferences, null, null) { }
     internal EditorWindow(bool persistPreferences, EditorPreferences? initialPreferences)
+        : this(persistPreferences, initialPreferences, null) { }
+    internal EditorWindow(bool persistPreferences, EditorPreferences? initialPreferences, string? workspaceLayoutPath)
     {
         _persistPreferences = persistPreferences;
         _recoveryEnabled = persistPreferences || initialPreferences is not null;
@@ -52,6 +54,7 @@ public partial class EditorWindow : Window
             if (args.Key is Key.Enter or Key.Space) { ActivateTrackLight(); args.Handled = true; }
         };
         InitializeAnimationDock();
+        InitializeWorkspaces(workspaceLayoutPath);
         this.FindControl<Expander>("MainLightSection")!.PropertyChanged += (_, args) =>
         {
             if (args.Property == Expander.IsExpandedProperty) RefreshLightingInspector();
@@ -71,6 +74,7 @@ public partial class EditorWindow : Window
         Closed += async (_, _) =>
         {
             CancelStartupPreviewMigrationProbe();
+            FlushWorkspaceLayoutSave(captureCurrent: true);
             var old = _shell;
             AttachShell(null);
             this.FindControl<EditorViewportHost>("SceneViewport")!.Dispose();
@@ -115,6 +119,7 @@ public partial class EditorWindow : Window
             _shell.PlayheadDiscontinuity -= InvalidateViewportPlayhead;
             _shell.SceneInspector.CameraPoseChanged -= PreviewCamera;
             _shell.SceneInspector.LightPoseChanged -= PreviewLight;
+            _shell.SceneInspector.SelfShadowPoseChanged -= PreviewSelfShadow;
             DetachLoadingState(_shell);
             _shell.AttachPluginService(null);
         }
@@ -129,7 +134,15 @@ public partial class EditorWindow : Window
         viewport.SnapshotProvider = null; viewport.FrameDecorator = null; viewport.PoseInputPending = null; viewport.PlaybackAdvance = null;
         viewport.MainLightViewport = null; viewport.LightController = null; viewport.BoneController = null;
         DetachCameraController(viewport);
-        if (shell is null || _shell is null) { _lightParentContextKey = null; RefreshDockedPluginPanelHost(); RefreshStyleRenderingHosts(); return; }
+        if (shell is null || _shell is null)
+        {
+            viewport.SetSelfShadowPose(null);
+            AttachWorkspaceShell(null);
+            _lightParentContextKey = null;
+            RefreshDockedPluginPanelHost();
+            RefreshStyleRenderingHosts();
+            return;
+        }
         shell.PluginPanels.ActiveDockedPanelContentInvalidated += OnDockedPluginPanelInvalidated;
         shell.StyleInspector.RenderingSectionsInvalidated += OnStyleRenderingSectionsInvalidated;
         shell.SceneInspector.PropertyChanged += OnDockSceneTrackChanged;
@@ -153,6 +166,7 @@ public partial class EditorWindow : Window
         _shell.PlayheadDiscontinuity += InvalidateViewportPlayhead;
         _shell.SceneInspector.CameraPoseChanged += PreviewCamera;
         _shell.SceneInspector.LightPoseChanged += PreviewLight;
+        _shell.SceneInspector.SelfShadowPoseChanged += PreviewSelfShadow;
         _shell.SceneInspector.ConfirmSceneOverwriteAsync = plan => EditorDialogs.ConfirmAsync(this, EditorLocalization.Text("覆盖场景关键帧"),
             EditorLocalization.Format("目标位置已有 {0} 个关键帧。覆盖后可以撤销。", plan.Conflicts.Count), "覆盖");
         _shell.ImportModelRequested = ImportModelAsync;
@@ -185,6 +199,7 @@ public partial class EditorWindow : Window
         if (Plugins is not null) _shell.AttachPluginService(Plugins);
         RefreshPluginUiSurfaces();
         RefreshStyleRenderingHosts();
+        AttachWorkspaceShell(_shell);
         ApplyTheme(_shell);
         RefreshViewport(this, EventArgs.Empty);
     }
@@ -197,7 +212,13 @@ public partial class EditorWindow : Window
         if (args.PropertyName is null or nameof(EditorShellViewModel.ActivityState)) RefreshActivityPresentation();
         if (args.PropertyName == nameof(EditorShellViewModel.ShowWorldGuides)) RefreshViewport(this, EventArgs.Empty);
         if (args.PropertyName == nameof(EditorShellViewModel.RightInspectorPageIndex)
-            && sender is EditorShellViewModel pageShell) OnInspectorPageChanged(pageShell);
+            && sender is EditorShellViewModel pageShell)
+        {
+            OnInspectorPageChanged(pageShell);
+            pageShell.RefreshWorkspaceModelSummary(refreshMaterials: false);
+        }
+        if (args.PropertyName == nameof(EditorShellViewModel.IsBusy))
+            _shell?.RefreshWorkspaceCommandStates();
         if (args.PropertyName == nameof(EditorShellViewModel.SceneSelectionIndex)) OnSceneSelectionIndexChanged();
         if (args.PropertyName == nameof(EditorShellViewModel.ViewportPickedLightId)) RefreshLightSelectionHandles();
         if (args.PropertyName is nameof(EditorShellViewModel.SceneSelectionIndex) or nameof(EditorShellViewModel.IsPlaying) or nameof(EditorShellViewModel.IsBusy)
@@ -261,6 +282,7 @@ public partial class EditorWindow : Window
         viewport.EmptyCamera = shell.Camera;
         viewport.ShowWorldGuides = shell.ShowWorldGuides;
         viewport.SetLightPose(shell.SceneInspector.HasLightDraft ? shell.SceneInspector.LightPose : null);
+        viewport.SetSelfShadowPose(shell.SceneInspector.HasSelfShadowDraft ? shell.SceneInspector.SelfShadowPose : null);
         if (_mappedRevision != shell.ContentRevision || _mappedBindingRevision != shell.RenderBindingRevision || !ReferenceEquals(_mappedSession, shell.Workspace.Session))
         {
             if (_mappedBindingRevision != shell.RenderBindingRevision || !ReferenceEquals(_mappedSession, shell.Workspace.Session))
@@ -301,6 +323,8 @@ public partial class EditorWindow : Window
         if (lightController?.SelectedLightId is null)
             this.FindControl<ToggleButton>("ViewportLightEnabled")!.IsChecked = pose.Color != System.Numerics.Vector3.Zero;
     }
+    private void PreviewSelfShadow(VmdSelfShadowPose pose) => this.FindControl<EditorViewportHost>("SceneViewport")!
+        .SetSelfShadowPose(_shell?.SceneInspector.HasSelfShadowDraft == true ? pose : null);
 
     private void ApplyPreferences(EditorPreferences preferences)
     {

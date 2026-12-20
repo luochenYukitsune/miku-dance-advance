@@ -6,6 +6,7 @@
 
 using System.Text.Json.Nodes;
 using Yukiori.Formats;
+using Yukiori.Physics;
 
 namespace Yukiori.Application;
 
@@ -13,6 +14,7 @@ public sealed partial class SceneProjectSession
 {
     internal PmaRetainedState? PmaRetention { get; set; }
     internal Guid? PmaProjectIdentity { get; set; }
+    internal PmaSaveTargets PmaTargets { get; } = new();
     internal SceneAnimationSession.SaveSnapshot PmaSnapshot() { RequireIdle(); return animation.CaptureSaveSnapshot(); }
     internal PmmDocument PmaExportRaw(PmmSessionExportOptions? options) { RequireIdle(); return PmmSessionExporter.Export(animation, ProjectPmmOutput(options)); }
     private PmmSessionExportOptions ProjectPmmOutput(PmmSessionExportOptions? options)
@@ -51,20 +53,21 @@ public sealed partial class SceneProjectSession
         // Both original and edited model spools belong to this configured, private PMA
         // stage. Do not create a second implicit cache at the system drive root.
         var limits = PortableModelAssets.Limits.FromPma(options.ValidationOptions) with { TemporaryDirectory = stage };
+        bool leaveMissing = options.LeaveMissingModelDependenciesEmpty;
         SceneAnimationProjectStore.SaveSnapshot(path, input.Composition, input.Lighting, input.Animation,
-            input.Settings, input.Media, new() { PortableLimits = limits }, token);
+            input.Settings, input.Media, new() { PortableLimits = limits, LeaveMissingModelDependenciesEmpty = leaveMissing }, token);
         var node = JsonNode.Parse(File.ReadAllText(path))!;
         var layout = node["layout"]!;
         var originals = layout["objects"]!.AsArray().ToDictionary(o => o!["id"]!.GetValue<Guid>(), o => o!["sourcePath"]!.GetValue<string>());
         var overrides = input.Animation.Motions.ToDictionary(m => m.ObjectId, m => m.Model);
         foreach (var pair in options.ModelOverrides) overrides[pair.Key] = pair.Value ?? throw new ArgumentException("PMX override cannot be null.");
-        using var portable = PortableModelAssets.Prepare(input.Composition.Objects, token, overrides, limits);
+        using var portable = PortableModelAssets.Prepare(input.Composition.Objects, token, overrides, limits, leaveMissing);
         portable.Publish(stage, token);
         layout["portableModels"] = new JsonArray(portable.Hashes.Select(hash => (JsonNode?)JsonValue.Create(hash)).ToArray());
         foreach (var item in layout["objects"]!.AsArray()) item!["sourcePath"] = portable.Paths[item["id"]!.GetValue<Guid>()];
         File.WriteAllText(path, node.ToJsonString());
         var retained = input.Retained?.Models.ToDictionary(m => m.ObjectId) ?? [];
-        var reloaded = PmaProjectStore.ReloadedOriginals(input.Retained, originals, token);
+        var reloaded = PmaProjectStore.ReloadedOriginals(input.Retained, originals, token, leaveMissing);
         var models = new List<PmaModelVersion>();
         foreach (var item in input.Composition.Objects)
         {
@@ -93,6 +96,6 @@ public sealed partial class SceneProjectSession
         var provider = new ProjectPhysicsProvider(physics);
         var prepared = SceneAnimationProjectStore.LoadPma(path, loadModel, provider, verification, token, accessoryPersistence);
         try { return new(prepared, provider, token); }
-        catch { prepared.Dispose(); throw; }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(prepared, error); throw; }
     }
 }

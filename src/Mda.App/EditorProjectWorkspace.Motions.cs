@@ -107,9 +107,9 @@ public sealed partial class EditorProjectWorkspace
             new() { AnsiCodePage = oldScene?.AnsiCodePage ?? 932 });
         if (replacements.Count == 0 && sceneAsset is null) return;
         bool clearCamera = sceneAsset is not null
-            && (cameraPose is not null || !EditorSceneInspectorViewModel.CameraTracksEqual(oldScene?.Motion.CameraKeyframes ?? [], sceneAsset.Motion.CameraKeyframes));
+            && (cameraPose is not null || !SceneTrackEquality.CameraTracksEqual(oldScene?.Motion.CameraKeyframes ?? [], sceneAsset.Motion.CameraKeyframes));
         bool clearLight = sceneAsset is not null
-            && (!EditorSceneInspectorViewModel.LightTracksEqual(oldScene?.Motion.LightKeyframes ?? [], sceneAsset.Motion.LightKeyframes)
+            && (!SceneTrackEquality.LightTracksEqual(oldScene?.Motion.LightKeyframes ?? [], sceneAsset.Motion.LightKeyframes)
                 || (HostBridge?.CaptureMainLightDraft() is { } ld
                     && sceneAsset.Motion.LightKeyframes.Any(k => k.Color == ld.Color && k.Direction == ld.Direction)));
         var applyClearSceneDrafts = (clearCamera || clearLight) && HostBridge is not null
@@ -203,21 +203,43 @@ public sealed partial class EditorProjectWorkspace
         });
     }
 
-    public void CommitSceneMotion(VmdMotion motion) => CommitSceneMotion(motion, 0, null);
+    private static readonly PmmCameraPose UnparentedCameraPose = new(Vector3.Zero, Vector3.Zero, 0, 30, true, ParentModelIndex: -1, ParentBoneIndex: -1);
+
+    public void CommitSceneMotion(VmdMotion motion) => CommitSceneMotion(motion, 0, null, clearCameraParent: false);
 
     public void CommitSceneMotion(VmdMotion motion, uint cameraFrame, PmmCameraPose? cameraPose)
+        => CommitSceneMotion(motion, cameraFrame, cameraPose, clearCameraParent: false);
+
+    internal void CommitSceneMotion(VmdMotion motion, uint cameraFrame, PmmCameraPose? cameraPose, bool clearCameraParent)
     {
         RequireNoActivePluginTransaction();
+        ArgumentNullException.ThrowIfNull(motion);
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         var old = session.CaptureAuthoredContent().SceneMotion;
-        var asset = SceneMotionAsset.FromMotion(motion, old?.Name ?? "scene.vmd",
-            new VmdWriteOptions { AnsiCodePage = old?.AnsiCodePage ?? 932 });
+        var asset = EditorProjectInterchange.HasSceneKeys(motion)
+            ? SceneMotionAsset.FromMotion(motion, old?.Name ?? "scene.vmd",
+                new VmdWriteOptions { AnsiCodePage = old?.AnsiCodePage ?? 932 })
+            : null;
+        bool clearedCameraTrack = old?.Motion.CameraKeyframes.Count > 0 && motion.CameraKeyframes.Count == 0;
+        bool clearedLightTrack = old?.Motion.LightKeyframes.Count > 0 && motion.LightKeyframes.Count == 0;
         Edit(edit =>
         {
             edit.SceneMotion = asset;
-            if (cameraPose is { } camera && edit.PmmControls is { } controls)
-                edit.PmmControls = controls.WithCameraParent(cameraFrame,
-                    RegisteredCamera(asset.Motion, cameraFrame, camera));
+            if (edit.PmmControls is not { } controls) return;
+            if (cameraPose is { } camera)
+                controls = controls.WithCameraParent(cameraFrame,
+                    RegisteredCamera(asset?.Motion, cameraFrame, camera));
+            else if (clearedCameraTrack)
+                controls = controls.WithoutCameraTrack();
+            else if (clearCameraParent)
+            {
+                controls = asset?.Motion.CameraKeyframes.Any(key => key.Frame == cameraFrame) == true
+                    ? controls.WithCameraParent(cameraFrame, RegisteredCamera(asset.Motion, cameraFrame, UnparentedCameraPose))
+                    : controls.WithoutCameraParent(cameraFrame);
+            }
+            if (clearedLightTrack)
+                controls = controls.WithoutLightTrack();
+            edit.PmmControls = controls;
         });
         PluginService?.EventBus.Publish(new AnimationChangedEvent(DateTimeOffset.UtcNow, DocumentId, null, "commit-scene-motion"));
     }

@@ -177,19 +177,26 @@ internal sealed class ExportDiagnosticSession : IDisposable
     internal void ReportEffectiveRequest(ExportRequest request) => Guard(() =>
     { metadata["effectiveQuality"] = request.Render.Quality; Append("effective-request", new { quality = request.Render.Quality }); });
 
+    // Detach the module list before file I/O. A lazy query over GetAssemblies keeps
+    // collectible plugins alive until the last file has been hashed.
+    internal static (string? Name, string? Version, string? Location)[] CaptureManagedModulePaths() =>
+        AppDomain.CurrentDomain.GetAssemblies()
+            .Select(assembly => (Assembly: assembly, Identity: assembly.GetName()))
+            .Where(module => module.Identity.Name is string name &&
+                (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal)))
+            .OrderBy(module => module.Identity.Name, StringComparer.Ordinal).Take(32)
+            .Select(module => (module.Identity.Name, module.Identity.Version?.ToString(),
+                module.Assembly.IsDynamic ? null : module.Assembly.Location)).ToArray();
+
     internal void CaptureFileIdentities() => Guard(() =>
     {
         if (identitiesCaptured) return;
         identitiesCaptured = true;
         string? projectPath = metadata.GetValueOrDefault("projectPath") as string;
         metadata["projectFile"] = FileIdentity(projectPath);
-        // Read actual loaded assemblies, not a source revision or a hardcoded product version.
-        metadata["modules"] = AppDomain.CurrentDomain.GetAssemblies()
-            .Where(assembly => assembly.GetName().Name is string name &&
-                (name.StartsWith("Mda.", StringComparison.Ordinal) || name.StartsWith("Yukiori.", StringComparison.Ordinal)))
-            .OrderBy(assembly => assembly.GetName().Name, StringComparer.Ordinal).Take(32)
-            .Select(assembly => new { name = assembly.GetName().Name, version = assembly.GetName().Version?.ToString(),
-                file = FileIdentity(assembly.IsDynamic ? null : assembly.Location) }).ToArray();
+        metadata["modules"] = CaptureManagedModulePaths()
+            .Select(module => new { name = module.Name, version = module.Version, file = FileIdentity(module.Location) })
+            .ToArray();
         Append("identities", new { projectFile = metadata["projectFile"], modules = metadata["modules"] });
         CaptureNativeModules("start");
     });

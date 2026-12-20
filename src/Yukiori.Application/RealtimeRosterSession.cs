@@ -11,7 +11,7 @@ using Yukiori.Physics;
 namespace Yukiori.Application;
 
 /// <summary>
-/// Experimental single-owner realtime world with one resident and at most one guest.
+/// Experimental single-owner realtime world with one resident and dynamic non-resident members.
 /// Serialize all calls, keep the supplied assets immutable and give this session exclusive
 /// ownership of a fresh rigid backend. There is no seek or replay across membership changes.
 /// Capture Current when preparing a command and submit that exact revision. Membership edits
@@ -33,7 +33,9 @@ public sealed partial class RealtimeRosterSession : IDisposable
     }
 
     private readonly SceneAnimationSession scene;
+    private readonly List<Member> members = [];
     private readonly List<Exception> worldCleanupFailures = [];
+    private IReadOnlyList<Member> membersSnapshot;
     private bool busy, disposed;
 
     public RealtimeRosterSession(RealtimeRosterActor resident,
@@ -45,13 +47,25 @@ public sealed partial class RealtimeRosterSession : IDisposable
         ValidateActor(resident);
         var (runtimeObject, actorMotion) = resident.ToRuntimePair();
         Resident = new(runtimeObject.Id);
+        members.Add(Resident);
+        membersSnapshot = Array.AsReadOnly(members.ToArray());
         scene = new([runtimeObject], [actorMotion], sharedPhysicsFactory, gravity, initialFrame,
             cancellationToken, worldCleanupFailures.Add)
             { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
     }
 
     public Member Resident { get; }
-    public Member? Guest { get; private set; }
+    public IReadOnlyList<Member> Members => membersSnapshot;
+    /// <summary>Compatibility accessor for a single non-resident member. Returns <see langword="null"/>
+    /// when only <see cref="Resident"/> is active, returns the lone guest when two members are active,
+    /// and throws <see cref="InvalidOperationException"/> when more than two members are active;
+    /// prefer <see cref="Members"/> for multi-actor rosters.</summary>
+    public Member? Guest => members.Count switch
+    {
+        1 => null,
+        2 => members[1],
+        _ => throw new InvalidOperationException("Guest is ambiguous when more than two roster members are active; inspect Members instead.")
+    };
     public Revision Current { get; private set; } = new();
     public bool IsCurrent(Revision source) => !disposed && !busy && !scene.IsFaulted && source == Current;
 
@@ -68,35 +82,40 @@ public sealed partial class RealtimeRosterSession : IDisposable
     public IReadOnlyList<Matrix4x4> GetBoneWorldMatrices(Member member) =>
         scene.GetBoneWorldMatrices(RequireMember(member));
 
-    /// <summary>Publish at the current scene time. The guest participates in the next full tick,
+    /// <summary>Publish at the current scene time. The new member participates in the next full tick,
     /// including any time already accumulated. Clear independent clocks before editing membership.</summary>
     public Member Join(Revision source, RealtimeRosterActor actor,
         CancellationToken cancellationToken = default)
         => JoinCore(source, () => actor, cancellationToken);
 
-    private Member JoinCore(Revision source, Func<RealtimeRosterActor> resolveActor,
+    internal Member JoinCore(Revision source, Func<RealtimeRosterActor> resolveActor,
         CancellationToken cancellationToken)
     {
+        Member? joined = null;
         Execute(source, cancellationToken, () =>
         {
-            if (Guest is not null) throw new InvalidOperationException("A guest is already present.");
             var actor = resolveActor();
             ValidateActor(actor);
             var (runtimeObject, actorMotion) = actor.ToRuntimePair();
             var next = new Member(runtimeObject.Id);
-            scene.JoinGuest(runtimeObject, actorMotion, cancellationToken);
-            Guest = next;
+            scene.JoinRosterActor(runtimeObject, actorMotion, cancellationToken);
+            members.Add(next);
+            membersSnapshot = Array.AsReadOnly(members.ToArray());
+            joined = next;
         });
-        return Guest!;
+        return joined!;
     }
 
-    /// <summary>Remove the current guest immediately, without advancing or resetting the world.</summary>
+    /// <summary>Remove a live non-resident member immediately, without advancing or resetting the world.</summary>
     public void Leave(Revision source, Member guest, CancellationToken cancellationToken = default) =>
         Execute(source, cancellationToken, () =>
         {
-            if (guest is null || guest != Guest) throw new InvalidOperationException("Expected the active guest.");
-            scene.LeaveGuest(cancellationToken);
-            Guest = null;
+            int index = FindMemberIndex(guest);
+            if (index <= 0)
+                throw new InvalidOperationException("Expected an active non-resident member.");
+            scene.LeaveRosterActor(guest.ObjectId, cancellationToken);
+            members.RemoveAt(index);
+            membersSnapshot = Array.AsReadOnly(members.ToArray());
         });
 
     public void Advance(Revision source, double elapsedSeconds, CancellationToken cancellationToken = default) =>
@@ -109,8 +128,8 @@ public sealed partial class RealtimeRosterSession : IDisposable
         CancellationToken cancellationToken = default) =>
         Execute(source, cancellationToken, () => scene.SetActorClock(RequireMember(member), speed, localFrame, cancellationToken));
 
-    /// <summary>Loop one live member's motion over [startFrame, endFrame) while both members
-    /// keep simulating. Omit localFrame to continue the same interval or begin at startFrame.
+    /// <summary>Loop one live member's motion over [startFrame, endFrame) while all active
+    /// members keep simulating. Omit localFrame to continue the same interval or begin at startFrame.
     /// Zero speed pauses the motion. Clear its clock before changing membership.</summary>
     public void SetActorLoop(Revision source, Member member, double startFrame, double endFrame, double speed,
         double? localFrame = null, CancellationToken cancellationToken = default) =>
@@ -142,9 +161,18 @@ public sealed partial class RealtimeRosterSession : IDisposable
         PhysicsMath.ValidateRigid(actor.World, nameof(actor));
     }
 
+    private int FindMemberIndex(Member? member)
+    {
+        if (member is null) return -1;
+        for (int i = 0; i < members.Count; i++)
+            if (ReferenceEquals(members[i], member))
+                return i;
+        return -1;
+    }
+
     private Guid RequireMember(Member member)
     {
-        if (member is null || (member != Resident && member != Guest))
+        if (FindMemberIndex(member) < 0)
             throw new InvalidOperationException("This member does not belong to the current roster.");
         return member.ObjectId;
     }

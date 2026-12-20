@@ -54,6 +54,32 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
         var removed = prepared.RemovedOptionalExtensions is not null
             ? new HashSet<string>(prepared.RemovedOptionalExtensions, StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
+        var removedResources = prepared.RemovedAdditionalResources is not null
+            ? new HashSet<string>(prepared.RemovedAdditionalResources, StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // When all material mappings are cleared (or the mapped model was deleted), explicitly omit any
+        // retained mapping index from the opened package so stale mappings cannot reappear or break reopen.
+        // Also omit any retained material-binding payloads not re-supplied by the active mappings so
+        // orphaned RGBA8 textures / seeds / metadata do not bloat the saved package or budget.
+        if (workspace.MaterialBindings.Count > 0)
+        {
+            removed.Remove(D3D12MaterialBindingPma.ExtensionName);
+        }
+        else
+        {
+            extensions.Remove(D3D12MaterialBindingPma.ExtensionName);
+            removed.Add(D3D12MaterialBindingPma.ExtensionName);
+        }
+        var activeResources = new HashSet<string>(prepared.AdditionalResources.Keys, StringComparer.OrdinalIgnoreCase);
+        foreach (string retainedPath in workspace.RetainedResourcePaths)
+        {
+            if (retainedPath.StartsWith(D3D12MaterialBindingPma.ResourcePrefix, StringComparison.OrdinalIgnoreCase)
+                && !activeResources.Contains(retainedPath))
+            {
+                removedResources.Add(retainedPath);
+            }
+        }
 
         const string autoAa = PmaProjectStore.AutomaticExportAaExtensionName;
         if (workspace.UsesAutomaticExportAaDefaults && !removed.Contains(autoAa)
@@ -120,7 +146,8 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
         return prepared with
         {
             OptionalExtensions = new ReadOnlyDictionary<string, JsonElement>(extensions),
-            RemovedOptionalExtensions = removed.Count == 0 ? null : removed
+            RemovedOptionalExtensions = removed.Count == 0 ? null : removed,
+            RemovedAdditionalResources = removedResources.Count == 0 ? null : removedResources
         };
     }
 

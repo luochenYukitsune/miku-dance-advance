@@ -23,7 +23,7 @@ public partial class EditorWindow
     }
 
     internal async Task<bool> CheckPoseDraftsAsync(bool preserveModelDrafts = false, bool preserveLoneLightDraft = false,
-        bool includeSelfShadowDraft = false)
+        bool includeSelfShadowDraft = false, Func<bool>? targetIsCurrent = null)
     {
         if (_shell is not { } shell) return false;
         if (Mda.App.Controls.EditorNumericUpDown.HasInvalidInputs(this))
@@ -35,7 +35,7 @@ public partial class EditorWindow
         shell.SynchronizePendingScrub();
         int answer = await EditorDialogs.ChooseAsync(this, Text("未登记姿态"), Text("当前工程有尚未登记的姿态。"),
             [Text("取消"), Text("放弃草稿"), Text("登记后继续")], primary: 2);
-        if (answer == 0) return false;
+        if (answer == 0 || targetIsCurrent?.Invoke() == false) return false;
         if (answer == 1)
         {
             if (!preserveModelDrafts) shell.Animation.InvalidateDrafts();
@@ -78,7 +78,8 @@ public partial class EditorWindow
             int conflicts = drafts.Sum(draft => draft.Plan.Conflicts.Count) + scenePlan.Conflicts.Count;
             if (conflicts != 0 && !await EditorDialogs.ConfirmAsync(this, Text("覆盖关键帧"),
                 Format("目标位置已有 {0} 个关键帧。覆盖后可以撤销。", conflicts), Text("覆盖"))) return false;
-            if (scenePoseRevision != shell.SceneInspector.PoseRevision || !ReferenceEquals(source, shell.Workspace.Session)
+            if (targetIsCurrent?.Invoke() == false || scenePoseRevision != shell.SceneInspector.PoseRevision
+                || !ReferenceEquals(source, shell.Workspace.Session)
                 || !ReferenceEquals(originalScene, source.CaptureAuthoredContent().SceneMotion)
                 || actors.Any(actor => !ReferenceEquals(actor.Motion, shell.Workspace.Motions.Single(item => item.ObjectId == actor.ObjectId).Motion))) return false;
             var motions = drafts.ToDictionary(draft => draft.ObjectId, draft => draft.CreateMotion(confirmOverwrite: true));
