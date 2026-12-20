@@ -203,6 +203,9 @@ public sealed partial class PmmProjectPlayback : IDisposable
         }
         Reset(ik,morphs);
     }
+    private double LocalElapsed(double elapsed, double localFrame)
+        => Math.Min(elapsed, Math.Max(0, (localFrame - CurrentFrame) / SceneAnimationSession.FramesPerSecond));
+
     private void Evaluate(double frame,double elapsed,bool reset,bool ik,bool morphs,bool saved)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
@@ -229,7 +232,6 @@ public sealed partial class PmmProjectPlayback : IDisposable
             }
             var controller=entry.Controller!;
             double local=saved?0:Math.Min(frame,controller.DurationFrames);
-            double prior=saved?0:Math.Min(CurrentFrame,controller.DurationFrames);
             var outside=new Dictionary<int,Matrix4x4>();
             foreach(var pair in bindings[id])
             {
@@ -258,7 +260,7 @@ public sealed partial class PmmProjectPlayback : IDisposable
             }
             // Freeze the local clock and solver at the tail, while still refreshing outside parents
             // and evaluation options. A zero-time Advance preserves physics history; Sample resets it.
-            double actorElapsed=saved?elapsed:Math.Min(elapsed,Math.Max(0,(local-prior)/SceneAnimationSession.FramesPerSecond));
+            double actorElapsed=saved?elapsed:LocalElapsed(elapsed,local);
             var pose = !reset ? controller.Advance(local, actorElapsed, ik, morphs)
                 : controller.PhysicsEnabled ? controller.ResetPhysicsAt(local, ik, morphs)
                 : controller.SampleAt(local, ik, morphs);
