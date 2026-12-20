@@ -304,6 +304,113 @@ public sealed class PmdIkAppendGoldenTests
     }
 
     [Fact]
+    public void ParentDelayedIkUpdatesItsAppendRecipientAndLaterControllers()
+    {
+        // The first solve rotates link A from +X to +Y. Its grant rotates the second
+        // goal via the reverse-index parent chain 7 -> 6 -> 1, so B must also reach +Y.
+        ModelBone[] bones =
+        [
+            new("goalA", -1, Vector3.UnitY) { Type = 2 },
+            new("goalB", 6, Vector3.UnitX) { Type = 2 },
+            new("linkA", -1, Vector3.Zero) { Type = 4 },
+            new("tipA", 2, Vector3.UnitX) { Type = 6 },
+            new("linkB", -1, Vector3.Zero) { Type = 4 },
+            new("tipB", 4, Vector3.UnitX) { Type = 6 },
+            new("bridge", 7, Vector3.Zero),
+            new("followA", -1, Vector3.Zero) { Type = 5, IkParent = 2 },
+            new("followB", -1, Vector3.Zero) { Type = 5, IkParent = 4 },
+        ];
+        PmdIkChain[] chains = [new(0, 3, 16, .5f, [2]), new(1, 5, 16, .5f, [4])];
+        var pmd = PmdReader.Read(new MemoryStream(PmdWriter.ToBytes(MinimalPmd(bones, chains))));
+        var converted = PmdPmxAdapter.Convert(pmd);
+        var pmx = PmxReader.Read(new MemoryStream(PmxWriter.ToBytes(converted)));
+        Assert.Equal([9, 12, 0, 0, 0, 0, 11, 10, 13], pmx.Bones.Select(b => b.DeformDepth));
+        var worlds = EvaluateByDeformOrder(pmx, animatedRotations: null);
+        AssertNear(Vector3.UnitY, worlds[5].Translation);
+        AssertNear(Vector3.UnitY, Vector3.TransformNormal(Vector3.UnitX, worlds[8]));
+
+        // A third solve has no parent constraint but must follow B in IK-list order.
+        var extended = MinimalPmd(
+            [.. bones, new("goalC", -1, -Vector3.UnitY) { Type = 2 },
+             new("linkC", -1, Vector3.Zero) { Type = 4 }, new("tipC", 10, Vector3.UnitX) { Type = 6 },
+             new("followC", -1, Vector3.Zero) { Type = 9, TailIndex = 10, IkParent = 50 }],
+            [.. chains, new(9, 11, 16, .5f, [10])]);
+        var result = PmdPmxAdapter.Convert(extended);
+        Assert.Equal(16, result.Bones[1].DeformDepth);
+        Assert.Equal(17, result.Bones[9].DeformDepth);
+        Assert.Equal(18, result.Bones[12].DeformDepth);
+    }
+
+    [Fact]
+    public void EarlierIkGrantCanFeedALaterLinkBeforeItsSolve()
+    {
+        ModelBone[] bones =
+        [
+            new("goalA", -1, Vector3.UnitY) { Type = 2 },
+            new("goalB", -1, Vector3.UnitY) { Type = 2 },
+            new("linkA", -1, Vector3.Zero) { Type = 4 },
+            new("tipA", 2, Vector3.UnitX) { Type = 6 },
+            new("linkB", 6, Vector3.Zero) { Type = 4 },
+            new("tipB", 4, Vector3.UnitX) { Type = 6 },
+            new("followA", -1, Vector3.Zero) { Type = 5, IkParent = 2 },
+        ];
+        PmdIkChain[] chains = [new(0, 3, 16, .5f, [2]), new(1, 5, 16, .5f, [4])];
+        var pmx = PmdPmxAdapter.Convert(MinimalPmd(bones, chains));
+
+        // A's +90 degree turn reaches B through its parent. The reversed 6 -> 4
+        // indices require another layer, and both link and tip must precede B.
+        Assert.Equal([7, 10, 0, 0, 9, 9, 8], pmx.Bones.Select(b => b.DeformDepth));
+        var worlds = EvaluateByDeformOrder(pmx, animatedRotations: null);
+        AssertNear(Vector3.UnitY, worlds[5].Translation);
+
+        // Reusing A's link after B must not move B's input behind the third solve.
+        // An independent consumer of the same link must wait for that final solve.
+        var shared = MinimalPmd(
+            [.. bones, new("goalC", -1, -Vector3.UnitY) { Type = 2 },
+             new("final", -1, Vector3.Zero) { Type = 5, IkParent = 2 }],
+            [.. chains, new(7, 3, 16, .5f, [2])]);
+        var repeated = PmdPmxAdapter.Convert(shared);
+        Assert.Equal([9, 12, 0, 0, 11, 11, 10, 13, 14], repeated.Bones.Select(b => b.DeformDepth));
+        var repeatedWorlds = EvaluateByDeformOrder(repeated, animatedRotations: null);
+        AssertNear(Vector3.UnitY, repeatedWorlds[5].Translation);
+        AssertNear(-Vector3.UnitY, Vector3.TransformNormal(Vector3.UnitX, repeatedWorlds[8]));
+    }
+
+    [Fact]
+    public void ConflictingParentGrantAndIkOrderAreRejected()
+    {
+        ModelBone[] bones =
+        [
+            new("goalA", 4, Vector3.UnitY) { Type = 2 },
+            new("goalB", -1, Vector3.UnitY) { Type = 2 },
+            new("link", -1, Vector3.Zero) { Type = 4 },
+            new("tip", 2, Vector3.UnitX) { Type = 6 },
+            new("afterB", -1, Vector3.Zero) { Type = 5, IkParent = 2 },
+        ];
+        // A must run before B, but A is parented to a grant that needs B's solve.
+        var impossible = MinimalPmd(bones, [new(0, 3, 16, .5f, [2]), new(1, 3, 16, .5f, [2])]);
+        Assert.Throws<InvalidDataException>(() => PmdPmxAdapter.Convert(impossible));
+    }
+
+    [Fact]
+    public void MaximumBoneCountAlternatingParentAndGrantChainIsStackSafe()
+    {
+        var bones = new ModelBone[ushort.MaxValue];
+        bones[^1] = new("root", -1, Vector3.Zero);
+        for (int i = bones.Length - 2; i >= 0; i--)
+            bones[i] = i % 2 == 0
+                ? new("child", i + 1, Vector3.Zero)
+                : new("grant", -1, Vector3.Zero) { Type = 5, IkParent = (ushort)(i + 1) };
+        var pmx = PmdPmxAdapter.Convert(MinimalPmd(bones, []));
+        // Every edge costs exactly one layer, including reverse-index parents.
+        Assert.Equal(bones.Length - 1, pmx.Bones[0].DeformDepth);
+        Assert.Equal(0, pmx.Bones[^1].DeformDepth);
+
+        bones[^1] = bones[^1] with { Parent = 0 };
+        Assert.Throws<InvalidDataException>(() => PmdPmxAdapter.Convert(MinimalPmd(bones, [])));
+    }
+
+    [Fact]
     public void BoundaryBoneIndicesZeroLastAndUnattachedRigidBodyAreMappedExactly()
     {
         // Exercises exact boundary indices: 0 (first), N-1 (last), and -1 (none/unattached).
