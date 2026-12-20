@@ -246,3 +246,11 @@ if ($LASTEXITCODE) { throw 'Invalid batch' }
 |single.stabilize|stabilizeTicks|单会话显式稳定 120 步，与 Seek 之间有姿态和顶点读取|
 
 构造、验证、推进、末次关闭与 JSON 输出均在计时区间外。各阶段单列，不相加替代工程回跳。跨版本对照保持输入、硬件、构建、预热和样本数一致，按同一路径严格串行 ABBA。这里不测冷启动、内部各子阶段独立耗时、分配、GC、GPU 或长跑。
+
+### 离线核算 CPU 窗口
+
+在 PowerShell 7 中运行 Test-CpuWindow.ps1 可查看合成输入和反例。Measure-CpuWindow.ps1 -Windows $windows 只读调用者给出的连续窗口，不启动进程、不查询设备。调用者先独立核对清单、进程身份、启动和退出，确认计数器覆盖同一处理器组、同一可用核数。每窗传 kind（idle 或 run）和共用的 left、right 端点。端点含 FILETIME 的 time、单调时钟 qpc 与频率 hz、有效处理器数 processors、GetSystemTimes 的 idle/kernel/user 及常驻采集与见证进程 runner/receiver。运行窗另传 driver、child 的独立终态。各进程用 pid、created、exited（存活为 0）、kernel、user，时间字段除单调时钟外均为整数 100 ns。
+
+整机容量为内核增量（已含空闲）加用户增量。用单调时长乘核数交叉核对，容量和墙钟相对单调时长的误差预算各 2%，用秒级窗口，过短或时基不一致返回 unknown。总忙仅供诊断。按进程自身 CPU 时间分别扣一次父、子全寿命及两辅助进程同窗增量。剩余包含共享服务、计数粒度和端点偏差，不能精确归因。出现重复、断链、缺项或负余额时整列未知，不补零。不得把子树汇总再当成父进程自身值。
+
+调用方须检查输出数量与每窗 state=accounted，另按事前约定分开比较空闲与运行窗口的剩余占比，同时检查供电、GPU、项目独占、工作量、首尾漂移与进程间重复性。核算成功本身不签发合格凭据。
