@@ -98,6 +98,64 @@ public sealed class OfflineFrameOverlapTests
         Assert.Equal(contexts[0], contexts[1]);
     }
 
+    [Theory]
+    [InlineData("same-request")]
+    [InlineData("different-token")]
+    [InlineData("simulation-fault")]
+    public async Task OverlappedCancellationKeepsTheEarlierFrameOnlyForTheSameRequest(string scenario)
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var solverFailure = new InvalidOperationException("solver failed");
+        var backend = new TrackingSharedBackend
+        {
+            OnAccess = operation =>
+            {
+                if (operation != nameof(TrackingSharedBackend.Step)) return;
+                cancel.Cancel();
+                if (scenario == "simulation-fault") throw solverFailure;
+            }
+        };
+        var model = SharedPhysicsFixture.Model();
+        var (layout, a, b) = SharedPhysicsFixture.Layout(model);
+        using var session = SharedPhysicsFixture.Session(layout, a, b, model, backend);
+        var plan = new OfflineFramePlan(4, 3, new(30), 0, 1);
+
+        // The first tick cancels the run. Keep capture 0 pending until the owner yields to drain it.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        OperationCanceledException? captureError = null;
+        CancellationToken runToken = default;
+        var run = OfflineFrameRunner.RunAsync(session, plan, async (_, token) =>
+        {
+            await release.Task.WaitAsync(Token);
+            runToken = token;
+            captureError = new OperationCanceledException(scenario == "different-token" ? new CancellationToken(true) : token);
+            throw captureError;
+        }, cancellationToken: cancel.Token, overlapCapture: true);
+        release.SetResult();
+
+        var failure = await Record.ExceptionAsync(() => run);
+        Assert.NotNull(failure);
+        Assert.NotNull(captureError);
+        Assert.True(runToken.IsCancellationRequested);
+        var context = Assert.IsType<OfflineFrameFailureContext>(failure.Data[OfflineFrameFailureContext.DataKey]);
+        Assert.Equal(0, context.CompletedFrames);
+        if (scenario == "same-request")
+        {
+            Assert.Same(captureError, failure);
+            Assert.Equal("capture", context.Phase);
+            Assert.Equal(plan.GetSample(0), context.Sample);
+            Assert.Equal(0, context.SimulationTicks);
+            Assert.Null(context.AttemptingSimulationTick);
+        }
+        else
+        {
+            Assert.Equal("simulation", context.Phase);
+            Assert.Equal(plan.GetSample(1), context.Sample);
+            if (scenario == "simulation-fault") Assert.Same(solverFailure, failure);
+            else Assert.Equal(runToken, Assert.IsAssignableFrom<OperationCanceledException>(failure).CancellationToken);
+        }
+    }
+
     [Fact]
     public async Task CancellationDuringAnOverlappedRunWaitsForTheCaptureAndStartsNoOther()
     {
