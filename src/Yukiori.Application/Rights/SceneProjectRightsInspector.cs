@@ -4,11 +4,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Security.Cryptography;
+using Yukiori.Formats;
 using Yukiori.Formats.Rights;
 
 namespace Yukiori.Application.Rights;
 
-internal readonly record struct ModelCredit(string Key, string Source, string Portable)
+internal readonly record struct ModelCredit(string Key, string Source, string Portable, string? LiveEdit = null)
 {
     // A regular private save keeps the original backup and its optional archive
     // even after replacement. A divergent edited version needs its own evidence.
@@ -122,6 +124,16 @@ public static class SceneProjectRightsInspector
                     ? saved : new(source, source, source);
                 sources.Add(path, credit);
             }
+            if (byId.TryGetValue(item.Id, out var binding) && IsEditedPmx(item, binding.Model, credit.Source))
+            {
+                string edited = PortableKey(item, binding.Model, cancellationToken);
+                if (edited != credit.Source && edited != PortableKey(item, null, cancellationToken))
+                {
+                    if (entries?.ContainsKey(edited) == true)
+                        throw new InvalidDataException("The edited model already has a separate archived credit.");
+                    credit = credit with { Key = edited, LiveEdit = edited };
+                }
+            }
             models.Add(item.Id, credit);
             var kind = item.Role switch
             {
@@ -129,7 +141,7 @@ public static class SceneProjectRightsInspector
                 ModelRole.Prop => RightsAssetKind.Accessory,
                 _ => RightsAssetKind.Model
             };
-            var metadata = byId.TryGetValue(item.Id, out var binding)
+            var metadata = binding is not null
                 ? AssetRightsMetadataReader.FromPmxModel(binding.Model)
                 : ReadHeader(item.SourcePath);
             var companions = scanCompanionReadmes && retained is null ? ReadCompanions(item.SourcePath, cancellationToken) : null;
@@ -149,6 +161,13 @@ public static class SceneProjectRightsInspector
             inputs.Add(new(key, RightsAssetKind.Media, AssetSourceFormat.Media, track.Asset.Name));
         }
 
+        // Aggregation is by digest. Reject independent owners before they can
+        // inherit a review or silently disappear together from the missing list.
+        var otherKeys = motions.Values.Concat(media.Values).ToHashSet(StringComparer.Ordinal);
+        if (scene is not null) otherKeys.Add(scene);
+        foreach (var group in models.Values.GroupBy(m => m.Key, StringComparer.Ordinal))
+            if (otherKeys.Contains(group.Key) || group.Distinct().Skip(1).Any())
+                throw new InvalidDataException("Different assets have the same model credit key.");
         var records = RightsCreditAggregator.Aggregate(inputs);
         if (entries is not null) records = PmaAssetRightsExtension.Restore(records, entries);
         return new(records, models.AsReadOnly(), motions.AsReadOnly(), media.AsReadOnly(), scene);
@@ -186,7 +205,10 @@ public static class SceneProjectRightsInspector
                     throw new InvalidDataException("One extracted model has conflicting original credits.");
                 model = originals[0];
             }
-            result.Add(Path.GetFullPath(group.Key, retained.Directory), entries is null ? model : model.ForArchive());
+            // A PMA can contain independently edited copies before it ever has a
+            // credit archive. Its validated edited bytes already identify the version
+            // that will reopen. The original portable backup belongs to the base model.
+            result.Add(Path.GetFullPath(group.Key, retained.Directory), model.ForArchive());
         }
         return result;
     }
@@ -201,6 +223,25 @@ public static class SceneProjectRightsInspector
         foreach (var version in models)
             yield return (version, new(keys[version.OriginalSourcePath], keys[version.EditedModelPath],
                 keys[version.OriginalModelPath]));
+    }
+
+    // Detect a live PMX edit without retaining a second model-sized byte array. If the
+    // bytes differ, compare the actual portable encodings used by StagePma as well.
+    private static bool IsEditedPmx(EditableSceneObject item, PmxModel model, string source)
+    {
+        if (!Path.GetExtension(item.SourcePath).Equals(".pmx", StringComparison.OrdinalIgnoreCase)) return false;
+        using var hash = SHA256.Create();
+        using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
+        PmxWriter.Write(stream, model, new() { MaxOutputBytes = PortableModelAssets.MaxFileBytes });
+        stream.FlushFinalBlock();
+        return Key(Convert.ToHexStringLower(hash.Hash!)) != source;
+    }
+
+    internal static string PortableKey(EditableSceneObject item, PmxModel? model, CancellationToken token)
+    {
+        using var capture = PortableModelAssets.Prepare([item], token,
+            model is null ? null : new Dictionary<Guid, PmxModel> { [item.Id] = model });
+        return Key(capture.Bundles.Single().Value.Files[Path.GetFileName(capture.Paths[item.Id])].Sha256);
     }
 
     private static string ModelKey(string path, CancellationToken token)

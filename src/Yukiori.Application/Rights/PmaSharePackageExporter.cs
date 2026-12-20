@@ -222,9 +222,14 @@ public static class PmaSharePackageExporter
         // Deny the model bytes under every reviewed representation, without denying
         // textures or motions independently required by a surviving model.
         var denied = new HashSet<string>(excluded, StringComparer.Ordinal);
+        var retainedSources = selected.Composition.Objects.Select(item => review.Models[item.Id].Source)
+            .ToHashSet(StringComparer.Ordinal);
         foreach (var model in review.Models.Values)
         {
             if (!excluded.Contains(model.Key)) continue;
+            // The live edit's own digest is already denied. Its unedited disk
+            // source may be the selected sibling's input, never the reverse.
+            if (model.LiveEdit is not null && retainedSources.Contains(model.Source)) continue;
             denied.Add(model.Source);
             denied.Add(model.Portable);
         }
@@ -249,12 +254,13 @@ public static class PmaSharePackageExporter
             var model = review.Models[item.Id];
             // Use the common credit only if the original will survive this save.
             // A lone newly added copy becomes its own raw backup.
-            string key = originals.Contains(model) ? model.ForArchive().Key : model.Source;
-            if (versions.TryGetValue(item.Id, out var version) && model.Source != version.Source)
+            string key = model.LiveEdit ?? (originals.Contains(model) ? model.ForArchive().Key : model.Source);
+            if (versions.TryGetValue(item.Id, out var version)
+                && (model.LiveEdit is not null || model.Source != version.Source))
             {
-                using var converted = PortableModelAssets.Prepare([item], token, overrides);
-                var file = converted.Bundles.Single().Value.Files[Path.GetFileName(converted.Paths[item.Id])];
-                var target = version with { Source = SceneProjectRightsInspector.KeyPrefix + file.Sha256 };
+                string edited = model.LiveEdit ?? SceneProjectRightsInspector.PortableKey(
+                    item, overrides.GetValueOrDefault(item.Id), token);
+                var target = version with { Source = edited };
                 key = target.ForArchive().Key;
             }
             Bind(keys, model.Key, key);
@@ -270,7 +276,7 @@ public static class PmaSharePackageExporter
         foreach (var item in selected.Composition.Objects)
         {
             var model = review.Models[item.Id];
-            Bind(keys, model.Key, model.Source);
+            Bind(keys, model.Key, model.LiveEdit ?? model.Source);
         }
         return Rebind(review.Records, keys).Select(record => record with
         {
