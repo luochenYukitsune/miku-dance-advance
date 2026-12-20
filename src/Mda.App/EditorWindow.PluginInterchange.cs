@@ -6,6 +6,7 @@
 
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using Yukiori.Formats.Interchange;
 using Yukiori.Plugins.Contracts;
 
 namespace Mda.App;
@@ -65,7 +66,7 @@ public partial class EditorWindow
         separator.IsVisible = importItem.IsVisible || exportItem.IsVisible;
     }
 
-    private async Task RunPluginImportAsync(IPluginAssetImporter importer)
+    internal async Task RunPluginImportAsync(IPluginAssetImporter importer)
     {
         if (_shell is not { IsBusy: false } shell)
             return;
@@ -84,10 +85,10 @@ public partial class EditorWindow
                     importer.ImporterId, "options", optionDefs, form.Values);
             }
 
-            if (!StorageProvider.CanOpen)
+            if (OpenFilePickerOverride is null && !StorageProvider.CanOpen)
                 return;
             var patterns = NormalizePluginFileExtensions(importer.FileExtensions);
-            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            var files = await PickOpenFilesAsync(new FilePickerOpenOptions
             {
                 Title = importer.DisplayName.Resolve(EditorLocalization.CurrentLanguage),
                 AllowMultiple = false,
@@ -95,22 +96,17 @@ public partial class EditorWindow
                     ? [new FilePickerFileType(importer.DisplayName.Resolve(EditorLocalization.CurrentLanguage)) { Patterns = patterns }]
                     : null
             });
-            string? sourcePath = null;
-            try { sourcePath = files.FirstOrDefault()?.TryGetLocalPath(); }
-            finally
-            {
-                foreach (var f in files)
-                    f.Dispose();
-            }
+            string? sourcePath = files.FirstOrDefault();
             if (string.IsNullOrWhiteSpace(sourcePath))
                 return;
 
             await ExecuteAsync(EditorLocalization.Text("Mda.Text.Plugins.Working"), async token =>
             {
-                var committed = await EditorPluginInterchangeService.ImportWithPluginAsync(
+                var committed = await EditorPluginInterchangeService.ImportWithPluginReviewAsync(
                     shell.Workspace,
                     importer,
                     sourcePath,
+                    ConfirmMeshImportAsync,
                     options: optionsData,
                     targetObjectId: shell.Browser.SelectedModel?.ObjectId,
                     targetPoseFrame: (uint)Math.Max(0, shell.CurrentFrame),
@@ -124,6 +120,26 @@ public partial class EditorWindow
         {
             await ShowErrorAsync(error);
         }
+    }
+
+    internal Task<bool> ConfirmMeshImportAsync(ConversionDiagnosticReport report)
+    {
+        var lines = new List<string>
+        {
+            EditorLocalization.Format("Mda.Text.MeshImport.Summary", report.ApproximatedCount, report.TruncatedCount, report.LostCount)
+        };
+        var changes = report.Entries.Where(e => e.Fidelity != ConversionFidelity.Preserved).ToArray();
+        int weights = changes.Where(e => e.Code == ConversionDiagnosticCodes.SkinningWeightsTruncated).Sum(e => e.AffectedCount);
+        int unused = changes.Where(e => e.Code == ConversionDiagnosticCodes.MaterialPartitionFallbackFirst).Sum(e => e.AffectedCount);
+        int physics = changes.Count(e => e.Category == ConversionDiagnosticCategory.Physics);
+        if (weights > 0)
+            lines.Add(EditorLocalization.Format("Mda.Text.MeshImport.Weights", weights));
+        if (unused > 0)
+            lines.Add(EditorLocalization.Format("Mda.Text.MeshImport.Partition", unused));
+        if (physics > 0)
+            lines.Add(EditorLocalization.Format("Mda.Text.MeshImport.Physics", physics));
+        lines.Add(EditorLocalization.Text("Mda.Text.MeshImport.Keep"));
+        return EditorDialogs.ConfirmAsync(this, "Mda.Text.MeshImport.Title", string.Join("\n", lines), "Mda.Text.MeshImport.Continue");
     }
 
     private async Task RunPluginExportAsync(IPluginAssetExporter exporter)

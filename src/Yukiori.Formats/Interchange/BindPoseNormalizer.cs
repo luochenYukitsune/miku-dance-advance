@@ -548,37 +548,42 @@ public static class BindPoseNormalizer
         foreach (HumanoidBoneId id in boneIds)
         {
             Quaternion rawSourceLocal = sourceLocalRotations.TryGetValue(id, out var q) ? q : Quaternion.Identity;
-            BoneBindPose srcBone = sourceBindPose.GetBoneOrDefault(id);
-            BoneBindPose tgtBone = targetBindPose.GetBoneOrDefault(id);
-            Quaternion srcParentBind = sourceBindPose.GetParentAnatomicalBindWorldRotation(id);
-            Quaternion tgtParentBind = targetBindPose.GetParentAnatomicalBindWorldRotation(id);
-
-            Quaternion srcLocal = coordinateTransform is null
-                ? rawSourceLocal
-                : coordinateTransform.TransformRotation(rawSourceLocal);
-            Quaternion srcBind = coordinateTransform is null
-                ? srcBone.AnatomicalBindWorldRotation
-                : coordinateTransform.TransformRotation(srcBone.AnatomicalBindWorldRotation);
-            Quaternion srcParent = coordinateTransform is null
-                ? srcParentBind
-                : coordinateTransform.TransformRotation(srcParentBind);
-            Quaternion srcFrame = coordinateTransform is null
-                ? srcBone.LocalFrameBindWorldRotation
-                : coordinateTransform.TransformRotation(srcBone.LocalFrameBindWorldRotation);
-
-            Quaternion retargeted = RetargetLocalRotation(
-                srcLocal,
-                srcBind,
-                srcParent,
-                tgtBone.AnatomicalBindWorldRotation,
-                tgtParentBind,
-                srcFrame,
-                tgtBone.LocalFrameBindWorldRotation);
-
-            result.Add(id, retargeted);
+            result.Add(id, RetargetBone(id, rawSourceLocal, sourceBindPose, targetBindPose, coordinateTransform));
         }
 
         return new ReadOnlyDictionary<HumanoidBoneId, Quaternion>(result);
+    }
+
+    internal static Quaternion RetargetBone(
+        HumanoidBoneId id, Quaternion rawSourceLocal, SkeletonBindPose sourceBindPose,
+        SkeletonBindPose targetBindPose, CoordinateSystemTransform? coordinateTransform)
+    {
+        BoneBindPose srcBone = sourceBindPose.GetBoneOrDefault(id);
+        BoneBindPose tgtBone = targetBindPose.GetBoneOrDefault(id);
+        Quaternion srcParentBind = sourceBindPose.GetParentAnatomicalBindWorldRotation(id);
+        Quaternion tgtParentBind = targetBindPose.GetParentAnatomicalBindWorldRotation(id);
+
+        Quaternion srcLocal = coordinateTransform is null
+            ? rawSourceLocal
+            : coordinateTransform.TransformRotation(rawSourceLocal);
+        Quaternion srcBind = coordinateTransform is null
+            ? srcBone.AnatomicalBindWorldRotation
+            : coordinateTransform.TransformRotation(srcBone.AnatomicalBindWorldRotation);
+        Quaternion srcParent = coordinateTransform is null
+            ? srcParentBind
+            : coordinateTransform.TransformRotation(srcParentBind);
+        Quaternion srcFrame = coordinateTransform is null
+            ? srcBone.LocalFrameBindWorldRotation
+            : coordinateTransform.TransformRotation(srcBone.LocalFrameBindWorldRotation);
+
+        return RetargetLocalRotation(
+            srcLocal,
+            srcBind,
+            srcParent,
+            tgtBone.AnatomicalBindWorldRotation,
+            tgtParentBind,
+            srcFrame,
+            tgtBone.LocalFrameBindWorldRotation);
     }
 
     /// <summary>

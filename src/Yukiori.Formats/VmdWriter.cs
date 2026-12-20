@@ -14,7 +14,7 @@ namespace Yukiori.Formats;
 /// <summary>Writes legacy VMD or VMD0002 without normalizing values, sorting records or owning the destination.</summary>
 public static class VmdWriter
 {
-    private const int MaxElementCount = 2_000_000;
+    internal const int MaxElementCount = 2_000_000;
     private const long MaxOutputBytes = 512L * 1024 * 1024;
 
     /// <summary>
