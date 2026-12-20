@@ -4,6 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Net.Sockets;
 using System.Text.Json;
 using Mda.App;
 using Mda.App.Commands;
@@ -242,12 +243,14 @@ public sealed partial class HostCommandIpcEndToEndTests
         Assert.Equal(3, host.Coordinator.EventStream.LatestSequence);
     }
 
-    public enum ReplyFault { Disconnect, CancelWait, Reconnect }
+    public enum ReplyFault { Disconnect, CancelWait, Reconnect, ReconnectTimeout, ReconnectSocket }
 
     [Theory]
     [InlineData(ReplyFault.Disconnect)]
     [InlineData(ReplyFault.CancelWait)]
     [InlineData(ReplyFault.Reconnect)]
+    [InlineData(ReplyFault.ReconnectTimeout)]
+    [InlineData(ReplyFault.ReconnectSocket)]
     public async Task Batch_InterruptedSecondReceiptKeepsIdentityAndNeverDuplicatesEdits(ReplyFault fault)
     {
         using var workspace = CreateWorkspace();
@@ -259,13 +262,26 @@ public sealed partial class HostCommandIpcEndToEndTests
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         InterruptReply? firstChannel = null;
         int connections = 0;
+        Exception? reconnectFailure = fault switch
+        {
+            ReplyFault.ReconnectTimeout => new TimeoutException("Reconnect timed out."),
+            ReplyFault.ReconnectSocket => new SocketException((int)SocketError.ConnectionRefused),
+            _ => null
+        };
         await using var client = new YukioriCommandClient(_ =>
         {
-            var channel = listener.ConnectClient();
-            return ValueTask.FromResult<ICommandTransportChannel>(++connections == 1
-                ? firstChannel = new InterruptReply(channel, fault == ReplyFault.CancelWait ? cancel : null)
-                : channel);
-        }, new YukioriCommandClientOptions { MaxIdempotentRetryAttempts = fault == ReplyFault.Reconnect ? 1 : 0 });
+            if (++connections == 1)
+            {
+                firstChannel = new InterruptReply(listener.ConnectClient(), fault == ReplyFault.CancelWait ? cancel : null);
+                return ValueTask.FromResult<ICommandTransportChannel>(firstChannel);
+            }
+            if (reconnectFailure is not null)
+                throw reconnectFailure;
+            return ValueTask.FromResult<ICommandTransportChannel>(listener.ConnectClient());
+        }, new YukioriCommandClientOptions
+        {
+            MaxIdempotentRetryAttempts = fault is ReplyFault.Disconnect or ReplyFault.CancelWait ? 0 : 1
+        });
         var doc = (await client.ConnectAsync(host.PrimarySessionToken, Ct)).DocumentId;
         var first = RenameItem(id, "B", "first", new(doc, 0));
         var second = RenameItem(id, "C", "second", new(doc, 1));
@@ -289,8 +305,12 @@ public sealed partial class HostCommandIpcEndToEndTests
         Assert.Equal("C", Assert.Single(workspace.Session!.Objects).Name);
         await using var observer = new YukioriCommandClient(listener.ConnectClient());
         await observer.ConnectAsync(host.PrimarySessionToken, Ct);
-        var committed = (await observer.GetReceiptAsync(second.CommandId, Ct)).Receipt!;
+        var lookup = await observer.GetReceiptAsync(second.CommandId, Ct);
+        Assert.True(lookup.Found);
+        var committed = lookup.Receipt!;
+        Assert.True(committed.Succeeded);
         Assert.Equal(new ProjectRevision(doc, 2), committed.Revision);
+        Assert.Equal(2, host.Coordinator.EventStream.LatestSequence);
         if (fault == ReplyFault.Reconnect)
         {
             Assert.Equal(2, connections);
@@ -302,10 +322,12 @@ public sealed partial class HostCommandIpcEndToEndTests
         }
         else
         {
-            Assert.Equal(1, connections);
+            Assert.Equal(reconnectFailure is null ? 1 : 2, connections);
             Assert.Equal(CommandBatchStatus.Indeterminate, results[1].Status);
             Assert.Null(results[1].Receipt);
-            if (fault == ReplyFault.CancelWait)
+            if (reconnectFailure is not null)
+                Assert.Same(reconnectFailure, results[1].Failure);
+            else if (fault == ReplyFault.CancelWait)
                 Assert.IsAssignableFrom<OperationCanceledException>(results[1].Failure);
             else
                 Assert.Equal(CommandWireErrorCodes.TransportClosed,
@@ -315,6 +337,7 @@ public sealed partial class HostCommandIpcEndToEndTests
         }
 
         var replay = await observer.SubmitBatchAsync([first, second], Ct);
+        Assert.Equal(2, host.Coordinator.EventStream.LatestSequence);
         Assert.Equal(results[0].Receipt!.WithReplayFlag(), replay[0].Receipt);
         Assert.Equal(committed.WithReplayFlag(), replay[1].Receipt);
         var changes = (await observer.ReplayEventsSinceAsync(0, cancellationToken: Ct)).Events;

@@ -101,9 +101,10 @@ public static class CommandBatch
             return new(item.CommandId, item.Target, CommandBatchStatus.Rejected, Failure: ex);
         }
         catch (Exception ex) when (ex is YukioriCommandClientException or OperationCanceledException
+            or TimeoutException or System.Net.Sockets.SocketException
             or IOException or InvalidOperationException or System.Text.Json.JsonException)
         {
-            // Frame limits can also be hit on the response path, after commit.
+            // A response frame limit or a failed reconnect can follow a committed command.
             return new(item.CommandId, item.Target, CommandBatchStatus.Indeterminate, Failure: ex);
         }
     }
