@@ -32,14 +32,14 @@ public sealed class LightingCommandHandler : IHostCommandDomainHandler
     public IReadOnlyList<HostCommandRegistration> GetRegistrations() =>
     [
         new(GetCommand, CommandDomainScopes.LightingRead, HandleGetAsync),
-        new(MainSetCommand, CommandDomainScopes.LightingWrite, HandleMainSetAsync),
-        new(SelfShadowSetCommand, CommandDomainScopes.LightingWrite, HandleSelfShadowSetAsync),
-        new(NativeAddCommand, CommandDomainScopes.LightingWrite, HandleNativeAddAsync),
-        new(NativeUpdateCommand, CommandDomainScopes.LightingWrite, HandleNativeUpdateAsync),
-        new(NativeRemoveCommand, CommandDomainScopes.LightingWrite, HandleNativeRemoveAsync),
-        new(GroupAddCommand, CommandDomainScopes.LightingWrite, HandleGroupAddAsync),
-        new(GroupRemoveCommand, CommandDomainScopes.LightingWrite, HandleGroupRemoveAsync),
-        new(SettingsSetCommand, CommandDomainScopes.LightingWrite, HandleSettingsSetAsync)
+        new(MainSetCommand, CommandDomainScopes.LightingWrite, HandleMainSetAsync) { PayloadType = typeof(MainLightPayload) },
+        new(SelfShadowSetCommand, CommandDomainScopes.LightingWrite, HandleSelfShadowSetAsync) { PayloadType = typeof(SelfShadowPayload) },
+        new(NativeAddCommand, CommandDomainScopes.LightingWrite, HandleNativeAddAsync) { PayloadType = typeof(NativeLightAddPayload) },
+        new(NativeUpdateCommand, CommandDomainScopes.LightingWrite, HandleNativeUpdateAsync) { PayloadType = typeof(NativeLightUpdatePayload) },
+        new(NativeRemoveCommand, CommandDomainScopes.LightingWrite, HandleNativeRemoveAsync) { PayloadType = typeof(LightIdPayload) },
+        new(GroupAddCommand, CommandDomainScopes.LightingWrite, HandleGroupAddAsync) { PayloadType = typeof(LightGroupAddPayload) },
+        new(GroupRemoveCommand, CommandDomainScopes.LightingWrite, HandleGroupRemoveAsync) { PayloadType = typeof(GroupIdPayload) },
+        new(SettingsSetCommand, CommandDomainScopes.LightingWrite, HandleSettingsSetAsync) { PayloadType = typeof(LightingSettingsPayload) }
     ];
 
     private static async ValueTask<CommandTargetOutcome> HandleGetAsync(

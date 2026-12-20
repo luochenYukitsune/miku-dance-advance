@@ -94,8 +94,8 @@ public sealed partial class EditorProjectWorkspace
         InvalidateWorkspaceSnapshot();
     }
 
-    internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope)
-        => pluginCoordinator.CreateScopedWorkspaceService(scope);
+    internal IWorkspaceService CreateScopedWorkspaceService(PluginServiceScope scope, Action? onSnapshot = null)
+        => pluginCoordinator.CreateScopedWorkspaceService(scope, onSnapshot);
 
     internal WorkspaceSelectionSummary CaptureSelectionSummary()
         => pluginCoordinator.CaptureSelectionSummary();
@@ -135,11 +135,12 @@ public sealed partial class EditorProjectWorkspace
     internal long HistoryVersion => history.Version;
     internal long TopUndoEntryId => history.TopUndoEntryId;
     internal long TopRedoEntryId => history.TopRedoEntryId;
-    internal void AttachActivePluginEditCommitObserver(Action<PluginEditCommitSnapshot> observer)
-        => pluginCoordinator.AttachActiveEditCommitObserver(observer);
+    internal void AttachActivePluginEditCommitObserver(object origin, Action<PluginEditCommitSnapshot> observer)
+        => pluginCoordinator.AttachActiveEditCommitObserver(origin, observer);
 
     internal Task<PluginEditRollbackStatus> TryRollbackCommittedPluginEditAsync(
         PluginEditRollbackCheckpoint checkpoint,
+        object origin,
         Guid expectedDocumentId,
         long expectedHistoryVersion,
         long expectedTopUndoEntryId,
@@ -147,6 +148,7 @@ public sealed partial class EditorProjectWorkspace
         CancellationToken cancellationToken = default)
         => pluginCoordinator.TryRollbackCommittedEditAsync(
             checkpoint,
+            origin,
             expectedDocumentId,
             expectedHistoryVersion,
             expectedTopUndoEntryId,

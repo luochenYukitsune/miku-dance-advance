@@ -285,6 +285,21 @@ public sealed class IsolatedPluginSession : IAsyncDisposable
         _stderr = new BoundedStderrBuffer(policy.MaxStderrBytes);
     }
 
+    internal static IsolatedPluginSession ForEntry(
+        PluginCatalogEntry entry, PluginHostInfo host, IsolatedPluginWorkerLaunchSpec launch,
+        PluginExecutionPolicy policy, Action<PluginLogEntry>? log,
+        Action<IsolatedPluginSession, string, int?> faulted) =>
+        new(entry.Id, entry.Directory, entry.Manifest!.Package.Digest, host,
+            entry.Manifest.Capabilities.ToArray(), launch, policy, log, faulted);
+
+    internal bool CanPublish => State == IsolatedPluginSessionState.Running && !ProxiesWithdrawn;
+
+    internal async Task<PluginOperationResult> StopAndDisposeAsync()
+    {
+        try { return await StopAsync(CancellationToken.None).ConfigureAwait(false); }
+        finally { await DisposeAsync().ConfigureAwait(false); }
+    }
+
     public string PluginId => _pluginId;
     public IsolatedPluginSessionState State => _stateMachine.Current;
     public int? WorkerProcessId => _workerProcessId;

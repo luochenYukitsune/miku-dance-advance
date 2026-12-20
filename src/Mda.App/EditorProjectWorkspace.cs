@@ -1044,8 +1044,26 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         NumberHistoryChanged?.Invoke();
     }
 
-    public bool Undo() => history.Undo();
-    public bool Redo() => history.Redo();
+    public bool Undo() => ReplayHistory(undoing: true);
+    public bool Redo() => ReplayHistory(undoing: false);
+
+    // Only a committed replay emits a workspace change. A failed or empty replay emits nothing.
+    internal (bool Undoing, object? Origin)? ActiveHistoryReplay { get; private set; }
+    internal object? ActiveEditOrigin => ActiveHistoryReplay?.Origin ?? pluginCoordinator.ActiveEditOrigin;
+
+    internal bool ReplayHistory(bool undoing, object? origin = null)
+    {
+        var previous = ActiveHistoryReplay;
+        ActiveHistoryReplay = (undoing, origin);
+        try
+        {
+            return undoing ? history.Undo() : history.Redo();
+        }
+        finally
+        {
+            ActiveHistoryReplay = previous;
+        }
+    }
 
     private sealed class HistoryHostAdapter(EditorProjectWorkspace workspace) : IWorkspaceHistoryHost
     {

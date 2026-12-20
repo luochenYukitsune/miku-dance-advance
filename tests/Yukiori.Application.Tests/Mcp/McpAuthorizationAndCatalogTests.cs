@@ -12,6 +12,26 @@ namespace Yukiori.Application.Tests.Mcp;
 
 public sealed class McpAuthorizationAndCatalogTests
 {
+    [Theory]
+    [InlineData("character")]
+    [InlineData("motion")]
+    [InlineData("camera")]
+    [InlineData("lighting")]
+    [InlineData("scene")]
+    public void HostDomainPresetsSeparateReadWriteAndExport(string domain)
+    {
+        var read = CommandScopeSet.Of(domain + ".read");
+        var write = CommandScopeSet.Of(domain + ".write");
+        Assert.True(McpAuthorizationPolicy.ReadOnly.CoversScopes(read));
+        Assert.False(McpAuthorizationPolicy.ReadOnly.CoversScopes(write));
+        Assert.True(McpAuthorizationPolicy.AssistedAuthoring.CoversScopes(read));
+        Assert.True(McpAuthorizationPolicy.AssistedAuthoring.CoversScopes(write));
+        Assert.True(McpScopes.FullControlSet.Covers(write));
+        Assert.False(McpAuthorizationPolicy.ReadOnly.CoversScopes(CommandScopeSet.Of("export.run")));
+        Assert.False(McpAuthorizationPolicy.AssistedAuthoring.CoversScopes(CommandScopeSet.Of("export.run")));
+        Assert.True(McpScopes.FullControlSet.Covers(CommandScopeSet.Of("export.run")));
+    }
+
     private static McpToolDescriptor CreateReadTool(string name = "scene.inspect") =>
         new(
             name,

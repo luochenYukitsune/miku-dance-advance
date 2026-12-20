@@ -16,22 +16,22 @@ namespace Mda.App.Commands;
 /// </summary>
 public static class CommandDomainScopes
 {
-    public const string CharacterRead = "character.read";
-    public const string CharacterWrite = "character.write";
+    public const string CharacterRead = CommandScopes.CharacterRead;
+    public const string CharacterWrite = CommandScopes.CharacterWrite;
 
-    public const string MotionRead = "motion.read";
-    public const string MotionWrite = "motion.write";
+    public const string MotionRead = CommandScopes.MotionRead;
+    public const string MotionWrite = CommandScopes.MotionWrite;
 
-    public const string CameraRead = "camera.read";
-    public const string CameraWrite = "camera.write";
+    public const string CameraRead = CommandScopes.CameraRead;
+    public const string CameraWrite = CommandScopes.CameraWrite;
 
-    public const string LightingRead = "lighting.read";
-    public const string LightingWrite = "lighting.write";
+    public const string LightingRead = CommandScopes.LightingRead;
+    public const string LightingWrite = CommandScopes.LightingWrite;
 
-    public const string SceneRead = "scene.read";
-    public const string SceneWrite = "scene.write";
+    public const string SceneRead = CommandScopes.SceneRead;
+    public const string SceneWrite = CommandScopes.SceneWrite;
 
-    public const string ExportRun = "export.run";
+    public const string ExportRun = CommandScopes.ExportRun;
 
     public static CommandScopeSet All { get; } = CommandScopeSet.Of(
         CharacterRead,

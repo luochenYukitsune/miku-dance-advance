@@ -45,6 +45,7 @@ public sealed class HostCommandIpcService : IAsyncDisposable
 {
     private readonly bool _ownsCoordinator;
     private EditorProjectWorkspace? _workspace;
+    private object? _editOrigin;
     private int _disposed;
 
     private HostCommandIpcService(
@@ -96,6 +97,7 @@ public sealed class HostCommandIpcService : IAsyncDisposable
         {
             var service = CreateBoundService(coordinator, listener, effective, hostAdapter);
             service._workspace = workspace;
+            service._editOrigin = hostAdapter.EditOrigin;
             workspace.Changed += service.OnWorkspaceChanged;
             return service;
         }
@@ -108,8 +110,23 @@ public sealed class HostCommandIpcService : IAsyncDisposable
 
     private void OnWorkspaceChanged(object? sender, EventArgs args)
     {
-        if (Server.IsRunning)
-            Server.RefreshHostDocument();
+        if (!Server.IsRunning || sender is not EditorProjectWorkspace workspace)
+            return;
+
+        Server.RefreshHostDocument();
+        // Save and document replacement use plain EventArgs. Command edits and their compensation
+        // already belong to the coordinator, even while their UI notifications are synchronous.
+        if (args is not EditorWorkspaceChangedEventArgs)
+            return;
+
+        var mutation = workspace.ActiveHistoryReplay?.Undoing switch
+        {
+            true => RevisionMutationKind.Undo,
+            false => RevisionMutationKind.Redo,
+            null => RevisionMutationKind.Apply
+        };
+        Server.RecordHostEdit(workspace.DocumentId.ToString("D"), mutation,
+            fromCommand: ReferenceEquals(workspace.ActiveEditOrigin, _editOrigin));
     }
 
     public static HostCommandIpcService CreateForAdapter(
