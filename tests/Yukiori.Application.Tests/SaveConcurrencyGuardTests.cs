@@ -74,8 +74,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
 
         SaveCommitResult first = guard.ExecuteGuardedSave(pathA, SaveOperationKind.SaveAs, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "version-1");
+            Publish(ctx, "version-1", Token);
         }, cancellationToken: Token);
 
         Assert.Null(first.PreviousToken);
@@ -84,8 +83,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
 
         SaveCommitResult second = guard.ExecuteGuardedSave(pathA, SaveOperationKind.Save, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "version-2-updated");
+            Publish(ctx, "version-2-updated", Token);
         }, cancellationToken: Token);
 
         Assert.Equal(first.CommittedToken, second.PreviousToken);
@@ -95,16 +93,14 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
 
         SaveCommitResult saveAsB = guard.ExecuteGuardedSave(pathB, SaveOperationKind.SaveAs, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "branch-b-v1");
+            Publish(ctx, "branch-b-v1", Token);
         }, cancellationToken: Token);
 
         Assert.Equal(Path.GetFullPath(pathB), saveAsB.CommittedToken.Path);
 
         SaveCommitResult saveBAgain = guard.ExecuteGuardedSave(pathB, SaveOperationKind.Save, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "branch-b-v2");
+            Publish(ctx, "branch-b-v2", Token);
         }, cancellationToken: Token);
 
         Assert.Equal("branch-b-v2", File.ReadAllText(pathB));
@@ -284,8 +280,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
         // Explicit Save As to a distinct path is allowed and cleanly transitions the guard away from the locked target.
         SaveCommitResult rescued = guard.ExecuteGuardedSave(safeCopyPath, SaveOperationKind.SaveAs, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "rescued-copy-v3");
+            Publish(ctx, "rescued-copy-v3", Token);
         }, cancellationToken: Token);
 
         Assert.Equal(UncertainSaveStatus.Clean, guard.UncertainState.Status);
@@ -329,8 +324,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
 
         guard.ExecuteGuardedSave(path, SaveOperationKind.Save, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "v3-after-review");
+            Publish(ctx, "v3-after-review", Token);
         }, cancellationToken: Token);
 
         Assert.Equal("v3-after-review", File.ReadAllText(path));
@@ -355,8 +349,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
 
         guard.ExecuteGuardedSave(path, SaveOperationKind.Save, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "v2-clean");
+            Publish(ctx, "v2-clean", Token);
         }, cancellationToken: Token);
 
         Assert.Equal("v2-clean", File.ReadAllText(path));
@@ -372,16 +365,17 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
 
         using (var lease = guard.BeginSave(path, SaveOperationKind.Save, cancellationToken: Token))
         {
-            File.WriteAllText(path, "v2-committed");
-            UncertainSaveState state = lease.RecordCommittedWithCleanupFailure(new IOException("temp delete failed"), Token);
+            byte[] bytes = Encoding.UTF8.GetBytes("v2-committed");
+            var evidence = new SaveTargetToken(path, bytes.Length, Convert.ToHexStringLower(SHA256.HashData(bytes)), DateTime.UtcNow);
+            File.WriteAllBytes(path, bytes);
+            UncertainSaveState state = lease.RecordCommittedWithCleanupFailure(new IOException("temp delete failed"), Token, evidence);
             Assert.Equal(UncertainSaveStatus.Clean, state.Status);
         }
 
         // Because the token refreshed to v2, the next save proceeds cleanly without false conflict.
         guard.ExecuteGuardedSave(path, SaveOperationKind.Save, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "v3-after-cleanup-warning");
+            Publish(ctx, "v3-after-cleanup-warning", Token);
         }, cancellationToken: Token);
         Assert.Equal("v3-after-cleanup-warning", File.ReadAllText(path));
 
@@ -506,8 +500,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
                     case "save-as-success":
                         committedTokenB = guard.ExecuteGuardedSave(pathB, SaveOperationKind.SaveAs, ctx =>
                         {
-                            ctx.MarkEnteringPublish(ct);
-                            File.WriteAllText(ctx.DestinationPath, "doc-b-committed");
+                            Publish(ctx, "doc-b-committed", ct);
                         }, cancellationToken: ct).CommittedToken;
                         break;
                     case "reset":
@@ -561,8 +554,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
         var verifiableError = Assert.Throws<PmaSaveCommittedException>(() =>
             guard.ExecuteGuardedSave(path, SaveOperationKind.Save, ctx =>
             {
-                ctx.MarkEnteringPublish(Token);
-                File.WriteAllText(ctx.DestinationPath, "v2-committed-on-disk");
+                Publish(ctx, "v2-committed-on-disk", Token);
                 throw CreatePmaSaveCommittedException(ctx.DestinationPath, new IOException("temp directory delete failed"));
             }, cancellationToken: Token));
 
@@ -577,8 +569,7 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
         // Subsequent save succeeds cleanly using the refreshed token.
         guard.ExecuteGuardedSave(path, SaveOperationKind.Save, ctx =>
         {
-            ctx.MarkEnteringPublish(Token);
-            File.WriteAllText(ctx.DestinationPath, "v3-clean-followup");
+            Publish(ctx, "v3-clean-followup", Token);
         }, cancellationToken: Token);
         Assert.Equal("v3-clean-followup", File.ReadAllText(path));
 
@@ -738,6 +729,67 @@ public sealed class SaveConcurrencyGuardTests : IDisposable
         Assert.Equal(UncertainSaveStatus.UncertainCommit, guard.UncertainState.Status);
         Assert.Equal(UncertainSaveStatus.UncertainCommit, error.UncertainState.Status);
         Assert.True(guard.UncertainState.BlocksPath(path));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void LaterWriterCannotBecomeTheVerifiedCommitOrBeOverwrittenByAutoSave(bool staged, bool cleanupFails)
+    {
+        string path = FilePath("later.pma");
+        File.WriteAllText(path, "O");
+        var guard = new SaveConcurrencyGuard();
+        var baseline = guard.TrackLoadedTarget(path, Token);
+        var failure = Record.Exception(() => guard.ExecuteGuardedSave(path, SaveOperationKind.Save, context =>
+        {
+            if (staged) Publish(context, "A", Token);
+            else
+            {
+                context.MarkEnteringPublish(Token);
+                File.WriteAllText(path, "A");
+            }
+            File.WriteAllText(path + ".other", "B");
+            File.Move(path + ".other", path, overwrite: true);
+            if (cleanupFails)
+                throw CreatePmaSaveCommittedException(path, new IOException("cleanup"));
+        }, cancellationToken: Token));
+
+        if (cleanupFails) Assert.IsType<PmaSaveCommittedException>(failure);
+        else Assert.IsType<SaveUncertainCommitException>(failure);
+        Assert.Equal(baseline, guard.CurrentToken);
+        Assert.Equal(UncertainSaveStatus.UncertainCommit, guard.UncertainState.Status);
+        Assert.Equal(SavePreflightOutcome.BlockedByUncertainCommit, Assert.Throws<SaveConcurrencyException>(() =>
+            guard.ExecuteGuardedSave(path, SaveOperationKind.AutoSave, c => Publish(c, "C", Token), cancellationToken: Token)).Outcome);
+        Assert.Equal("B", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void TwoGuardsRecheckUnderPublicationLockBeforeReplacingTheSameTarget()
+    {
+        string path = FilePath("two.pma");
+        File.WriteAllText(path, "O");
+        var first = new SaveConcurrencyGuard();
+        var second = new SaveConcurrencyGuard();
+        first.TrackLoadedTarget(path, Token);
+        second.TrackLoadedTarget(path, Token);
+        Assert.Throws<SaveConcurrencyException>(() =>
+            first.ExecuteGuardedSave(path, SaveOperationKind.Save, a =>
+            {
+                second.ExecuteGuardedSave(path, SaveOperationKind.Save, b => Publish(b, "B", Token), cancellationToken: Token);
+                Publish(a, "A", Token);
+            }, cancellationToken: Token));
+        Assert.Equal("B", File.ReadAllText(path));
+        Assert.Equal(UncertainSaveStatus.Clean, first.UncertainState.Status);
+    }
+
+    private static void Publish(SaveExecutionContext context, string text, CancellationToken token)
+    {
+        string temporary = context.DestinationPath + "." + Guid.NewGuid().ToString("N");
+        File.WriteAllText(temporary, text);
+        try { context.PublishFile(temporary, token); }
+        finally { File.Delete(temporary); }
     }
 
     private string FilePath(string name) => Path.Combine(directory, name);

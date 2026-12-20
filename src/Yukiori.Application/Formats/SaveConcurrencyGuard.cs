@@ -363,6 +363,7 @@ public sealed class SaveExecutionContext
 {
     private readonly Func<CancellationToken, SavePreflightResult> recheckBeforePublish;
     private int enteredPublish;
+    internal SaveTargetToken? PublishedToken { get; private set; }
 
     public string DestinationPath { get; }
     public SaveOperationKind OperationKind { get; }
@@ -378,7 +379,43 @@ public sealed class SaveExecutionContext
         this.recheckBeforePublish = recheckBeforePublish;
     }
 
-    /// <summary>Re-verifies optimistic concurrency immediately before atomic publication and marks the operation
+    /// <summary>Publishes a completed sibling file and binds the result to its pre-move bytes.
+    /// Cooperating writers serialize the last check and replacement for this destination.</summary>
+    public void PublishFile(string stagedPath, CancellationToken cancellationToken = default)
+    {
+        string source = SaveConcurrencyGuard.NormalizePath(stagedPath);
+        if (SaveConcurrencyGuard.PathsEqual(source, DestinationPath) ||
+            !SaveConcurrencyGuard.PathsEqual(Path.GetDirectoryName(source)!, Path.GetDirectoryName(DestinationPath)!))
+            throw new ArgumentException("Publication requires a distinct file in the destination directory.", nameof(stagedPath));
+        if (HasEnteredPublish)
+            throw new InvalidOperationException("The publication boundary has already been entered.");
+
+        using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        DateTime writeUtc = File.GetLastWriteTimeUtc(input.SafeFileHandle);
+        var fingerprint = AssetContentHasher.Compute(input, AssetHashOptions.UnboundedStream, cancellationToken);
+        var proposed = new SaveTargetToken(DestinationPath, fingerprint.Length, fingerprint.Digest, writeUtc);
+
+        string key = OperatingSystem.IsWindows() ? DestinationPath.ToUpperInvariant() : DestinationPath;
+        string name = "Yukiori.Save." + AssetContentHasher.Compute(System.Text.Encoding.UTF8.GetBytes(key)).Digest;
+        using var mutex = new Mutex(false, name);
+        bool owned;
+        try { owned = mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { owned = true; }
+        if (!owned)
+            throw new SaveConcurrencyException(SavePreflightResult.Reject(SavePreflightOutcome.SaveAlreadyInProgress,
+                DestinationPath, ExpectedToken, null, "Another writer is publishing to this destination."));
+        try
+        {
+            MarkEnteringPublish(cancellationToken);
+            File.Move(source, DestinationPath, overwrite: ExpectedToken.Exists);
+            PublishedToken = proposed;
+        }
+        finally { mutex.ReleaseMutex(); }
+    }
+
+    /// <summary>For custom publication, rechecks the target but supplies no evidence of the bytes written.
+    /// Use <see cref="PublishFile"/> for a verified commit. A bare mark leaves the result uncertain.
+    /// Re-verifies optimistic concurrency immediately before atomic publication and marks the operation
     /// as entering the publish boundary. Exceptions thrown after this call trigger <see cref="UncertainSaveStatus.UncertainCommit"/>
     /// unless classified as <see cref="PmaSaveCommittedException"/>.</summary>
     public void MarkEnteringPublish(CancellationToken cancellationToken = default)
@@ -436,13 +473,20 @@ public sealed class SaveGuardLease : IDisposable
     /// <summary>Records that atomic publication succeeded while post-commit cleanup failed. Refreshes the tracked token
     /// when the committed file is verifiable; otherwise escalates to <see cref="UncertainSaveStatus.UncertainCommit"/>.</summary>
     public UncertainSaveState RecordCommittedWithCleanupFailure(Exception cleanupException,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, SaveTargetToken? postCommitToken = null)
     {
         ArgumentNullException.ThrowIfNull(cleanupException);
         EnsureActive();
-        var state = guard.CompleteLeaseWithCleanupFailure(leaseId, DestinationPath, ExpectedToken, cleanupException, cancellationToken);
-        Volatile.Write(ref completed, 1);
-        return state;
+        try
+        {
+            CompleteCommit(postCommitToken, cancellationToken);
+            return UncertainSaveState.Clean;
+        }
+        catch (SaveUncertainCommitException exception)
+        {
+            Volatile.Write(ref completed, 1);
+            return exception.UncertainState;
+        }
     }
 
     /// <summary>Transitions the guard into <see cref="UncertainSaveStatus.UncertainCommit"/>, locking automatic overwrites.</summary>
@@ -628,11 +672,7 @@ public sealed class SaveConcurrencyGuard
         }
         catch (PmaSaveCommittedException committedException)
         {
-            lease.RecordCommittedWithCleanupFailure(committedException, CancellationToken.None);
-            throw;
-        }
-        catch (SaveConcurrencyException)
-        {
+            lease.RecordCommittedWithCleanupFailure(committedException, CancellationToken.None, context.PublishedToken);
             throw;
         }
         catch (Exception exception) when (context.HasEnteredPublish)
@@ -642,7 +682,7 @@ public sealed class SaveConcurrencyGuard
             throw new SaveUncertainCommitException(uncertain, exception);
         }
 
-        return lease.CompleteCommit(postCommitToken: null, cancellationToken: CancellationToken.None);
+        return lease.CompleteCommit(context.PublishedToken, CancellationToken.None);
     }
 
     /// <summary>Records an uncertain commit outside of an active lease (for example, when recovering from an interrupted host save).</summary>
@@ -716,33 +756,25 @@ public sealed class SaveConcurrencyGuard
     {
         lock (gate) EnsureActiveLeaseLocked(leaseId);
 
-        SaveTargetToken committed;
-        if (postCommitToken is not null)
-        {
-            if (!PathsEqual(postCommitToken.Path, destinationPath))
-                throw new ArgumentException("Post-commit token path must match the save destination.", nameof(postCommitToken));
-            if (!postCommitToken.Exists)
-                throw new ArgumentException("Post-commit token must represent an existing committed file.", nameof(postCommitToken));
-            committed = postCommitToken;
-        }
-        else
-        {
-            SaveTargetToken? captured;
-            try { captured = SaveTargetToken.Capture(destinationPath, hashReader, cancellationToken); }
-            catch (Exception exception)
-            {
-                UncertainSaveState uncertain = CompleteLeaseUncertain(leaseId, destinationPath, prePublishToken,
-                    $"Post-commit verification failed ({exception.GetType().Name}).", exception, CancellationToken.None);
-                throw new SaveUncertainCommitException(uncertain, exception);
-            }
+        if (postCommitToken is not null && (!PathsEqual(postCommitToken.Path, destinationPath) || !postCommitToken.Exists))
+            throw new ArgumentException("Commit evidence must describe an existing file at the destination.", nameof(postCommitToken));
 
-            if (!captured.Exists)
-            {
-                UncertainSaveState uncertain = CompleteLeaseUncertain(leaseId, destinationPath, prePublishToken,
-                    "Post-commit verification did not find the published file at the destination.", null, CancellationToken.None);
-                throw new SaveUncertainCommitException(uncertain);
-            }
-            committed = captured;
+        SaveTargetToken committed;
+        try
+        {
+            committed = SaveTargetToken.Capture(destinationPath, hashReader, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            var uncertain = CompleteLeaseUncertain(leaseId, destinationPath, prePublishToken,
+                $"Post-commit verification failed ({exception.GetType().Name}).", exception, CancellationToken.None);
+            throw new SaveUncertainCommitException(uncertain, exception);
+        }
+        if (postCommitToken is null || !postCommitToken.CompareTo(committed).IsAllowed)
+        {
+            var uncertain = CompleteLeaseUncertain(leaseId, destinationPath, prePublishToken,
+                "Cannot verify the destination against the staged content.", null, CancellationToken.None);
+            throw new SaveUncertainCommitException(uncertain);
         }
 
         lock (gate)
@@ -753,29 +785,6 @@ public sealed class SaveConcurrencyGuard
             uncertainState = UncertainSaveState.Clean;
             activeLeaseId = 0;
             return new SaveCommitResult(committed, previous);
-        }
-    }
-
-    internal UncertainSaveState CompleteLeaseWithCleanupFailure(long leaseId, string destinationPath,
-        SaveTargetToken prePublishToken, Exception cleanupException, CancellationToken cancellationToken)
-    {
-        lock (gate) EnsureActiveLeaseLocked(leaseId);
-        SaveTargetToken? observed = TryCaptureBestEffort(destinationPath, cancellationToken);
-        lock (gate)
-        {
-            EnsureActiveLeaseLocked(leaseId);
-            activeLeaseId = 0;
-            if (observed is { Exists: true })
-            {
-                currentToken = observed;
-                uncertainState = UncertainSaveState.Clean;
-                return uncertainState;
-            }
-
-            uncertainState = UncertainSaveState.CreateUncertain(destinationPath,
-                $"Commit reported cleanup failure ({cleanupException.GetType().Name}), and the committed file could not be verified.",
-                GetUtcNow(), prePublishToken, observed);
-            return uncertainState;
         }
     }
 
