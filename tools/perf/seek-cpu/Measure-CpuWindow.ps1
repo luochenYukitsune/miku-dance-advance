@@ -32,6 +32,9 @@ function Get-Delta($a, $b) {
 try {
     $fields = @('time','qpc','hz','processors','idle','kernel','user')
     $last = $null
+    $ranges = @{}
+    $maxSpanPoints = 10
+    $withinSpan = $true
     $results = foreach ($w in $Windows) {
         $a, $b = $w.left, $w.right
         foreach ($p in $a, $b) {
@@ -71,12 +74,20 @@ try {
 
         $other = $busy - $driver - $child - $runner - $receiver
         if ($other -lt 0) { throw 'CPU overdraw' }
+        # Running and idle windows keep separate ranges. A later reading cannot cure a failed prefix.
+        $pct = 100 * $other / $capacity
+        if (!$ranges.ContainsKey($w.kind)) { $ranges[$w.kind] = @{low=$pct; high=$pct} }
+        $range = $ranges[$w.kind]
+        $range.low = [Math]::Min($range.low, $pct)
+        $range.high = [Math]::Max($range.high, $pct)
+        $span = $range.high - $range.low
+        $withinSpan = $withinSpan -and $span -le $maxSpanPoints
         $last = $b
         [pscustomobject]@{
             state='accounted'; kind=$w.kind; elapsed=$elapsed; capacitySeconds=$capacity/1e7
             totalPct=100*$busy/$capacity; childSeconds=$child/1e7; driverSeconds=$driver/1e7
             runnerSeconds=$runner/1e7; receiverSeconds=$receiver/1e7; helperSeconds=($runner+$receiver)/1e7
-            residualPct=100*$other/$capacity
+            residualPct=$pct; spanPoints=$span; withinSpan=$withinSpan
         }
     }
     $results

@@ -49,6 +49,38 @@ foreach ($case in $bad.Keys) {
     $w = Example
     . $bad[$case]
     $result = & $measure -Windows $w
-    if ($result.Count -ne 1 -or $result.state -ne 'unknown' -or $null -ne $result.residualPct) { throw $case }
+    if ($result.Count -ne 1 -or $result.state -ne 'unknown' -or $null -ne $result.residualPct -or $null -ne $result.withinSpan) { throw $case }
 }
-@{passed=1+$bad.Count; failed=0; skipped=0; rejected=@($bad.Keys)} | ConvertTo-Json -Compress
+
+# Percentages are residual, after removing both helpers and (for run windows) both processes.
+function Assert-Span($name, $series, $expected) {
+    $prev = Point 0
+    $n = 0
+    $inputs = foreach ($sample in $series) {
+        $next = Point (++$n)
+        $row = @{left=$prev; right=$next; kind=$sample.kind}
+        $spent = 2000000
+        if ($sample.kind -eq 'run') {
+            $row.driver = Worker 3 ($prev.time+1) 1000000 ($next.time-1)
+            $row.child = Worker 4 ($prev.time+2) 3000000 ($next.time-2)
+            $spent += 4000000
+        }
+        $next.idle = $prev.idle + 40000000 - $spent - [long]($sample.pct * 400000)
+        $row
+        $prev = $next
+    }
+    $actual = @(& $measure -Windows $inputs)
+    if ($actual.Count -ne $series.Count -or $actual[-1].withinSpan -isnot [bool] -or
+        $actual[-1].withinSpan -ne $expected) { throw $name }
+}
+$lo = @{kind='idle';pct=15.50}
+$hi = @{kind='idle';pct=23.87}
+$run = @{kind='run';pct=42}
+Assert-Span 'quiet pair' @($lo,$hi) $true
+Assert-Span 'inclusive limit' @($lo,@{kind='idle';pct=25.5}) $true
+Assert-Span 'over limit' @($lo,@{kind='idle';pct=25.5001}) $false
+Assert-Span 'separate classes' @($lo,$run,$hi) $true
+Assert-Span 'run spread' @($lo,$run,$hi,@{kind='run';pct=31.99}) $false
+Assert-Span 'post run' @(@{kind='idle';pct=13.74},@{kind='idle';pct=6.44},$run,@{kind='idle';pct=24.87}) $false
+Assert-Span 'full prefix' @($lo,$run,$hi,@{kind='run';pct=32.01},@{kind='idle';pct=26}) $false
+@{passed=8+$bad.Count; failed=0; skipped=0; rejected=@($bad.Keys)} | ConvertTo-Json -Compress
