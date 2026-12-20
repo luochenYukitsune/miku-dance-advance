@@ -265,6 +265,111 @@ public sealed class PmmIndependentControlsTests
             playback.Frame.Surface.Snapshot.Vertices[3].Position);
     }
 
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(true, false, 0)]
+    [InlineData(false, false, 3)]
+    [InlineData(true, false, 3)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, true, 0)]
+    public void CrossingShortEndConsumesOnlyCompleteLocalTicks(bool gravityKey, bool switches, int priorSteps)
+    {
+        // Switching from the saved pose to the timeline can recreate the pair of worlds.
+        var worlds = new List<TrackingSharedBackend>();
+        TrackingSharedBackend CreateWorld()
+        {
+            var world = new TrackingSharedBackend { Gravity = new(0, -225, 0) };
+            worlds.Add(world);
+            return world;
+        }
+        using var playback = PmmSharedPhysicsTests.Playback(new(), switches, shortEnd: 8,
+            gravity: TailGravity(gravityKey), sharedPhysicsWorld: false, factory: CreateWorld);
+        const double tick = CharacterPhysicsSession.FixedStepSeconds;
+        if (switches)
+        {
+            playback.Seek(0);
+            playback.Advance(1, 4 * tick);
+            Assert.True(worlds[^2].Bodies[0].Kinematic);
+            playback.Advance(2, 4 * tick);
+            Assert.False(worlds[^2].Bodies[0].Kinematic);
+        }
+
+        playback.Seek(priorSteps == 0 ? 7.875 : 7);
+        if (priorSteps != 0) playback.Advance(7.875, priorSteps * tick);
+        CheckDrop(0, priorSteps);
+        playback.Advance(8.125, tick);
+        CheckDrop(0, priorSteps);
+        CheckDrop(1, priorSteps + 1);
+        Assert.Equal(1, playback.PhysicsLastStepCount);
+        playback.Advance(8.375, tick);
+        CheckDrop(0, priorSteps);
+        CheckDrop(1, priorSteps + 2);
+        // Controlled worlds still update frozen kinematic targets. Only the long actor falls.
+        Assert.Equal(gravityKey || switches ? 2 : 1, playback.PhysicsLastStepCount);
+
+        void CheckDrop(int actor, int steps)
+        {
+            // The sphere starts two units above the root. Gravity adds -1/64 per tick to displacement.
+            float y = -steps * (steps + 1) / 128f;
+            Assert.Equal(2 + y, worlds[worlds.Count - 2 + actor].GetBodyWorldTransform(0).M42);
+            Assert.Equal(y, playback.GetBoneWorldTransform(actor, 0).M42);
+            Assert.Equal(y, playback.Frame.Surface.Snapshot.Vertices[3 * actor].Position.Y);
+        }
+    }
+
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(8.125, false)]
+    [InlineData(8, true)]
+    [InlineData(8.125, true)]
+    public void LastFullTickIncludesAnyPendingFractionAndUsesTheGravityKey(double target, bool split)
+    {
+        var worlds = Worlds();
+        using var playback = Playback(worlds, shortEnd: 8, gravity: TailGravity(true, Vector3.UnitX));
+        const double tick = CharacterPhysicsSession.FixedStepSeconds;
+        playback.Seek(7.75);
+        if (split)
+        {
+            playback.Advance(7.875, tick / 2);
+            Assert.Equal(Vector3.Zero, playback.GetBoneWorldTransform(0, 0).Translation);
+        }
+        playback.Advance(target, tick);
+        // The backend integrates in float, including the conversion of 1/120 before both multiplications.
+        var expected = new Vector3(225f * (float)tick * (float)tick, 0, 0);
+        Assert.Equal(expected, playback.GetBoneWorldTransform(0, 0).Translation);
+        Assert.Equal(expected, playback.Frame.Surface.Snapshot.Vertices[0].Position);
+        Assert.Equal(expected + 2 * Vector3.UnitY, worlds[0].GetBodyWorldTransform(0).Translation);
+        playback.Advance(target + .25, tick);
+        Assert.Equal(expected, playback.GetBoneWorldTransform(0, 0).Translation);
+        Assert.Equal(3 * expected, playback.GetBoneWorldTransform(1, 0).Translation);
+    }
+
+    [Fact]
+    public void CrossingEndInOneAdvanceOnlyClipsTheShortWorldAndKeepsTheGravityChange()
+    {
+        var worlds = Worlds();
+        using var playback = Playback(worlds, shortEnd: 8, gravity: TailGravity(true, Vector3.UnitX));
+        playback.Seek(7.375);
+        playback.Advance(8.125, 3 * CharacterPhysicsSession.FixedStepSeconds);
+        Assert.Equal(2, worlds[0].Steps);
+        Assert.Equal(3, worlds[1].Steps);
+        Assert.Equal(5, playback.PhysicsLastStepCount);
+        Assert.All(worlds, world => Assert.Equal(225 * Vector3.UnitX, world.Gravity));
+        var shortPose = playback.GetBoneWorldTransform(0, 0);
+        var longPose = playback.GetBoneWorldTransform(1, 0);
+        Assert.True(longPose.M41 > shortPose.M41);
+        playback.Advance(8.375, CharacterPhysicsSession.FixedStepSeconds);
+        Assert.Equal(shortPose, playback.GetBoneWorldTransform(0, 0));
+        Assert.True(playback.GetBoneWorldTransform(1, 0).M41 > longPose.M41);
+    }
+
+    private static PmmGravity TailGravity(bool keyed, Vector3? direction = null) => new()
+    {
+        Acceleration = 22.5f, Direction = -Vector3.UnitY,
+        InitialKeyframe = new() { Acceleration = 22.5f, Direction = -Vector3.UnitY },
+        Keyframes = keyed ? [new() { Frame = 8, Acceleration = 22.5f, Direction = direction ?? -Vector3.UnitY }] : []
+    };
+
     private static TrackingSharedBackend[] Worlds() => [new(), new()];
     private static PmmGravity Noise() => new() { InitialKeyframe = new() { Acceleration = 9.8f,
         Direction = -Vector3.UnitY, NoiseEnabled = true, Noise = 2 } };

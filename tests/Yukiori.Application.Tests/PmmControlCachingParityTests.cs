@@ -20,7 +20,6 @@ public sealed class PmmControlCachingParityTests
     private static readonly byte[] LinearBoneCurve = Enumerable.Repeat(new byte[] { 20, 20, 107, 107 }, 4).SelectMany(b => b).ToArray();
     private static readonly byte[] CameraCurve = Enumerable.Repeat(new byte[] { 20, 107, 20, 107 }, 6).SelectMany(b => b).ToArray();
 
-    private static readonly MethodInfo ControlSampleMethod = typeof(SceneAnimationSession).GetMethod("ControlSample", BindingFlags.Instance | BindingFlags.NonPublic)!;
     private static readonly MethodInfo ControlParentsMethod = typeof(SceneAnimationSession).GetMethod("ControlParents", BindingFlags.Instance | BindingFlags.NonPublic)!;
     private static readonly MethodInfo ControlGroundParentsMethod = typeof(SceneAnimationSession).GetMethod("ControlGroundParents", BindingFlags.Instance | BindingFlags.NonPublic)!;
     private static readonly MethodInfo ControlTrackWindowsMethod = typeof(SceneAnimationSession).GetMethod("ControlTrackWindows", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -115,7 +114,12 @@ public sealed class PmmControlCachingParityTests
         Assert.Empty(dis100);
         Assert.Same(dis100, dis0);
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => InvokeUnwrapped(() => ControlSampleMethod.Invoke(controlledSession, [-3.0])));
+        var controls = Assert.IsType<ScenePmmControlState>(controlledSession.PmmControls);
+        Assert.Same(controlState, controls);
+        var valid = controls.Sample(0);
+        foreach (double invalid in new[] { -3.0, double.NaN, double.NegativeInfinity, double.PositiveInfinity })
+            Assert.Throws<ArgumentOutOfRangeException>("frame", () => controls.Sample(invalid));
+        Assert.Same(valid, controls.Sample(0));
         Assert.Throws<ArgumentOutOfRangeException>(() => InvokeUnwrapped(() => ControlParentsMethod.Invoke(controlledSession, [-3.0])));
         Assert.Throws<ArgumentOutOfRangeException>(() => InvokeUnwrapped(() => ControlGroundParentsMethod.Invoke(controlledSession, [obj.Id, -3.0])));
         Assert.Throws<ArgumentOutOfRangeException>(() => InvokeUnwrapped(() => ControlTrackWindowsMethod.Invoke(controlledSession, [obj.Id, -3.0])));
@@ -124,6 +128,7 @@ public sealed class PmmControlCachingParityTests
         // Session without PMM controls returns stable static/empty defaults even across frames.
         using var plainSession = new SceneAnimationSession(
             layout.Objects, [motion], _ => throw new InvalidOperationException(), cancellationToken: Token);
+        Assert.Null(plainSession.PmmControls);
         Assert.Same(InvokeControlParents(plainSession, 100), InvokeControlParents(plainSession, 0));
         Assert.Same(InvokeControlGroundParents(plainSession, obj.Id, 100), InvokeControlGroundParents(plainSession, obj.Id, 0));
         Assert.Null(InvokeControlTrackWindows(plainSession, obj.Id, 5));
@@ -133,8 +138,10 @@ public sealed class PmmControlCachingParityTests
     [Fact]
     public void MultiActorSparseTracksMatchUncachedOracleAcrossBoundaryAndFractionalFrames()
     {
-        var fixture = CreateRichMultiActorFixture();
+        using var fixture = CreateRichMultiActorFixture();
         var tracks = new PmmPhysicsControlTracks(fixture.Document);
+
+        Assert.Same(fixture.State, fixture.Session.PmmControls);
 
         // Verify ActiveBoneIndices only includes bones that actually have disabled switches.
         var activeParent = (IReadOnlyList<int>)ActiveBoneIndicesMethod.Invoke(tracks, [0])!;
@@ -175,7 +182,7 @@ public sealed class PmmControlCachingParityTests
                 if (!saved && !double.IsInfinity(frame) && frame <= 1000)
                 {
                     Assert.Equal(expectedSample.OutsideParents, InvokeControlParents(fixture.Session, frame));
-                    AssertSamplesEqual(expectedSample, InvokeControlSample(fixture.Session, frame));
+                    AssertSamplesEqual(expectedSample, fixture.Session.PmmControls!.Sample(frame));
                     foreach (var actor in fixture.Actors)
                     {
                         var expectedGround = expectedSample.GroundOutsideParents.Where(g => g.ObjectId == actor.ObjectId).ToArray();
@@ -196,7 +203,7 @@ public sealed class PmmControlCachingParityTests
     [Fact]
     public void WithinIntervalQueriesReturnStableReferencesAndOutOfOrderJumpsInvalidateCleanly()
     {
-        var fixture = CreateRichMultiActorFixture();
+        using var fixture = CreateRichMultiActorFixture();
         var tracks = new PmmPhysicsControlTracks(fixture.Document);
 
         // 1. PmmPhysicsControlTracks cache stability, boundary invalidation, and 100 -> 5 -> 100 -> 0 -> -3
@@ -409,7 +416,7 @@ public sealed class PmmControlCachingParityTests
     [Fact]
     public async Task ConcurrentReadsAcrossTracksControlsAndSessionAreThreadSafeAndReferenceStable()
     {
-        var fixture = CreateRichMultiActorFixture();
+        using var fixture = CreateRichMultiActorFixture();
         var tracks = new PmmPhysicsControlTracks(fixture.Document);
         double[] frames = [0, 4.75, 5, 8.25, 10, 14.5, 15, 30, 55.5, 100];
 
@@ -454,26 +461,42 @@ public sealed class PmmControlCachingParityTests
     [Fact]
     public void EndToEndSession120HzPlaybackAndOutOfOrderSeekRemainBitwiseConsistent()
     {
-        var fixture = CreateRichMultiActorFixture();
+        using var fixture = CreateRichMultiActorFixture();
         var backendA = new TrackingSharedBackend();
         var backendB = new TrackingSharedBackend();
         using var sessionA = fixture.CreateSession(sharedFactory: () => backendA);
         using var sessionB = fixture.CreateSession(sharedFactory: () => backendB);
+
+        void AssertGravity(SceneAnimationSession session, TrackingSharedBackend backend, double frame)
+        {
+            Assert.Equal(frame, session.CurrentFrame);
+            // Hand-computed anchors also check the conversion shared by the interpolation oracle.
+            var expected = frame switch
+            {
+                0 => new Vector3(0, -10, 0),
+                20 => new Vector3(30, 0, 0),
+                40 => new Vector3(0, 40, 0),
+                _ => ReferenceGravityAt(fixture.Document.Gravity, frame, saved: false).WorldGravity,
+            };
+            Assert.Equal(expected, backend.Gravity);
+        }
 
         var gravitiesA = new List<Vector3>();
         var transformsA = new List<Matrix4x4[]>();
         for (int step = 0; step < 160; step++) // 40 frames @ 120Hz
         {
             sessionA.Advance(1d / 120, Token);
+            AssertGravity(sessionA, backendA, (step + 1) / 4d);
             gravitiesA.Add(backendA.Gravity);
             transformsA.Add(sessionA.GetBoneWorldMatrices(fixture.ChildA).ToArray());
         }
 
         // Out-of-order jumps before replaying forward from 0 on sessionB
-        sessionB.Seek(30, Token);
-        sessionB.Seek(5, Token);
-        sessionB.Seek(30, Token);
-        sessionB.Seek(0, Token);
+        foreach (int frame in new[] { 30, 5, 30, 0 })
+        {
+            sessionB.Seek(frame, Token);
+            AssertGravity(sessionB, backendB, frame);
+        }
         Assert.Equal(sessionA.GetBoneWorldMatrices(fixture.ChildA).Count, sessionB.GetBoneWorldMatrices(fixture.ChildA).Count);
 
         var gravitiesB = new List<Vector3>();
@@ -481,6 +504,7 @@ public sealed class PmmControlCachingParityTests
         for (int step = 0; step < 160; step++)
         {
             sessionB.Advance(1d / 120, Token);
+            AssertGravity(sessionB, backendB, (step + 1) / 4d);
             gravitiesB.Add(backendB.Gravity);
             transformsB.Add(sessionB.GetBoneWorldMatrices(fixture.ChildA).ToArray());
         }
@@ -928,8 +952,6 @@ public sealed class PmmControlCachingParityTests
             Assert.Equal(win, actual[bone]);
     }
 
-    private static ScenePmmControlSample InvokeControlSample(SceneAnimationSession session, double frame)
-        => (ScenePmmControlSample)ControlSampleMethod.Invoke(session, [frame])!;
     private static SceneOutsideParentBinding[] InvokeControlParents(SceneAnimationSession session, double frame)
         => (SceneOutsideParentBinding[])ControlParentsMethod.Invoke(session, [frame])!;
     private static ScenePmmGroundOutsideParent[] InvokeControlGroundParents(SceneAnimationSession session, Guid id, double frame)

@@ -553,8 +553,13 @@ public sealed partial class CharacterAnimationController : IDisposable
         if (PhysicsFaulted) throw new InvalidOperationException("Reset the faulted character before continuing physics.");
     }
     public (OriginalStyleScene Surface,OriginalOutlineData Outline) ResetPhysics(uint frame,bool enableIk=true,bool enableMorphs=true)
+        => ResetPhysicsAt(frame,enableIk,enableMorphs);
+
+    // A forced restart must discard solver history even when SampleAt could reuse the displayed pose.
+    internal (OriginalStyleScene Surface,OriginalOutlineData Outline) ResetPhysicsAt(double frame,bool enableIk,bool enableMorphs)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
+        ValidateFrame(frame);
         return ResetAt(Math.Min(frame,DurationFrames),enableIk,enableMorphs);
     }
     /// <summary>Continuous playback only. Explicit seeks use ResetPhysics/Sample to clear physical history.</summary>
