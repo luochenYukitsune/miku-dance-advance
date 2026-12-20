@@ -39,11 +39,11 @@ public partial class EditorWindow
         var document = workspace.DocumentId;
         string title = EditorLocalization.Text("Mda.Text.Versions.Title");
         EditorProjectVersions? current = null;
-        async Task WriteAsync(Func<CancellationToken, Task> write)
+        async Task WithHistoryGuardAsync(Func<CancellationToken, Task> operation)
         {
             await ExecuteAsync(title, async token =>
             {
-                try { await write(token); }
+                try { await operation(token); }
                 catch (HistoryViewChangedException)
                 {
                     // Show the failure, then rebuild the picker. Never resubmit an old selection.
@@ -79,27 +79,30 @@ public partial class EditorWindow
                         && await EnsureMotionHeadersAsync()
                         && (!shell.SceneInspector.HasLightDraft || await shell.SceneInspector.TryRegisterLightKeyframeAsync())
                         && workspace.DocumentId == document)
-                        await WriteAsync(token => versions.RecordAsync(request.Label, token));
+                        await WithHistoryGuardAsync(token => versions.RecordAsync(request.Label, token));
                     break;
                 case VersionAction.Fork:
-                    await WriteAsync(token => Task.Run(() => versions.Fork(request.Label, request.Source!.Value, token), token));
+                    await WithHistoryGuardAsync(token => Task.Run(() => versions.Fork(request.Label, request.Source!.Value, token), token));
                     break;
                 case VersionAction.Switch:
-                    await WriteAsync(token => Task.Run(() => versions.Switch(request.Branch, token), token));
+                    await WithHistoryGuardAsync(token => Task.Run(() => versions.Switch(request.Branch, token), token));
                     break;
                 case VersionAction.Repair:
-                    await WriteAsync(token => Task.Run(() => versions.RepairIndex(token), token));
+                    await WithHistoryGuardAsync(token => Task.Run(() => versions.RepairIndex(token), token));
                     current = null;
                     break;
                 case VersionAction.Merge:
                     var target = versions.Head!.Value;
                     var source = request.Source!.Value;
                     var motion = request.Motion!.Value;
-                    var plan = versions.Plan(target, source, motion);
+                    HistoryMergePlan? plan = null;
+                    await WithHistoryGuardAsync(async token =>
+                        plan = await Task.Run(() => versions.Plan(target, source, motion), token));
+                    if (plan is null || !ReferenceEquals(shell, _shell) || workspace.DocumentId != document) break;
                     var (confirmed, choice) = await ConfirmMotionMergeAsync(plan);
                     if (!confirmed) break;
                     var message = EditorLocalization.Format("Mda.Text.Versions.Merged", source.ShortId, motion.Key[..8]);
-                    await WriteAsync(token => Task.Run(() =>
+                    await WithHistoryGuardAsync(token => Task.Run(() =>
                         versions.Merge(request.Branch, target, source, motion, choice, message, token), token));
                     break;
             }

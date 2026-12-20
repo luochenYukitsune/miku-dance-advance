@@ -39,7 +39,9 @@ internal sealed class EditorProjectVersions
 
     internal string ActiveBranch => store.ActiveBranchName;
     internal bool UsedFallback => store.LastRecoveryReport.RecoveredFromFallback;
-    internal IReadOnlyList<CheckpointManifest> Versions => store.ListCheckpoints();
+    internal bool Incomplete => store.LastRecoveryReport.HasIncompleteAncestry;
+    internal bool CanWrite => !UsedFallback && !Incomplete;
+    internal IReadOnlyList<CheckpointManifest> Versions => store.ListLoadedCheckpoints();
     internal IReadOnlyList<HistoryBranch> Branches => store.ListBranches();
     internal CheckpointId? Head => store.TryGetBranch(ActiveBranch, out var branch) ? branch!.Head : null;
 
@@ -88,6 +90,14 @@ internal sealed class EditorProjectVersions
     private HistoryDiffEntry RequireMotionChange(CheckpointId target, CheckpointId source, HistoryEntryKey motion)
         => MotionChanges(target, source).SingleOrDefault(change => change.EntryKey == motion)
             ?? throw EditorLocalization.InvalidOperation("Mda.Text.Versions.NoChanges");
+
+    // Button state only. Planning and committing each verify the disk view off the UI thread.
+    internal bool CanOfferMerge(CheckpointId target, CheckpointId source, HistoryEntryKey motion)
+    {
+        if (!CanWrite) return false;
+        return store.FindLowestCommonAncestor(target, source) is not { } ancestor
+            || store.Diff(ancestor, source, MergeSelection.ForKeys(motion)).Changes.Count != 0;
+    }
 
     internal HistoryMergePlan Plan(CheckpointId target, CheckpointId source, HistoryEntryKey motion,
         MergeResolutionChoice? choice = null)

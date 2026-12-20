@@ -1165,6 +1165,53 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         Assert.Equal(root.Id, view.GetBranch("main").Head);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GuardedMergeRejectsDamagedCommonAncestorEvenWithCachedPlan(bool damageManifest)
+    {
+        var options = new ProjectHistoryStoreOptions { RequireUnchangedHistory = true };
+        var store = ProjectHistoryStore.Open(workRoot, options);
+        HistoryEntryInput Motion(byte x) => HistoryEntryInput.FromBytes(ProjectHistoryDomain.Motion, "track", new byte[] { x });
+        var first = store.CreateCheckpoint("first", [Motion(1)], cancellationToken: Token);
+        var common = store.CreateCheckpoint("base", [Motion(2)], cancellationToken: Token);
+        store.CreateBranch("other", common.Id, cancellationToken: Token);
+        var target = store.CreateCheckpoint("target", [Motion(3)], "main", cancellationToken: Token);
+        var source = store.CreateCheckpoint("source", [Motion(4)], "other", cancellationToken: Token);
+        HistoryMergePlan Plan(ProjectHistoryStore view) => view.PlanSelectiveMerge(target.Id, source.Id,
+            resolutions: [MergeResolution.TakeSource(ProjectHistoryDomain.Motion, "track")]);
+        var plan = Plan(store);
+        Assert.Equal(common.Id, plan.BaseCheckpointId);
+        Assert.True(plan.CanCommit);
+
+        var sha = Assert.Single(common.Entries).BlobSha256;
+        string path = damageManifest ? Path.Combine(workRoot, "checkpoints", common.Id.Value + ".json")
+            : Path.Combine(workRoot, "objects", "sha256", sha[..2], sha);
+        byte[] original = File.ReadAllBytes(path);
+        string primary = Path.Combine(workRoot, "index.json");
+        byte[] index = File.ReadAllBytes(primary);
+        File.WriteAllBytes(path, [0, 1]);
+        var readOnly = ProjectHistoryStore.Open(workRoot, out var report, options);
+        Assert.False(report.RecoveredFromFallback);
+        Assert.True(report.HasIncompleteAncestry);
+        Assert.Contains(common.Id.ShortId, Assert.Single(report.Warnings));
+        Assert.Equal([source.Id, target.Id, first.Id], readOnly.ListLoadedCheckpoints().Select(v => v.Id).ToArray());
+        Assert.Throws<KeyNotFoundException>(() => readOnly.GetHistoryChain(target.Id));
+        Assert.Throws<HistoryViewChangedException>(() => Plan(readOnly));
+        Assert.Throws<HistoryViewChangedException>(() => Plan(store));
+        Assert.Throws<HistoryViewChangedException>(() => store.CommitMerge(plan, "unsafe", cancellationToken: Token));
+        Assert.Throws<HistoryViewChangedException>(() => store.CreateBranch("unsafe", target.Id, cancellationToken: Token));
+        Assert.Equal(index, File.ReadAllBytes(primary));
+
+        File.WriteAllBytes(path, original);
+        Assert.Throws<HistoryViewChangedException>(() => Plan(readOnly));
+        var restored = ProjectHistoryStore.Open(workRoot, options);
+        Assert.False(restored.LastRecoveryReport.HasIncompleteAncestry);
+        Assert.Equal(common.Id, Plan(restored).BaseCheckpointId);
+        var merged = restored.CommitMerge(Plan(restored), "merge", cancellationToken: Token);
+        Assert.Equal([target.Id, source.Id], merged.ParentIds.ToArray());
+    }
+
     [Fact]
     public void RepairRequiresTheSameRecoveredBranchesTheUserReviewed()
     {

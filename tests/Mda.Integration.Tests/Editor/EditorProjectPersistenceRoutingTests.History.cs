@@ -221,6 +221,56 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         Assert.Equal(two.Id, Assert.Single((await fresh.RecordAsync("three", Token)).ParentIds));
     }
 
+    private static string MotionObjectPath(Fixture files, CheckpointManifest version)
+    {
+        var sha = version.Entries.Single(e => e.Domain == ProjectHistoryDomain.Motion).BlobSha256;
+        return files.Path(Path.Combine(".mda-history.pma", "objects", "sha256", sha[..2], sha));
+    }
+
+    [Fact]
+    public async Task ProjectHistoryMissingAncestorKeepsVerifiedHeadReadableAndRejectsWritesUntilReopened()
+    {
+        using var files = new Fixture();
+        using var w = new EditorProjectWorkspace { PackageCacheDirectory = files.Path("cache") };
+        var actor = files.AddModel(w);
+        var writer = new EditorProjectVersions(w, files.DirectoryPath);
+        w.CommitMotion(actor, VersionMotion(14));
+        var first = await writer.RecordAsync("first", Token);
+        w.CommitMotion(actor, VersionMotion(28));
+        var latest = await writer.RecordAsync("intact", Token);
+        string path = MotionObjectPath(files, first);
+        var original = File.ReadAllBytes(path);
+        File.WriteAllBytes(path, [0, 1]);
+        string root = files.Path(".mda-history.pma");
+        string[] Artifacts() => Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+        var paths = Artifacts();
+        var index = File.ReadAllBytes(Path.Combine(root, "index.json"));
+        var reader = new EditorProjectVersions(w, files.DirectoryPath);
+        Assert.True(reader.Incomplete);
+        Assert.False(reader.UsedFallback);
+        Assert.Equal(latest.Id, Assert.Single(reader.Versions).Id);
+        Assert.Throws<KeyNotFoundException>(() => OpenVersion(reader, first.Id));
+        w.CommitMotion(actor, VersionMotion(42));
+        await Assert.ThrowsAsync<HistoryViewChangedException>(() => writer.RecordAsync("late", Token));
+        await Assert.ThrowsAsync<HistoryViewChangedException>(() => reader.RecordAsync("blocked", Token));
+        var reopened = new EditorProjectVersions(w, files.DirectoryPath);
+        Assert.Equal(latest.Id, reopened.Head);
+        OpenVersion(reopened, latest.Id);
+        Assert.Equal(28, Assert.Single(w.Motions).Motion.BoneKeyframes.Single().Translation.X);
+        Assert.True(w.IsDirty);
+        Assert.Null(w.ProjectPath);
+        Assert.Equal(paths, Artifacts());
+        Assert.Equal(index, File.ReadAllBytes(Path.Combine(root, "index.json")));
+
+        File.WriteAllBytes(path, original);
+        await Assert.ThrowsAsync<HistoryViewChangedException>(() => reader.RecordAsync("still blocked", Token));
+        var restored = new EditorProjectVersions(w, files.DirectoryPath);
+        Assert.Equal([latest.Id, first.Id], restored.Versions.Select(v => v.Id).ToArray());
+        OpenVersion(restored, first.Id);
+        Assert.Equal(14, Assert.Single(w.Motions).Motion.BoneKeyframes.Single().Translation.X);
+        Assert.Equal(latest.Id, Assert.Single((await restored.RecordAsync("after repair", Token)).ParentIds));
+    }
+
     [Fact]
     public async Task ProjectHistoryRecordRejectsARecoveryThatStartedAfterOpen()
     {
@@ -292,7 +342,15 @@ public sealed partial class EditorProjectPersistenceRoutingTests
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]
     [InlineData(false, true, true)]
-    public async Task ProjectHistoryWindowOpensChosenCopyThroughEditor(bool conflict, bool repair, bool interrupted) => await dispatcher.Dispatch(async () =>
+    public Task ProjectHistoryWindowOpensChosenCopyThroughEditor(bool conflict, bool repair, bool interrupted) =>
+        ReviewVersionsAsync(conflict, repair, interrupted, damageAncestor: false);
+
+    [Fact]
+    public Task ProjectHistoryWindowRejectsMergeAfterAncestorDamageAndOpensIntactCopy() =>
+        ReviewVersionsAsync(conflict: true, repair: false, interrupted: false, damageAncestor: true);
+
+    private async Task ReviewVersionsAsync(bool conflict, bool repair, bool interrupted, bool damageAncestor) =>
+        await dispatcher.Dispatch(async () =>
     {
         using var files = new Fixture();
         using var shell = new EditorShellViewModel();
@@ -358,7 +416,30 @@ public sealed partial class EditorProjectPersistenceRoutingTests
                 Assert.Equal("{", File.ReadAllText(files.Path(".mda-history.pma/index.json")));
             }
             var list = Control<ListBox>(dialog, "HistoryVersions");
-            if (repair)
+            if (damageAncestor)
+            {
+                list.SelectedIndex = 0;
+                File.WriteAllBytes(MotionObjectPath(files, earlier), [0, 1]);
+                Click(Control<Button>(dialog, "HistoryMerge"));
+                var failure = await NextDialog();
+                Assert.Contains(failure.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text == EditorLocalization.Text("Mda.Text.Versions.Changed"));
+                Click(failure.GetVisualDescendants().OfType<Button>().Single(b => b.IsCancel));
+                dialog = Assert.IsType<EditorProjectHistoryWindow>(await NextDialog());
+                Assert.Contains(dialog.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text == EditorLocalization.Text("Mda.Text.Versions.Incomplete"));
+                Assert.DoesNotContain(dialog.GetVisualDescendants().OfType<Button>(), b => b.Name == "HistoryRepair");
+                list = Control<ListBox>(dialog, "HistoryVersions");
+                Assert.Equal(2, list.ItemCount);
+                list.SelectedIndex = 0;
+                Control<TextBox>(dialog, "HistoryLabel").Text = "blocked";
+                Control<ComboBox>(dialog, "HistoryBranches").SelectedItem = "other";
+                Dispatcher.UIThread.RunJobs();
+                foreach (string name in new[] { "HistoryRecord", "HistoryFork", "HistorySwitch", "HistoryMerge" })
+                    Assert.False(Control<Button>(dialog, name).IsEnabled);
+                Assert.Equal(later.Id, Reopen().Head);
+            }
+            else if (repair)
             {
                 Assert.Equal(1, list.ItemCount);
                 Assert.True(Reopen().UsedFallback);

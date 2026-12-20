@@ -732,7 +732,11 @@ public sealed record HistoryRecoveryReport(
     bool RecoveredFromFallback,
     string? ActiveBranch,
     CheckpointId? ActiveHead,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>At least one parent could not be verified. Intact snapshots remain independently readable.</summary>
+    public bool HasIncompleteAncestry { get; init; }
+}
 
 /// <summary>
 /// Storage and content-addressed deduplication statistics for a <see cref="ProjectHistoryStore"/>.
@@ -773,7 +777,8 @@ public sealed record ProjectHistoryStoreOptions
 
     /// <summary>
     /// Tie writes to this instance's last observed index and branch heads. Reopen on a conflict.
-    /// A recovered view permits only explicit repair. Default callers still append to the latest disk state.
+    /// Incomplete ancestry blocks writes and merge planning. A complete fallback permits only explicit repair.
+    /// Default callers still append to the latest disk state.
     /// </summary>
     public bool RequireUnchangedHistory { get; init; }
 

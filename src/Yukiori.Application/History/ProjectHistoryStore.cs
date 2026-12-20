@@ -140,6 +140,16 @@ public sealed class ProjectHistoryStore
         }
     }
 
+    /// <summary>Snapshots verified at load or added since, even if an ancestor was unavailable.
+    /// This view does not imply a complete chain. See <see cref="LastRecoveryReport"/>.</summary>
+    public IReadOnlyList<CheckpointManifest> ListLoadedCheckpoints()
+    {
+        lock (gate)
+        {
+            return checkpoints.Values.OrderByDescending(static c => c.Sequence).ThenBy(static c => c.Id).ToArray();
+        }
+    }
+
     public IReadOnlyList<CheckpointManifest> ListCheckpoints(string? branchName = null)
     {
         lock (gate)
@@ -313,7 +323,7 @@ public sealed class ProjectHistoryStore
         lock (gate)
         {
             using var storeLock = fs.AcquireStoreLock(cancellationToken);
-            SynchronizeWithDiskLocked();
+            SynchronizeWithDiskLocked(startFrom);
 
             if (branches.ContainsKey(branchName))
             {
@@ -573,10 +583,19 @@ public sealed class ProjectHistoryStore
     {
         lock (gate)
         {
-            var target = EnsureCheckpointLoadedCore(targetId);
-            var source = EnsureCheckpointLoadedCore(sourceId);
-            CheckpointId? baseId = FindLowestCommonAncestor(targetId, sourceId);
-            CheckpointManifest? baseManifest = baseId.HasValue ? EnsureCheckpointLoadedCore(baseId.Value) : null;
+            var view = this;
+            if (options.RequireUnchangedHistory)
+            {
+                using var storeLock = fs.AcquireStoreLock(CancellationToken.None);
+                view = VerifyObservedHistoryLocked(repair: false, sourceId);
+                if (!view.checkpoints.ContainsKey(targetId))
+                    throw new HistoryViewChangedException();
+            }
+
+            var target = view.EnsureCheckpointLoadedCore(targetId);
+            var source = view.EnsureCheckpointLoadedCore(sourceId);
+            CheckpointId? baseId = view.FindLowestCommonAncestor(targetId, sourceId);
+            CheckpointManifest? baseManifest = baseId.HasValue ? view.EnsureCheckpointLoadedCore(baseId.Value) : null;
             return ProjectHistoryDiffAndMerge.PlanSelectiveMerge(baseManifest, target, source, selection, resolutions);
         }
     }
@@ -605,7 +624,7 @@ public sealed class ProjectHistoryStore
         lock (gate)
         {
             using var storeLock = fs.AcquireStoreLock(cancellationToken);
-            SynchronizeWithDiskLocked();
+            SynchronizeWithDiskLocked(plan.SourceCheckpointId);
 
             string branchName = targetBranchName ?? activeBranchName;
             HistoryValidation.ValidateBranchName(branchName);
@@ -728,7 +747,7 @@ public sealed class ProjectHistoryStore
             using var storeLock = fs.AcquireStoreLock(cancellationToken);
             HistoryRecoveryReport report;
             if (options.RequireUnchangedHistory)
-                report = VerifyObservedHistoryLocked(repair: true);
+                report = VerifyObservedHistoryLocked(repair: true).LastRecoveryReport;
             else
                 InitializeAndLoadLocked(out report);
             codec.PersistIndex(activeBranchName, nextSequence, branches, checkpointParents, ref lastSyncedIndexStamp, cancellationToken);
@@ -747,23 +766,26 @@ public sealed class ProjectHistoryStore
     // on a separate view so a rejected write cannot silently rebase this instance on the next attempt.
     // Check the full index stamp as well as the recovered heads: a missing index can mean either
     // a new store or recovery from manifests, and a damaged blob need not change the index bytes.
-    private HistoryRecoveryReport VerifyObservedHistoryLocked(bool repair)
+    private ProjectHistoryStore VerifyObservedHistoryLocked(bool repair, CheckpointId? requiredParent = null)
     {
         var disk = new ProjectHistoryStore(RootDirectory, options);
         disk.InitializeAndLoadLocked(out var report);
-        if (LastRecoveryReport.RecoveredFromFallback != repair || report.RecoveredFromFallback != repair
+        disk.LastRecoveryReport = report;
+        if (LastRecoveryReport.HasIncompleteAncestry || report.HasIncompleteAncestry
+            || (requiredParent is { } parent && !disk.checkpoints.ContainsKey(parent))
+            || LastRecoveryReport.RecoveredFromFallback != repair || report.RecoveredFromFallback != repair
             || lastSyncedIndexStamp != disk.lastSyncedIndexStamp || nextSequence != disk.nextSequence
             || activeBranchName != disk.activeBranchName || branches.Count != disk.branches.Count
             || branches.Any(pair => !disk.branches.TryGetValue(pair.Key, out var actual) || actual != pair.Value))
             throw new HistoryViewChangedException();
-        return report;
+        return disk;
     }
 
-    private void SynchronizeWithDiskLocked()
+    private void SynchronizeWithDiskLocked(CheckpointId? requiredParent = null)
     {
         if (options.RequireUnchangedHistory)
         {
-            VerifyObservedHistoryLocked(repair: false);
+            VerifyObservedHistoryLocked(repair: false, requiredParent);
             return;
         }
 
@@ -931,10 +953,7 @@ public sealed class ProjectHistoryStore
         }
 
         // Preload reachable valid ancestors into staging memory for fast DAG queries.
-        foreach (var branch in loadedBranches.Values)
-        {
-            LoadAncestorsBestEffort(branch.Head, loadedCheckpoints, loadedCheckpointParents, verifiedBlobs);
-        }
+        bool complete = LoadAncestorsBestEffort(loadedCheckpoints, loadedCheckpointParents, verifiedBlobs, warnings);
 
         // Atomically commit the fully validated DAG and index stamp only after all reads/verifications succeed.
         CommitLoadedStateLocked(
@@ -949,7 +968,10 @@ public sealed class ProjectHistoryStore
             ? active.Head
             : null;
 
-        report = new HistoryRecoveryReport(recoveredFromFallback, activeBranchName, activeHead, warnings);
+        report = new HistoryRecoveryReport(recoveredFromFallback, activeBranchName, activeHead, warnings)
+        {
+            HasIncompleteAncestry = !complete
+        };
     }
 
     private void CommitLoadedStateLocked(
@@ -1088,28 +1110,28 @@ public sealed class ProjectHistoryStore
         return results;
     }
 
-    private void LoadAncestorsBestEffort(
-        CheckpointId startId,
+    private bool LoadAncestorsBestEffort(
         Dictionary<CheckpointId, CheckpointManifest> targetCheckpoints,
         Dictionary<CheckpointId, CheckpointId[]> targetCheckpointParents,
-        HashSet<string> verifiedBlobs)
+        HashSet<string> verifiedBlobs,
+        List<string> warnings)
     {
+        bool complete = true;
         var visited = new HashSet<CheckpointId>();
-        var queue = new Queue<CheckpointId>();
-        queue.Enqueue(startId);
-
-        while (queue.Count > 0)
+        var queue = new Queue<CheckpointId>(targetCheckpoints.Keys);
+        while (queue.TryDequeue(out var id))
         {
-            var id = queue.Dequeue();
-            if (!visited.Add(id))
-            {
-                continue;
-            }
+            if (!visited.Add(id)) continue;
 
             if (!targetCheckpoints.TryGetValue(id, out var manifest))
             {
                 if (!codec.TryLoadAndVerifyCheckpoint(id, verifiedBlobs, out manifest))
                 {
+                    complete = false;
+                    warnings.Add($"Ancestor '{id.ShortId}' is missing or damaged.");
+                    // Index links can identify older candidates, never establish merge ancestry.
+                    if (targetCheckpointParents.TryGetValue(id, out var candidates))
+                        foreach (var candidate in candidates) queue.Enqueue(candidate);
                     continue;
                 }
 
@@ -1117,14 +1139,9 @@ public sealed class ProjectHistoryStore
             }
 
             targetCheckpointParents[id] = manifest!.ParentIds.ToArray();
-            foreach (var parentId in manifest.ParentIds)
-            {
-                if (!visited.Contains(parentId))
-                {
-                    queue.Enqueue(parentId);
-                }
-            }
+            foreach (var parentId in manifest.ParentIds) queue.Enqueue(parentId);
         }
+        return complete;
     }
 
     private CheckpointManifest CommitCheckpointLocked(

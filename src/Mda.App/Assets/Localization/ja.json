@@ -13,6 +13,7 @@
   "Mda.Text.Versions.Repair": "履歴の索引を修復",
   "Mda.Text.Versions.Recovered": "予備データから履歴を復元しました。版を確認してから索引を修復してください。",
   "Mda.Text.Versions.Changed": "履歴が変更されたか、復元が必要です。書き込みを中止しました。再読み込みされた版とブランチを確認してください。",
+  "Mda.Text.Versions.Incomplete": "以前の版の一部が見つからないか破損しています。検証済みの版はコピーとして開けます。履歴を変更するにはデータを復元し、履歴を開き直してください。",
   "Mda.Text.Versions.Mismatch": "別のプロジェクトの履歴です。専用のフォルダーを選んでください。",
   "Mda.Text.Versions.Guide": "版を選ぶとコピーを開いたり、記録先の最新版とキャラクターのモーションを比較したりできます。",
   "Mda.Text.Versions.NoChanges": "マージできるモーションの差分はありません。版全体を開くことはできます。",

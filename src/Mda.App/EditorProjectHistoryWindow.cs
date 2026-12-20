@@ -70,12 +70,12 @@ internal sealed class EditorProjectHistoryWindow : Window
         branches.SelectedItem = versions.ActiveBranch;
         change.IsEnabled = false;
         branches.SelectionChanged += (_, _) => change.IsEnabled =
-            branches.SelectedItem is string name && name != versions.ActiveBranch && !versions.UsedFallback;
+            branches.SelectedItem is string name && name != versions.ActiveBranch && versions.CanWrite;
 
         label.Watermark = Caption("Label");
         void UpdateActions()
         {
-            bool named = !string.IsNullOrWhiteSpace(label.Text) && !versions.UsedFallback;
+            bool named = !string.IsNullOrWhiteSpace(label.Text) && versions.CanWrite;
             record.IsEnabled = named && canRecord;
             fork.IsEnabled = named && Selected.HasValue;
             open.IsEnabled = Selected.HasValue;
@@ -103,7 +103,11 @@ internal sealed class EditorProjectHistoryWindow : Window
             versions.ActiveBranch, versions.Head?.ShortId ?? "—"), TextWrapping = TextWrapping.Wrap });
         top.Children.Add(Row(branches, change));
         top.Children.Add(Row(label, record, fork));
-        if (versions.UsedFallback)
+        if (versions.Incomplete)
+        {
+            top.Children.Add(new TextBlock { Text = Caption("Incomplete"), TextWrapping = TextWrapping.Wrap });
+        }
+        else if (versions.UsedFallback)
         {
             var repair = ActionButton("Repair");
             Bind(repair, VersionAction.Repair);
@@ -143,9 +147,7 @@ internal sealed class EditorProjectHistoryWindow : Window
         if ((motions.SelectedItem as ComboBoxItem)?.Tag is not HistoryEntryKey key
             || Selected is not { } source || versions.Head is not { } target) return;
         openMotion.IsEnabled = true;
-        if (versions.UsedFallback) return;
-        var plan = versions.Plan(target, source, key);
-        merge.IsEnabled = plan.HasConflicts || plan.AppliedSourceChanges.Count > 0;
+        merge.IsEnabled = versions.CanOfferMerge(target, source, key);
     }
 
     private static WrapPanel Row(params Control[] controls)
