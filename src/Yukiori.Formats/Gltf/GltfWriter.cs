@@ -495,6 +495,8 @@ public static class GltfWriter
         AddOptionalString(obj, "name", buffer.Name);
 
         string? uri = buffer.Uri;
+        if (uri is not null && string.IsNullOrWhiteSpace(uri))
+            throw new InvalidDataException("A glTF buffer URI cannot be blank.");
         if (uri is null && !isPrimaryGlbBuffer)
         {
             if (!embedBinaryAsDataUri || buffer.Data is null)

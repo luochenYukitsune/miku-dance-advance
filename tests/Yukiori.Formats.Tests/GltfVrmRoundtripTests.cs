@@ -843,6 +843,9 @@ public sealed class GltfVrmRoundtripTests
         Assert.Throws<InvalidDataException>(() => GltfWriter.ToJsonBytes(loaded, external));
         Assert.Throws<InvalidDataException>(() => GltfWriter.ToJsonBytes(
             doc with { Buffers = [new GltfBuffer { ByteLength = 4 }] }));
+        var blank = doc with { Buffers = [doc.Buffers[0] with { Uri = " " }] };
+        Assert.Throws<InvalidDataException>(() => GltfWriter.ToJsonBytes(blank, external));
+        Assert.Throws<InvalidDataException>(() => GltfWriter.ToGlbBytes(blank));
         var linked = doc with { Buffers = [new GltfBuffer { ByteLength = 4, Uri = "buffer.bin" }] };
         Assert.Equal("buffer.bin", GltfReader.Read(GltfWriter.ToJsonBytes(linked, external)).Buffers[0].Uri);
         Assert.Equal(new byte[] { 1, 2, 3, 4 }, GltfReader.Read(GltfWriter.ToJsonBytes(loaded)).Buffers[0].Data);
