@@ -72,6 +72,9 @@ public static class ConversionDiagnosticCodes
     public const string PhysicsExternalFeatureLost = "MESH_PHYSICS_EXTERNAL_FEATURE_LOST";
     public const string AdditionalUvPreserved = "MESH_ADDITIONAL_UV_PRESERVED";
     public const string AdditionalUvTruncated = "MESH_ADDITIONAL_UV_TRUNCATED";
+    public const string MotionChannelLost = "MOTION_CHANNEL_LOST";
+    public const string MotionTimeRounded = "MOTION_TIME_ROUNDED";
+    public const string MaterialScalarAdjusted = "MESH_MATERIAL_SCALAR_ADJUSTED";
     public const string MaterialDrawFlagsVersionLost = "MESH_MATERIAL_DRAW_FLAGS_VERSION_LOST";
     public const string MaterialTexturesPreserved = "MESH_MATERIAL_TEXTURES_PRESERVED";
     public const string TexturePrecisionApproximated = "MESH_TEXTURE_PRECISION_APPROXIMATED";

@@ -26,6 +26,16 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 表中仅列举部分断言。glTF 和 VRM 的样本与断言见 [GltfVrmRoundtripTests](../../tests/Yukiori.Formats.Tests/GltfVrmRoundtripTests.cs)。VRM 属性读取和扩展透传没有提供独立的全量 VRM 角色生成器。
 
+## 跨格式写出与写前检查
+
+| 方向 | 实际写出与独立核对 | 适用范围与写前处理 |
+|---|---|---|
+| glTF 2.0 JSON / GLB → VMD 0002 | `GltfMotionRetargeter.ConvertToVmd` 生成动作和诊断，`VmdWriter.ToBytes` 写出。[动作测试](../../tests/Yukiori.Formats.Tests/GltfMotionRetargeterTests.cs) 按字节核对骨名、帧号、平移、旋转，并手算末端位置 | 选择一段动画，缓冲区须内嵌。调用方提供目标骨架、源和目标绑定姿态及髋高。支持映射骨骼的线性旋转和位于根节点的髋部线性平移。晚起轨从第 0 帧保持首值 |
+| 含 VRM 0.x / 1.0 扩展的 GLB → VMD 0002 | 同一入口使用人形骨骼分配。节点名与分配相反的 0.0 和 1.0 样本分别核对坐标方向及姿态 | 两代坐标转换不同。这里只写骨骼动作。上表中的角色材质、表情和弹簧骨转 PMX 等仍为预估 |
+| 中立网格 → PMX | `NeutralMeshConversionCore.InspectForPmx` 预检，`ConvertToPmx` 转换，`PmxWriter.ToBytes` 写出。[输出测试](../../tests/Yukiori.Formats.Tests/InterchangeOutputTests.cs) 独立解析 PMX 2.0 的材质值、三角形归属和绕序 | 按材质归组可改变面序。负的高光指数或描边宽度归零，非有限值分别回退到 5 和 1，并报告近似。声明扩展可恢复时须保有相同 ID 的非空载荷 |
+
+动作按每秒 30 帧取整并报告偏差。同一轨道取整后帧号冲突，或映射旋转轨的祖先含非等比缩放、剪切或反射时，拒绝转换。未映射或不支持的通道（如缩放动画）列为丢失，没有可用通道时拒绝转换。写前检查 `Diagnostics.RequiresPreWriteNotice`。要恢复动作源文件，请保存原件或诊断中 `gltf.source` 的字节副本，VMD 本身不含该副本。
+
 ## Binary FBX 交换子集
 
 ```csharp
