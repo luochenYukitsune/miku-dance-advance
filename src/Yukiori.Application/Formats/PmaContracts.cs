@@ -7,6 +7,7 @@
 using System.Collections.ObjectModel;
 using System.Text.Json;
 using Yukiori.Formats;
+using Yukiori.Physics;
 
 namespace Yukiori.Application;
 
@@ -177,9 +178,13 @@ public sealed class PmaLoadedProject : IDisposable, IPmaPackageResources
         // A rejected reentrant disposal must not close resources or remove the active
         // session's cache. Check the transaction guard before committing owner disposal.
         Session.RequireDisposalAllowed();
-        disposed = true; resources.Dispose();
-        try { Session.Dispose(); }
-        finally { retained.ReleaseOwner(); }
+        disposed = true;
+        var failures = new PhysicsCleanup.Failures();
+        failures.Dispose(resources);
+        failures.Dispose(Session);
+        try { retained.ReleaseOwner(); }
+        catch (Exception error) { failures.Record(error); }
+        failures.ThrowIfFailed();
     }
 }
 

@@ -33,7 +33,7 @@ public sealed partial class SceneAnimationSession
         using var candidate = new SceneAnimationSession(entries.Select(entry => RequireEditorObject(entry.EditorObject)), null,
             entries.Where(entry => entry.Motion is not null).Select(entry => entry.Motion!), Independent, lighting,
             token, frame, outsideBindings, sceneMotion, sharedPhysicsFactory is null ? null : Shared,
-            null, sharedWorldGravity, pmmControls, coupledSoftBodies: true, modelRoles: modelRoles,
+            null, sharedWorldGravity, controlTrackProvider, coupledSoftBodies: true, modelRoles: modelRoles,
             deferInitialComposition: false, initialTextureSource: null, deferVertexSkinning: deferVertexSkinning);
         token.ThrowIfCancellationRequested();
 
@@ -47,8 +47,7 @@ public sealed partial class SceneAnimationSession
         controlledWorlds.Clear();
         foreach (var pair in candidate.controlledWorlds) controlledWorlds.Add(pair.Key, pair.Value);
         controlledStatuses.Clear(); controlledStatuses.AddRange(candidate.controlledStatuses);
-        controlNoise = candidate.controlNoise;
-        Volatile.Write(ref controlSampleCache, Volatile.Read(ref candidate.controlSampleCache));
+        controlTracks = candidate.controlTracks;
         currentControlGravity = candidate.currentControlGravity;
         previewLeaves.Clear();
         PublishClock(candidate.CurrentFrame, default); DurationFrames = candidate.DurationFrames; ClearFault();

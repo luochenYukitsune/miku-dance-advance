@@ -77,9 +77,11 @@ public sealed partial class SceneAnimationSession
 
         public void Dispose()
         {
-            foreach (var item in Physical) item.Pose.Dispose();
+            var failures = new PhysicsCleanup.Failures();
+            foreach (var item in Physical) failures.Dispose(item.Pose);
             if (SoftOnly is not null)
-                foreach (var item in SoftOnly) item.Pose.Dispose();
+                foreach (var item in SoftOnly) failures.Dispose(item.Pose);
+            failures.ThrowIfFailed();
         }
     }
 
@@ -107,7 +109,7 @@ public sealed partial class SceneAnimationSession
             bool hasBindings = bindings.Length != 0;
             bool attached = hasBindings || groundParents.Length != 0;
             bool projectCoupled = clock.Action == BoundaryAction.CompleteEnd && frozen && controller.UsesCoupledSoftBodies;
-            bool trackWindowChanged = !projectCoupled && pmmControls is not null && controller.SetOutsideParentTrackWindows(trackWindows);
+            bool trackWindowChanged = !projectCoupled && HasControlTracks && controller.SetOutsideParentTrackWindows(trackWindows);
             bool physical = physicalAtBoundary?[index] ?? (ActorWorld(entry, world)?.ContainsActor(entry.Object.Id) == true);
             if (!physical && deferRigidSkinning && requiredParents is not null && frozen && !initializing && !reset
                 && !interactiveObjectId.HasValue && !requiredParents.Contains(entry.Object.Id)
@@ -127,7 +129,7 @@ public sealed partial class SceneAnimationSession
                 ? BuildBoundaryOutsideParents(source, entry, bindings, parentIndices, groundParents,
                     (parentIdx, parentBone) => poses.WorldsForChild(source, parentIdx, parentBone))
                 : null;
-            if (attached || pmmControls is not null)
+            if (attached || HasControlTracks)
             {
                 poses.BeforeParents[index] = parents;
                 poses.HasBeforeParents[index] = true;
@@ -215,7 +217,7 @@ public sealed partial class SceneAnimationSession
                 if (!deferRigidSkinning) previewLeaves.RemoveWorking(entry.Object.Id);
                 continue;
             }
-            var disabled = boundaryGraph?.DisabledByIndex[index] ?? (pmmControls is null ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame));
+            var disabled = boundaryGraph?.DisabledByIndex[index] ?? (!HasControlTracks ? EmptyDisabledBones : ControlDisabled(entry.Object.Id, frame));
             CharacterAnimationController.SharedPreparedPhysicsSample preparation;
             using (PoseEvaluationMetrics.Measure("boundary.physical.prepare", entry.Object.Id))
                 preparation = projectCoupled

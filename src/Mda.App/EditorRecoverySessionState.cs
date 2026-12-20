@@ -344,8 +344,10 @@ public sealed record EditorRecoverySceneState
     public required int SceneSelectionIndex { get; init; }
     public required PmmCameraPose CameraPose { get; init; }
     public required PmmLightPose LightPose { get; init; }
+    public VmdSelfShadowPose? SelfShadowPose { get; init; }
     public required bool CameraDraft { get; init; }
     public required bool LightDraft { get; init; }
+    public bool SelfShadowDraft { get; init; }
     public required decimal? CenterX { get; init; }
     public required decimal? CenterY { get; init; }
     public required decimal? CenterZ { get; init; }
@@ -374,6 +376,10 @@ public sealed record EditorRecoverySceneState
             || CameraPose.Perspective != Perspective || !EditorRecoverySessionState.Finite(LightPose.Color)
             || !EditorRecoverySessionState.Finite(LightPose.Direction))
             throw EditorRecoverySessionState.Invalid("Recovery scene pose is invalid.");
+        if (SelfShadowDraft && !SelfShadowPose.HasValue)
+            throw EditorRecoverySessionState.Invalid("Recovery self-shadow draft is missing its pose.");
+        if (SelfShadowPose is { } shadow && (shadow.Mode > 2 || !float.IsFinite(shadow.Distance)))
+            throw EditorRecoverySessionState.Invalid("Recovery self-shadow pose is invalid.");
         // Nullable and out-of-range typed values are intentional drafts. They are not repaired,
         // registered or published until the ordinary inspector validation accepts them.
     }

@@ -4,43 +4,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Numerics;
-
 namespace Yukiori.Application;
 
 public sealed partial class SceneAnimationSession
 {
-    // Seeking evaluates the latest mapping in either direction, without replaying past edits.
-    private sealed record ActorClock(double SceneFrame, double LocalFrame, double Speed, LoopRange? Loop = null)
-    {
-        public double At(double frame) => Loop is { } range
-            ? range.Sample(frame, this)
-            : Math.FusedMultiplyAdd(frame - SceneFrame, Speed, LocalFrame);
-    }
-
-    private readonly record struct LoopRange(double Start, double End)
-    {
-        public double Sample(double frame, ActorClock anchor)
-        {
-            if (anchor.Speed == 0 || frame == anchor.SceneFrame) return anchor.LocalFrame;
-
-            // Reduce before rounding. Even a finite speed can overflow a double product,
-            // and rounding a point just inside the end to the seam would select the wrong pose.
-            const int scale = -FrameRemainder.UnitExponent;
-            BigInteger start = FrameRemainder.Units(Start);
-            BigInteger period = (FrameRemainder.Units(End) - start) << scale;
-            BigInteger delta = FrameRemainder.Units(frame) - FrameRemainder.Units(anchor.SceneFrame);
-            BigInteger offset = ((FrameRemainder.Units(anchor.LocalFrame) - start) << scale)
-                + delta * FrameRemainder.Units(anchor.Speed);
-            BigInteger phase = offset % period;
-            if (phase.Sign < 0) phase += period;
-            double local = FrameRemainder.Round((start << scale) + phase, scale);
-            return local == End ? Math.BitDecrement(End) : local;
-        }
-    }
-
-    private bool HasActorClocks => entries.Length == 2 && (entries[0].Clock is not null || entries[1].Clock is not null);
-
     /// <summary>Experimental session-only opt-in. With ContinueAfterMotionEnd, allow an
     /// independent motion clock in a shared world of exactly two rigid characters.
     /// Use SetPairedActorClock for a second clock. The solver stays on scene time.</summary>
@@ -114,21 +81,6 @@ public sealed partial class SceneAnimationSession
         if (entries[index].Clock is not null) ChangeActorClock(index, null, cancellationToken);
     }
 
-    internal void RequireReplayPair() => RequireActorClockSupport(0, paired: false);
-
-    internal void ApplyReplayImpulse(Guid actorId, int localBodyIndex, Vector3 linear, Vector3 angular)
-    {
-        RequireHealthy();
-        var world = sharedWorld ?? throw new InvalidOperationException("Replay requires a shared world.");
-        try { world.ApplyWorldImpulse(actorId, localBodyIndex, linear, angular); }
-        catch (Exception error) when (world.IsFaulted)
-        {
-            MarkFault(error);
-            sharedStatus!.IsFaulted = true;
-            throw;
-        }
-    }
-
     private int RequireClockEdit(Guid objectId, double speed, CancellationToken cancellationToken, bool paired)
     {
         RequireHealthyWithoutPreviewCompletion();
@@ -141,7 +93,7 @@ public sealed partial class SceneAnimationSession
 
     private void RequireActorClockSupport(int index, bool paired)
     {
-        if (!ContinueAfterMotionEnd || pmmControls is not null || coupledSoftBodies ||
+        if (!ContinueAfterMotionEnd || HasControlTracks || coupledSoftBodies ||
             softPhysicsFactory is not null || outsideBindings.Length != 0 || entries.Length != 2 ||
             entries.Any(e => e.Object.Role != ModelRole.Character || e.Motion is null))
             throw new InvalidOperationException("Independent clocks require two realtime characters without PMM controls, soft physics or outside parents.");
@@ -163,17 +115,6 @@ public sealed partial class SceneAnimationSession
         }
         else if (entries[1 - index].Clock is not null)
             throw new InvalidOperationException("Clear the other character's clock before changing this one.");
-    }
-
-    // Pause holds authored input only. The body stays dynamic, and the shared solver
-    // still steps. Test the unclamped time so holding a last pose cannot repeat a push.
-    private bool ShouldApplySharedImpulses(Entry entry, BoundaryClock boundary)
-    {
-        if (entry.Clock is not { } clock) return ShouldApplyMotionImpulses(entry.Controller!, boundary.Frame);
-        if (!boundary.Step || clock.Speed == 0) return false;
-        if (clock.Loop is not null) return true;
-        double local = clock.At(boundary.Frame);
-        return local >= 0 && ShouldApplyMotionImpulses(entry.Controller!, local);
     }
 
     private void ChangeActorClock(int index, ActorClock? clock, CancellationToken token)

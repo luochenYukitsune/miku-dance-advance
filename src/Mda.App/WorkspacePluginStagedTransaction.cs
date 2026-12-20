@@ -305,6 +305,11 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         if (role is not (ModelRole.Character or ModelRole.Environment or ModelRole.Prop))
             throw new ArgumentOutOfRangeException(nameof(request), "Invalid model role.");
 
+        var pos = request.Position ?? Vector3.Zero;
+        var rot = request.Rotation ?? Quaternion.Identity;
+        float scale = request.Scale;
+        SceneCompositionEditor.ValidateTransform(pos, rot, scale);
+
         string fullPath = Path.GetFullPath(request.SourcePath);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, ct);
         var asset = await Task.Run(
@@ -321,9 +326,6 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
             ? request.Name
             : (string.IsNullOrWhiteSpace(asset.Model.Name) ? Path.GetFileNameWithoutExtension(fullPath) : asset.Model.Name);
         var item = edit.Composition.Add(name, fullPath, role, asset.Source, nameFollowsSource: string.IsNullOrWhiteSpace(request.Name));
-        var pos = request.Position ?? Vector3.Zero;
-        var rot = request.Rotation ?? Quaternion.Identity;
-        float scale = request.Scale;
         if (pos != Vector3.Zero || rot != Quaternion.Identity || scale != 1f)
         {
             edit.Composition.SetTransform(item.Id, pos, rot, scale);
@@ -456,8 +458,14 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         var obj = edit.Composition.Objects.FirstOrDefault(o => o.Id == objectId)
             ?? throw new ArgumentException($"Model '{objectId:D}' was not found.", nameof(objectId));
         var appRole = (ModelRole)role;
+        var previousPurpose = SceneModelShadingPolicy.ResolvePurpose(obj, edit.Lighting.ModelRoles);
+        bool physicalStage = appRole == ModelRole.Environment
+            && !environmentIndoor.HasValue
+            && previousPurpose.PhysicalStage;
+        // Validate and update lighting role first so invalid role/environmentIndoor combinations
+        // never leave Composition.Role partially mutated.
+        edit.Lighting.SetModelRole(obj.Key, appRole, environmentIndoor, physicalStage);
         edit.Composition.SetObjectMetadata(objectId, obj.Name, appRole);
-        edit.Lighting.SetModelRole(obj.Key, appRole, environmentIndoor);
         sceneProjectEdited = true;
         nonLightingSessionMutated = true;
         SceneMutated = true;
@@ -544,40 +552,16 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         if (StagedGuessMaterialRoles == enabled)
             return;
         var edit = GetOrCreateStagedEdit();
-        foreach (var item in edit.Composition.Objects)
-        {
-            if (StagedMappings.TryGetValue(item.Id, out var existing))
-            {
-                if (enabled && existing.Materials.Count == 0 && existing.OutlineWidths.Count == 0 && existing.PipelineId is null)
-                    StagedMappings.Remove(item.Id);
-                else
-                    StagedMappings[item.Id] = new D3D12MaterialBindingProfile(
-                        existing.StableId,
-                        existing.Name,
-                        existing.LayoutFingerprint,
-                        existing.Materials,
-                        existing.LayoutVersion,
-                        existing.OutlineWidths,
-                        existing.PipelineId,
-                        guessMaterialRoles: enabled);
-            }
-            else if (!enabled && item.Role == ModelRole.Character)
-            {
-                var layout = D3D12MaterialBindingLayout.Capture(item.Source);
-                string profileName = string.IsNullOrWhiteSpace(item.Name) ? "character" : item.Name.Trim();
-                if (profileName.Length > 128)
-                    profileName = profileName[..128];
-                StagedMappings[item.Id] = new D3D12MaterialBindingProfile(
-                    $"guess-roles-{item.Id:N}",
-                    profileName,
-                    layout.Fingerprint,
-                    [],
-                    layout.Version,
-                    outlineWidths: [],
-                    pipelineId: null,
-                    guessMaterialRoles: false);
-            }
-        }
+        var targets = edit.Composition.Objects.Select(static item => new D3D12MaterialBindingRoleTarget(
+            item.Id,
+            item.Name,
+            item.Role == ModelRole.Character,
+            item.Source));
+        var nextMappings = D3D12MaterialBindingProfile.ApplyGuessMaterialRoles(targets, StagedMappings, enabled);
+
+        StagedMappings.Clear();
+        foreach (var pair in nextMappings)
+            StagedMappings[pair.Key] = pair.Value;
 
         StagedGuessMaterialRoles = enabled;
         MappingsMutated = true;
@@ -973,25 +957,36 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
             throw new ArgumentOutOfRangeException(nameof(pose), "Camera distance and FOV must be finite.");
         if (!float.IsFinite(pose.ViewOffset.X) || !float.IsFinite(pose.ViewOffset.Y))
             throw new ArgumentOutOfRangeException(nameof(pose), "Camera ViewOffset must be finite.");
-        _ = new PmmCameraPose(
+        var pmmPose = new PmmCameraPose(
             pose.LookAt,
             pose.AngleRadians,
             pose.Distance,
             pose.FovDegrees,
             pose.Perspective,
             IgnoreParentRotation: pose.IgnoreParentRotation,
-            ViewOffset: pose.ViewOffset).CreateCamera().ViewProjection(1, 1);
+            ViewOffset: pose.ViewOffset);
+        _ = pmmPose.CreateCamera().ViewProjection(1, 1);
 
         uint currentIntFrame = (uint)Math.Max(0, (long)Math.Floor(coordinator.ResolveCurrentFrame()));
         if (registerKeyframe)
         {
             var edit = RequireExistingEdit();
             uint targetFrame = frame ?? currentIntFrame;
+            // VMD camera keyframes have no separate ViewOffset field; fold ViewOffset into LookAt
+            // via PmmCameraPose.ToKeyframePose() so the registered keyframe preserves exact camera framing.
+            var keyPose = pmmPose.ToKeyframePose();
             var neutral = new NeutralImportedMotion(
                 "カメラ・照明",
                 [],
                 [],
-                CameraKeyframes: [new NeutralImportedCameraKeyframe(targetFrame, pose.LookAt, pose.AngleRadians, pose.Distance, pose.FovDegrees, pose.Perspective, interpolation)]);
+                CameraKeyframes: [new NeutralImportedCameraKeyframe(
+                    targetFrame,
+                    keyPose.LookAt,
+                    keyPose.Angle,
+                    keyPose.Distance,
+                    keyPose.Fov,
+                    keyPose.Perspective,
+                    interpolation)]);
             RegisterSceneTrackKeyframe(edit, neutral);
             if (targetFrame == currentIntFrame)
             {
@@ -1364,9 +1359,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
                 outlines.Add(new D3D12MaterialBindingProfileOutline(ow.Index, ow.Scale.Value));
         }
 
-        string profileName = existing?.Name ?? (string.IsNullOrWhiteSpace(obj.Name) ? "model" : obj.Name.Trim());
-        if (profileName.Length > 128)
-            profileName = profileName[..128];
+        string profileName = existing?.Name ?? D3D12MaterialBindingProfile.SanitizeName(obj.Name, "model");
 
         StagedMappings[objectId] = new D3D12MaterialBindingProfile(
             existing?.StableId ?? $"plugin-edit-{objectId:N}",

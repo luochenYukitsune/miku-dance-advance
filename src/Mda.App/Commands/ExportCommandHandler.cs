@@ -77,31 +77,122 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
         // Reject already-cancelled callers before crossing the irreversible offline file-write boundary.
         cancellationToken.ThrowIfCancellationRequested();
 
-        ExportResult result = await execution.Host.RunExportAsync(
-            expectedDocId,
-            draft,
-            payload.FfmpegPath,
-            payload.FfprobePath,
-            cancellationToken).ConfigureAwait(false);
-
-        string resultJson = HostCommandJson.Serialize(new
+        try
         {
-            completedFrames = result.CompletedFrames,
-            simulationTicks = result.SimulationTicks,
-            backendId = result.BackendId,
-            mediaKind = draft.MediaKind,
-            destination = draft.Destination,
-            frameCount = draft.Request.Plan.FrameCount
-        });
+            ExportResult result = await execution.Host.RunExportAsync(
+                expectedDocId,
+                draft,
+                payload.FfmpegPath,
+                payload.FfprobePath,
+                cancellationToken).ConfigureAwait(false);
 
-        // Once offline output has completed, commit the frozen receipt, idempotency entry, and event
-        // atomically even if post-export cancellation arrived before coordinator commit.
-        return new CommandTargetOutcome(
-            resultJson,
-            MutationKind: RevisionMutationKind.Apply,
-            AdvancesRevision: false,
-            EmitEvent: true,
-            IrreversibleCommit: true);
+            string resultJson = HostCommandJson.Serialize(new
+            {
+                completedFrames = result.CompletedFrames,
+                simulationTicks = result.SimulationTicks,
+                backendId = result.BackendId,
+                mediaKind = draft.MediaKind,
+                destination = draft.Destination,
+                frameCount = draft.Request.Plan.FrameCount,
+                outputPublished = true,
+                cleanupFailed = false
+            });
+
+            // Once offline output has completed, commit the frozen receipt, idempotency entry, and event
+            // atomically even if post-export cancellation arrived before coordinator commit.
+            return new CommandTargetOutcome(
+                resultJson,
+                MutationKind: RevisionMutationKind.Apply,
+                AdvancesRevision: false,
+                EmitEvent: true,
+                IrreversibleCommit: true);
+        }
+        catch (Exception ex) when (FindPublishedFailure(ex) is { } published)
+        {
+            // Output files have already been published on disk by the frame sink; a subsequent cleanup
+            // exception must NOT be misreported as a rolled-back export failure that invites duplicate retries.
+            string[] cleanupDiagnostics = CollectCleanupDiagnostics(ex);
+            string resultJson = HostCommandJson.Serialize(new
+            {
+                completedFrames = draft.Request.Plan.FrameCount,
+                mediaKind = draft.MediaKind,
+                destination = draft.Destination,
+                frameCount = draft.Request.Plan.FrameCount,
+                outputPublished = true,
+                cleanupFailed = true,
+                cleanupError = published.Message,
+                cleanupDiagnostics
+            });
+
+            return new CommandTargetOutcome(
+                resultJson,
+                MutationKind: RevisionMutationKind.Apply,
+                AdvancesRevision: false,
+                EmitEvent: true,
+                IrreversibleCommit: true);
+        }
+    }
+
+    private static IEnumerable<Exception> FailureChain(Exception exception)
+    {
+        var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<Exception>();
+        pending.Push(exception);
+        while (pending.TryPop(out var current))
+        {
+            if (!visited.Add(current)) continue;
+            yield return current;
+            if (current is AggregateException aggregate)
+            {
+                for (int i = aggregate.InnerExceptions.Count - 1; i >= 0; i--)
+                    pending.Push(aggregate.InnerExceptions[i]);
+            }
+            else if (current.InnerException is { } inner)
+                pending.Push(inner);
+        }
+    }
+
+    private static object? Diagnostic(Exception error, string key)
+    {
+        try { return error.Data[key]; }
+        catch (Exception) { return null; } // Custom exception data can be unavailable.
+    }
+
+    private static Exception? FindPublishedFailure(Exception exception) =>
+        FailureChain(exception).FirstOrDefault(error => Diagnostic(error, ExportCoordinator.OutputPublishedDataKey) is true);
+
+    private static string[] CollectCleanupDiagnostics(Exception exception)
+    {
+        var diagnostics = new List<string>();
+        var seen = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+
+        void AddEntry(Exception error)
+        {
+            if (!seen.Add(error)) return;
+            string? phase = Diagnostic(error, "MDA.ViewOutput.Phase") as string;
+            string text = string.IsNullOrWhiteSpace(phase) ? error.Message : $"{phase}: {error.Message}";
+            if (!string.IsNullOrWhiteSpace(text)) diagnostics.Add(text);
+        }
+
+        foreach (var error in FailureChain(exception))
+        {
+            AddEntry(error);
+            if (Diagnostic(error, "ViewOutputCleanupErrors") is IEnumerable<Exception> cleanupErrors)
+            {
+                try
+                {
+                    foreach (var cleanup in cleanupErrors)
+                        if (cleanup is not null) AddEntry(cleanup);
+                }
+                catch (Exception readError)
+                {
+                    diagnostics.Add($"Cannot enumerate export cleanup errors: {readError.GetType().Name}");
+                }
+            }
+            if (Diagnostic(error, "EditorRenderCleanupRetryError") is Exception retry)
+                AddEntry(retry);
+        }
+        return diagnostics.ToArray();
     }
 
     private static async ValueTask<OutputSettingsDraft> BuildValidatedDraftAsync(

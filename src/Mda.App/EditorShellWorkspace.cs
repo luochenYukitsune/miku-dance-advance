@@ -453,9 +453,17 @@ public sealed partial class EditorShellViewModel : IDisposable
     }
     public void Dispose()
     {
-        StopPlayback(); playbackTimer.Tick -= PlaybackTick;
-        scrubSeek.Dispose();
-        DisposeAudioPlayback(); PosePreview.Dispose(); PluginPanels.Dispose(); Workspace.Dispose();
-        StyleInspector.Detach();
+        EditorDisposalCleanup.RunAll(
+            [
+                StopPlayback,
+                () => playbackTimer.Tick -= PlaybackTick,
+                scrubSeek.Dispose,
+                DisposeAudioPlayback,
+                PosePreview.Dispose,
+                PluginPanels.Dispose,
+                Workspace.Dispose,
+                StyleInspector.Detach,
+            ],
+            "One or more editor shell resources failed to dispose.");
     }
 }

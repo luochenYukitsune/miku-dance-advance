@@ -65,23 +65,30 @@ public sealed partial class EditorProjectWorkspace
         IReadOnlyList<PostProcessEntryConfig>? postProcess,
         SkyEnvironmentConfig? sky)
     {
+        var detachedGlobals = styleGlobals is null
+            ? null
+            : styleGlobals.Select(static pair => new KeyValuePair<string, StyleMaterialBindingData>(
+                pair.Key,
+                D3D12ViewRendererHost.DetachBindingData(pair.Value))).ToList();
+        var detachedPostProcess = postProcess is null
+            ? null
+            : postProcess.Select(WorkspaceSnapshotBuilder.DetachPostProcessEntry).ToList();
+        var detachedSky = sky is null
+            ? new SkyEnvironmentConfig(Enabled: false)
+            : WorkspaceSnapshotBuilder.DetachSkyEnvironment(sky);
+
         StyleGlobalParameters.Clear();
-        if (styleGlobals is not null)
+        if (detachedGlobals is not null)
         {
-            foreach (var pair in styleGlobals)
-                StyleGlobalParameters[pair.Key] = D3D12ViewRendererHost.DetachBindingData(pair.Value);
+            foreach (var pair in detachedGlobals)
+                StyleGlobalParameters[pair.Key] = pair.Value;
         }
 
         postProcessStack.Clear();
-        if (postProcess is not null)
-        {
-            foreach (var entry in postProcess)
-                postProcessStack.Add(WorkspaceSnapshotBuilder.DetachPostProcessEntry(entry));
-        }
+        if (detachedPostProcess is not null)
+            postProcessStack.AddRange(detachedPostProcess);
 
-        skyEnvironment = sky is null
-            ? new SkyEnvironmentConfig(Enabled: false)
-            : WorkspaceSnapshotBuilder.DetachSkyEnvironment(sky);
+        skyEnvironment = detachedSky;
 
         pluginRenderRevision++;
         InvalidateWorkspaceSnapshot();
@@ -157,20 +164,28 @@ public sealed partial class EditorProjectWorkspace
 
     private void RestoreStyleGlobals(IReadOnlyDictionary<string, StyleMaterialBindingData>? values)
     {
+        var detached = values is null
+            ? null
+            : values.Select(static pair => new KeyValuePair<string, StyleMaterialBindingData>(
+                pair.Key,
+                D3D12ViewRendererHost.DetachBindingData(pair.Value))).ToList();
+
         StyleGlobalParameters.Clear();
-        if (values is null)
+        if (detached is null)
             return;
-        foreach (var pair in values)
-            StyleGlobalParameters[pair.Key] = D3D12ViewRendererHost.DetachBindingData(pair.Value);
+        foreach (var pair in detached)
+            StyleGlobalParameters[pair.Key] = pair.Value;
     }
 
     private void RestorePostProcessStack(IReadOnlyList<PostProcessEntryConfig>? entries)
     {
+        var detached = entries is null
+            ? null
+            : entries.Select(WorkspaceSnapshotBuilder.DetachPostProcessEntry).ToList();
+
         postProcessStack.Clear();
-        if (entries is null)
-            return;
-        foreach (var entry in entries)
-            postProcessStack.Add(WorkspaceSnapshotBuilder.DetachPostProcessEntry(entry));
+        if (detached is not null)
+            postProcessStack.AddRange(detached);
     }
 
     private sealed class PluginHostAdapter(EditorProjectWorkspace workspace) : IEditorWorkspacePluginHost

@@ -13,34 +13,17 @@ namespace Yukiori.Application;
 
 public readonly record struct PmmCameraPose(Vector3 LookAt,Vector3 Angle,float Distance,float Fov,bool Perspective,int ParentModelIndex=-1,int ParentBoneIndex=0,bool IgnoreParentRotation=false,Vector2 ViewOffset=default)
 {
-    /// <summary>Original parented tracks store the local eye in LookAt; their raw Distance is retained but unused.</summary>
-    public float CameraDepth => ParentModelIndex >= 0 ? LookAt.Z : Distance;
+    internal RuntimeCameraPoseData ToRuntime() => new(LookAt, Angle, Distance, Fov, Perspective,
+        ParentModelIndex, ParentBoneIndex, IgnoreParentRotation, ViewOffset);
 
-    public SceneCamera CreateCamera(Matrix4x4? parent=null)
-    {
-        // Native view orientation is Ry(y)*Rx(x)*Rz(z). Its inverse, not Saba's
-        // different X/Z order, places the world eye and basis using row vectors.
-        var rotation=Matrix4x4.CreateRotationZ(-Angle.Z)*Matrix4x4.CreateRotationX(-Angle.X)*Matrix4x4.CreateRotationY(-Angle.Y);
-        var eye=ParentModelIndex >= 0
-            ? Vector3.TransformNormal(LookAt,rotation)
-            : LookAt+Vector3.TransformNormal(new Vector3(ViewOffset,Distance),rotation);
-        var forward=Vector3.TransformNormal(Vector3.UnitZ,rotation);var up=Vector3.TransformNormal(Vector3.UnitY,rotation);
-        if(parent is {} matrix)
-        {
-            if(IgnoreParentRotation)eye+=matrix.Translation;
-            else {eye=Vector3.Transform(eye,matrix);forward=Vector3.TransformNormal(forward,matrix);up=Vector3.TransformNormal(up,matrix);}
-        }
-        float distance=MathF.Max(.01f,MathF.Abs(CameraDepth));
-        return new(eye,eye+forward,up,2*distance*MathF.Tan(Fov*MathF.PI/360),.1f,10000,Perspective?Fov:null,LeftHanded:true);
-    }
+    /// <summary>Original parented tracks store the local eye in LookAt; their raw Distance is retained but unused.</summary>
+    public float CameraDepth => ToRuntime().CameraDepth;
+
+    public SceneCamera CreateCamera(Matrix4x4? parent=null) => ToRuntime().CreateCamera(parent);
 
     /// <summary>VMD/PMM keys have no separate editor pan. Fold it into their interest without moving the camera.</summary>
-    public PmmCameraPose ToKeyframePose()
-    {
-        var rotation=Matrix4x4.CreateRotationZ(-Angle.Z)*Matrix4x4.CreateRotationX(-Angle.X)*Matrix4x4.CreateRotationY(-Angle.Y);
-        return this with { LookAt=ParentModelIndex >= 0 ? LookAt
-            : LookAt+Vector3.TransformNormal(new Vector3(ViewOffset,0),rotation), ViewOffset=Vector2.Zero };
-    }
+    public PmmCameraPose ToKeyframePose() =>
+        this with { LookAt = ToRuntime().KeyframeLookAt, ViewOffset = Vector2.Zero };
 }
 public readonly record struct PmmLightPose(Vector3 Color,Vector3 Direction);
 

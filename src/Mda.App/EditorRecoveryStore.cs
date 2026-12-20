@@ -780,7 +780,7 @@ public sealed class EditorRecoveryStore
         public List<CleanRetentionSession> CleanSessions { get; } = [];
         public void Dispose()
         {
-            foreach (var session in CleanSessions) session.Dispose();
+            EditorDisposalCleanup.DisposeAll(CleanSessions, "One or more recovery retention leases failed to close.");
         }
     }
 

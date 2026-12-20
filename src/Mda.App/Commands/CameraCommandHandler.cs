@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Numerics;
+using Yukiori.Application;
 using Yukiori.Application.Commands;
 using Yukiori.Plugins.Contracts;
 
@@ -105,17 +106,35 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
             },
             cancellationToken).ConfigureAwait(false);
 
+        Vector3 effectiveLookAt = lookAt;
+        Vector2 effectiveViewOffset = viewOffset;
+        float effectiveFovDegrees = fovDegrees;
+        if (registerKeyframe)
+        {
+            var folded = new PmmCameraPose(
+                lookAt,
+                angleRadians,
+                distance,
+                fovDegrees,
+                perspective,
+                IgnoreParentRotation: pose.IgnoreParentRotation,
+                ViewOffset: viewOffset).ToKeyframePose();
+            effectiveLookAt = folded.LookAt;
+            effectiveViewOffset = folded.ViewOffset;
+            effectiveFovDegrees = Math.Clamp((int)MathF.Round(folded.Fov), 1, 180);
+        }
+
         return new CommandTargetOutcome(HostCommandJson.Serialize(new
         {
-            lookAt = HostCommandJson.ToArray(lookAt),
+            lookAt = HostCommandJson.ToArray(effectiveLookAt),
             angleRadians = HostCommandJson.ToArray(angleRadians),
             distance,
-            fovDegrees,
+            fovDegrees = effectiveFovDegrees,
             perspective,
             parentObjectId,
             parentBoneIndex = payload.ParentBoneIndex,
             ignoreParentRotation = pose.IgnoreParentRotation,
-            viewOffset = HostCommandJson.ToArray(viewOffset),
+            viewOffset = HostCommandJson.ToArray(effectiveViewOffset),
             registeredKeyframe = registerKeyframe,
             frame = effectiveFrame
         }));

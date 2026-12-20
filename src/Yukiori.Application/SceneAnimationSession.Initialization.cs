@@ -27,7 +27,7 @@ public sealed partial class SceneAnimationSession
         if (substeps == 0 || !entries.Any(entry => entry.Controller?.PhysicsEnabled == true)) return published;
         var next = (Entry[])entries.Clone();
         using var aggregation = PoseEvaluationMetrics.AggregateBoundaries();
-        bool shared = pmmControls is not null || sharedWorld is not null;
+        bool shared = HasControlTracks || sharedWorld is not null;
         // Saba's SyncPhysics retains node-before/physics/node-after at every warm boundary and
         // leaves vertex deformation for presentation. Soft pins and collision surfaces still need
         // the established full path; only a completely rigid graph may defer its intermediate skins.
@@ -37,10 +37,9 @@ public sealed partial class SceneAnimationSession
         {
             // Hold the displayed acceleration for the entire warmup. A zero-delta noise update
             // on a linear key would also overwrite the value held by the next noisy playback tick.
-            if (pmmControls is not null)
+            if (controlTracks is not null)
             {
-                var gravity = pmmControls.GravityAt(CurrentFrame);
-                SetControlGravity(next, gravity.NoiseEnabled ? controlNoise.Current : gravity.WorldGravity);
+                SetControlGravity(next, controlTracks.HoldGravity(CurrentFrame));
             }
             SharedBoundaryGraph? graph = null;
             if (deferSharedRigidSkinning)
@@ -132,7 +131,7 @@ public sealed partial class SceneAnimationSession
                             controller.SetOutsideParents(EffectiveOutsideParents(entry.Object.Id, next, outsideBindings));
                         double local = Math.Min(CurrentFrame, controller.DurationFrames);
                         var pose = controller.PhysicsEnabled
-                            ? controller.Advance(local, CharacterPhysicsSession.FixedStepSeconds,
+                            ? controller.Advance(CurrentFrame, CharacterPhysicsSession.FixedStepSeconds,
                                 motion.IkEnabled, motion.MorphsEnabled, applyImpulses: false)
                             : controller.SampleAt(local, motion.IkEnabled, motion.MorphsEnabled);
                         next[index] = entry with { LocalFrame = SharedLocalFrame(entry, pose) };

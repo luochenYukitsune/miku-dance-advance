@@ -124,16 +124,12 @@ public sealed class PmaAccessoryPersistenceCapture
         if (!extensions.TryGetValue(ExtensionName, out var payload) || !JsonElement.DeepEquals(Payload, payload))
             throw new InvalidDataException("Accessory persistence requires its exact validated opaque extension payload.");
     }
-}
 
-public sealed partial class ScenePmmControlState
-{
     // This only reuses the canonical PMM reader on the already validated payload. Native-name skeleton
     // matching remains in Restore; no second timeline, parent mapping or authored representation is created.
-    internal static void ValidateAccessoryPersistencePayload(PmaAccessoryPersistenceCapture persistence,
-        ScenePmmControlPayload? payload, IReadOnlyCollection<Guid> modelIds)
+    internal void ValidateControlPayload(ScenePmmControlPayload? payload, IReadOnlyCollection<Guid> modelIds)
     {
         if (payload is null) throw new InvalidDataException("Prepared accessory persistence requires complete PMM control metadata.");
-        persistence.ValidateDeclaredIds(Read(payload.DocumentBytes, payload.AnsiCodePage).Accessories.Select(item => item.Index), modelIds);
+        ValidateDeclaredIds(ScenePmmControlState.Read(payload.DocumentBytes, payload.AnsiCodePage).Accessories.Select(item => item.Index), modelIds);
     }
 }

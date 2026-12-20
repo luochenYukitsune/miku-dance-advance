@@ -137,9 +137,19 @@ internal sealed partial class EditorStartupApplication
                     .RankCandidatesAsync(defaultCandidates, availablePackage.Size, probeCts.Token);
             }
 
-            metrics.RecordFirstInteractive(EditorStartupInteractiveSource.StartupUpdateReview);
-            var choice = await startup.ReviewUpdateAsync(release, activeHandler is not null, token);
+            var reviewTask = startup.ReviewUpdateAsync(release, activeHandler is not null, token);
+            if (!reviewTask.IsCompleted)
+            {
+                ObserveSurfaceInteractiveAsync(
+                    startup,
+                    EditorStartupInteractiveSource.StartupUpdateReview,
+                    token,
+                    () => !reviewTask.IsCompleted && !closed && !lifetimeExited);
+            }
+            var choice = await reviewTask;
             token.ThrowIfCancellationRequested();
+            if (!closed && !lifetimeExited)
+                metrics.RecordFirstInteractive(EditorStartupInteractiveSource.StartupUpdateReview);
             if (choice != EditorStartupUpdateDecision.Upgrade)
                 probeCts?.Cancel();
             if (choice == EditorStartupUpdateDecision.SkipVersion)

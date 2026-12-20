@@ -377,7 +377,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
                 candidate.DeferVertexSkinningToRenderer = true;
             IEditorProjectMetadata? metadata;
             try { metadata = PrepareInitialModelMetadata(candidate); }
-            catch { candidate.Dispose(); throw; }
+            catch (Exception error) { EditorDisposalCleanup.DisposeAfterFailure(candidate, error, "EditorAddModelCleanupError"); throw; }
             var beforeMetadata = ProjectMetadata;
             Session = candidate; ProjectMetadata = metadata;
             standaloneSessions.Add(Session);
@@ -633,35 +633,14 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         var before = SnapshotMappings();
         bool beforeGuess = GuessMaterialRoles;
 
-        foreach (var item in session.Objects)
-        {
-            if (MaterialBindings.TryGetValue(item.Id, out var existing))
-            {
-                if (enabled && existing.Materials.Count == 0 && existing.OutlineWidths.Count == 0 && existing.PipelineId is null)
-                    MaterialBindings.Remove(item.Id);
-                else
-                    MaterialBindings[item.Id] = new D3D12MaterialBindingProfile(
-                        existing.StableId, existing.Name, existing.LayoutFingerprint,
-                        existing.Materials, existing.LayoutVersion, existing.OutlineWidths,
-                        existing.PipelineId, guessMaterialRoles: enabled);
-            }
-            else if (!enabled && item.Role == ModelRole.Character)
-            {
-                var layout = D3D12MaterialBindingLayout.Capture(item.Source);
-                string profileName = string.IsNullOrWhiteSpace(item.Name) ? "character" : item.Name.Trim();
-                if (profileName.Length > 128) profileName = profileName[..128];
-                MaterialBindings[item.Id] = new D3D12MaterialBindingProfile(
-                    $"guess-roles-{item.Id:N}",
-                    profileName,
-                    layout.Fingerprint,
-                    [],
-                    layout.Version,
-                    outlineWidths: [],
-                    pipelineId: null,
-                    guessMaterialRoles: false);
-            }
-        }
+        var targets = session.Objects.Select(static item => new D3D12MaterialBindingRoleTarget(
+            item.Id,
+            item.Name,
+            item.Role == ModelRole.Character,
+            item.Source));
+        var nextMappings = D3D12MaterialBindingProfile.ApplyGuessMaterialRoles(targets, MaterialBindings, enabled);
 
+        RestoreMappings(nextMappings);
         GuessMaterialRoles = enabled;
         history.Record(new WorkspaceStateStep(session, before, SnapshotMappings(), ProjectMetadata, ProjectMetadata,
             preservePoseDrafts: true, guessMaterialRolesChange: (beforeGuess, enabled)));
@@ -932,6 +911,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private void OpenCore(string path, Action<SceneProjectSession>? validateCandidate, bool recovered, CancellationToken token,
         bool notifyChanged = true, string? recoveredUpgradePath = null)
     {
+        using var prepared = PrepareOpen(path, token, validateCandidate);
+        prepared.Adopt(token, recovered, notifyChanged, recoveredUpgradePath);
+    }
+
+    internal PreparedOpen PrepareOpen(string path, CancellationToken token,
+        Action<SceneProjectSession>? validateCandidate = null)
+    {
         ObjectDisposedException.ThrowIf(disposed, this);
         RequireNoActivePluginTransaction();
         string fullPath = ProjectFormat.RequirePath(path);
@@ -949,13 +935,55 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             ValidateProjectMetadata(loaded.Metadata, loaded.Package.Session);
             drafts = EditorPoseDraftPackage.Read(loaded.Package);
             validateCandidate?.Invoke(loaded.Package.Session);
-            token.ThrowIfCancellationRequested(); CloseContent();
+            token.ThrowIfCancellationRequested();
+            return new PreparedOpen(this, fullPath, loaded, drafts);
         }
         catch (Exception error)
         {
             EditorProjectPersistence.DisposeFailedCandidate(loaded.Package, error);
             throw;
         }
+    }
+
+    // Keeps the fully validated package alive across the editor's unsaved-change dialogs.
+    internal sealed class PreparedOpen(EditorProjectWorkspace owner, string fullPath,
+        EditorProjectLoadedCandidate loaded, EditorPoseDraftPackage drafts) : IDisposable
+    {
+        private bool ownsPackage = true;
+
+        internal void Adopt(CancellationToken token, bool recovered = false, bool notifyChanged = true,
+            string? recoveredUpgradePath = null)
+        {
+            ObjectDisposedException.ThrowIf(!ownsPackage, this);
+            try
+            {
+                ObjectDisposedException.ThrowIf(owner.disposed, owner);
+                owner.RequireNoActivePluginTransaction();
+                token.ThrowIfCancellationRequested();
+                owner.CloseContent();
+            }
+            catch (Exception error)
+            {
+                ownsPackage = false;
+                EditorProjectPersistence.DisposeFailedCandidate(loaded.Package, error);
+                throw;
+            }
+
+            ownsPackage = false;
+            owner.PublishOpen(fullPath, loaded, drafts, recovered, notifyChanged, recoveredUpgradePath);
+        }
+
+        public void Dispose()
+        {
+            if (!ownsPackage) return;
+            ownsPackage = false;
+            loaded.Package.Dispose();
+        }
+    }
+
+    private void PublishOpen(string fullPath, EditorProjectLoadedCandidate loaded, EditorPoseDraftPackage drafts,
+        bool recovered, bool notifyChanged, string? recoveredUpgradePath)
+    {
         // All schemas, renderer metadata and mapping dictionaries were prepared before old owners
         // were released. Publication only transfers complete references and does no renderer binding.
         package = loaded.Package; Session = loaded.Package.Session; OpenedPoseDrafts = drafts;
@@ -1149,8 +1177,18 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         cts?.Dispose();
     }
 
+    private void RequireCloseAllowed()
+    {
+        foreach (var retained in standaloneSessions)
+            if (retained.IsEditing)
+                throw new InvalidOperationException("Cannot dispose the owner inside its edit transaction.");
+        if (package?.Session.IsEditing == true || Session?.IsEditing == true)
+            throw new InvalidOperationException("Cannot dispose the owner inside its edit transaction.");
+    }
+
     private void CloseContent()
     {
+        RequireCloseAllowed();
         Guid closingDocId;
         bool hadOpenDocument;
         lock (dirtySync)
@@ -1161,12 +1199,13 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             hadOpenDocument = Session is not null || package is not null;
         }
         CancelShaderPrewarm(wait: false);
+        var toDispose = new List<IDisposable>();
         foreach (var retained in standaloneSessions)
-            if (!ReferenceEquals(retained, package?.Session)) retained.Dispose();
-        if (package is not null) package.Dispose();
-        else if (Session is { } current && !standaloneSessions.Contains(current)) current.Dispose();
-        // Keep the ownership set until the current-session check, so the active standalone owner
-        // (also retained by workspace Undo) is disposed exactly once.
+            if (!ReferenceEquals(retained, package?.Session)) toDispose.Add(retained);
+        if (package is not null) toDispose.Add(package);
+        else if (Session is { } current && !standaloneSessions.Contains(current)) toDispose.Add(current);
+        // Clear all workspace ownership and state before releasing sessions so a throwing Dispose
+        // can neither leave dangling references nor skip remaining session disposals.
         standaloneSessions.Clear();
         history.Clear();
         OpenedPoseDrafts = EditorPoseDraftPackage.Empty;
@@ -1181,20 +1220,40 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         GuessMaterialRoles = true;
         lock (dirtySync) documentId = Guid.NewGuid();
         InvalidateWorkspaceSnapshot();
-        if (hadOpenDocument)
-            PluginService?.EventBus.Publish(new ProjectClosedEvent(DateTimeOffset.UtcNow, closingDocId));
+        EditorDisposalCleanup.RunAll(
+            [
+                () => EditorDisposalCleanup.DisposeAll(toDispose, "One or more workspace sessions failed to close."),
+                () =>
+                {
+                    if (hadOpenDocument)
+                        PluginService?.EventBus.Publish(new ProjectClosedEvent(DateTimeOffset.UtcNow, closingDocId));
+                },
+            ],
+            "One or more workspace sessions failed to close.");
     }
     public static string CacheDirectory => EditorUserDataPaths.Current.ProjectCacheDirectory;
     public void Dispose()
     {
         if (disposed) return;
+        RequireCloseAllowed();
         // A failed native cleanup remains owned here. Keep the workspace retryable and its
         // content alive until no detached renderer still depends on the export lifetime.
         RenderCleanup.DrainAsync().AsTask().ConfigureAwait(false).GetAwaiter().GetResult();
-        CancelShaderPrewarm(wait: true);
-        CloseContent(); CancelShaderPrewarm(wait: true);
-        PluginService?.DetachWorkspace(this);
-        pluginCoordinator.Dispose();
-        disposed = true;
+        try
+        {
+            EditorDisposalCleanup.RunAll(
+                [
+                    () => CancelShaderPrewarm(wait: true),
+                    CloseContent,
+                    () => CancelShaderPrewarm(wait: true),
+                    () => PluginService?.DetachWorkspace(this),
+                    pluginCoordinator.Dispose,
+                ],
+                "One or more workspace resources failed to dispose.");
+        }
+        finally
+        {
+            disposed = true;
+        }
     }
 }

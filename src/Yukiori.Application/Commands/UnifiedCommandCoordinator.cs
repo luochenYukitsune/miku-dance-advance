@@ -114,7 +114,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
                     envelope.CommandId,
                     validationError!,
                     _revisionState.Current,
-                    _timeProvider.GetUtcNow());
+                    ReceiptTime());
             }
 
             if (!CanonicalJsonHasher.TryCanonicalizeAndHash(
@@ -128,7 +128,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
                     envelope.CommandId,
                     payloadError!,
                     _revisionState.Current,
-                    _timeProvider.GetUtcNow());
+                    ReceiptTime());
             }
 
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposing), this);
@@ -152,7 +152,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
                         envelope.CommandId,
                         acquisition.Error!,
                         _revisionState.Current,
-                        _timeProvider.GetUtcNow());
+                        ReceiptTime());
 
                 case CommandLedgerAcquisitionKind.JoinedInFlight:
                     return await WaitForJoinedInFlightAsync(envelope, acquisition.InFlightTask!, cancellationToken)
@@ -254,7 +254,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
                 envelope.CommandId,
                 new CommandError(CommandErrorCode.Cancelled, "Caller cancelled while waiting for in-flight command."),
                 _revisionState.Current,
-                _timeProvider.GetUtcNow());
+                ReceiptTime());
         }
     }
 
@@ -268,6 +268,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
         CommandExecutionContext? context = null;
         bool targetInvoked = false;
         bool committed = false;
+        bool effectIsFinal = false;
         bool abandonedForDisposal = false;
 
         try
@@ -308,7 +309,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
                         CommandErrorCode.RevisionConflict,
                         $"Expected document/revision ({envelope.DocumentId ?? "*"}@{envelope.ExpectedRevision?.ToString() ?? "*"}) does not match current state ({currentRevision})."),
                     currentRevision,
-                    _timeProvider.GetUtcNow());
+                    ReceiptTime());
 
                 _ledger.Complete(envelope.CommandId, leaseId, conflictReceipt);
                 return conflictReceipt;
@@ -320,14 +321,38 @@ public sealed class UnifiedCommandCoordinator : IDisposable
             targetInvoked = true;
             CommandTargetOutcome outcome = await _target.ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
 
+            effectIsFinal = outcome.IrreversibleCommit;
             // Once a target crosses an irreversible commit boundary (such as scene.new resetting
             // the live workspace document), commit the coordinator transition atomically even if
             // cancellation arrived after the irreversible host mutation took effect.
-            if (!outcome.IrreversibleCommit)
-                cancellationToken.ThrowIfCancellationRequested();
+            // For reversible outcomes, attempt rollback on post-execute cancellation; only report
+            // Cancelled and abandon the in-flight lease if rollback actually succeeds. If rollback
+            // fails, the mutation remains in effect on the target, so commit the outcome atomically
+            // rather than falsely reporting rollback and permitting duplicate retry execution.
+            if (!outcome.IrreversibleCommit && cancellationToken.IsCancellationRequested)
+            {
+                string? rollbackNote = await SafeRollbackAsync(
+                    context,
+                    new OperationCanceledException("Command execution was cancelled after target applied.", cancellationToken))
+                    .ConfigureAwait(false);
 
+                if (rollbackNote is null)
+                {
+                    var cancelledReceipt = CommandResultEnvelope.Failure(
+                        envelope.ProtocolVersion,
+                        envelope.CommandId,
+                        new CommandError(CommandErrorCode.Cancelled, "Command execution was cancelled and rolled back."),
+                        _revisionState.Current,
+                        ReceiptTime());
+
+                    _ledger.AbandonInFlight(envelope.CommandId, leaseId, cancelledReceipt);
+                    return cancelledReceipt;
+                }
+                effectIsFinal = true;
+            }
+
+            DateTimeOffset completedAtUtc = ReceiptTime();
             ProjectRevision updatedRevision = ApplyRevisionTransition(outcome, currentRevision);
-            DateTimeOffset completedAtUtc = _timeProvider.GetUtcNow();
             CommandResultEnvelope frozenReceipt = CommandResultEnvelope.Success(
                 envelope.ProtocolVersion,
                 envelope.CommandId,
@@ -357,20 +382,35 @@ public sealed class UnifiedCommandCoordinator : IDisposable
         {
             throw;
         }
+        catch (Exception ex) when (!committed && effectIsFinal)
+        {
+            // The host effect is already durable. A failed revision transition must not authorize a retry.
+            var receipt = CommandResultEnvelope.Failure(
+                envelope.ProtocolVersion, envelope.CommandId,
+                new CommandError(CommandErrorCode.ExecutionFailed,
+                    "The command took effect, but coordinator finalization failed.", ex.Message),
+                _revisionState.Current, ReceiptTime());
+            _ledger.Complete(envelope.CommandId, leaseId, receipt);
+            return receipt;
+        }
         catch (OperationCanceledException ex) when (!committed)
         {
             string? rollbackNote = targetInvoked && context is not null
                 ? await SafeRollbackAsync(context, ex).ConfigureAwait(false)
                 : null;
 
+            string message = rollbackNote is null
+                ? "Command execution was cancelled and rolled back."
+                : "Command execution was cancelled, but rollback failed.";
+
             var cancelledReceipt = CommandResultEnvelope.Failure(
                 envelope.ProtocolVersion,
                 envelope.CommandId,
-                new CommandError(CommandErrorCode.Cancelled, "Command execution was cancelled and rolled back.", rollbackNote),
+                new CommandError(CommandErrorCode.Cancelled, message, rollbackNote),
                 _revisionState.Current,
-                _timeProvider.GetUtcNow());
+                ReceiptTime());
 
-            _ledger.AbandonInFlight(envelope.CommandId, leaseId, cancelledReceipt);
+            FinishFailure(cancelledReceipt, leaseId, rollbackNote);
             return cancelledReceipt;
         }
         catch (CommandRejectedException ex) when (!committed)
@@ -393,9 +433,9 @@ public sealed class UnifiedCommandCoordinator : IDisposable
                 envelope.CommandId,
                 error,
                 _revisionState.Current,
-                _timeProvider.GetUtcNow());
+                ReceiptTime());
 
-            _ledger.AbandonInFlight(envelope.CommandId, leaseId, rejectedReceipt);
+            FinishFailure(rejectedReceipt, leaseId, rollbackNote);
             return rejectedReceipt;
         }
         catch (Exception ex) when (!committed)
@@ -404,21 +444,44 @@ public sealed class UnifiedCommandCoordinator : IDisposable
                 ? await SafeRollbackAsync(context, ex).ConfigureAwait(false)
                 : null;
 
+            string message = rollbackNote is null
+                ? "Command execution failed and was rolled back."
+                : "Command execution failed and rollback failed.";
             string details = rollbackNote is null ? ex.Message : $"{ex.Message}; rollback error: {rollbackNote}";
             var failedReceipt = CommandResultEnvelope.Failure(
                 envelope.ProtocolVersion,
                 envelope.CommandId,
-                new CommandError(CommandErrorCode.ExecutionFailed, "Command execution failed and was rolled back.", details),
+                new CommandError(CommandErrorCode.ExecutionFailed, message, details),
                 _revisionState.Current,
-                _timeProvider.GetUtcNow());
+                ReceiptTime());
 
-            _ledger.AbandonInFlight(envelope.CommandId, leaseId, failedReceipt);
+            FinishFailure(failedReceipt, leaseId, rollbackNote);
             return failedReceipt;
         }
         finally
         {
             if (gateAcquired)
                 _executionGate.Release();
+        }
+    }
+
+    private void FinishFailure(CommandResultEnvelope receipt, long leaseId, string? rollbackError)
+    {
+        // A rejection is retryable only when the target was untouched or successfully restored.
+        if (rollbackError is null)
+            _ledger.AbandonInFlight(receipt.CommandId, leaseId, receipt);
+        else
+            _ledger.Complete(receipt.CommandId, leaseId, receipt);
+    }
+
+    private DateTimeOffset ReceiptTime()
+    {
+        // Receipt metadata must not strand a lease or invalidate an already published result.
+        try { return _timeProvider.GetUtcNow(); }
+        catch (Exception error)
+        {
+            System.Diagnostics.Trace.TraceWarning("Command receipt clock failed ({0}), using UTC.", error.GetType().Name);
+            return DateTimeOffset.UtcNow;
         }
     }
 
@@ -431,7 +494,7 @@ public sealed class UnifiedCommandCoordinator : IDisposable
                 CommandErrorCode.Cancelled,
                 "Command coordinator was disposed before command execution started."),
             _revisionState.Current,
-            _timeProvider.GetUtcNow());
+            ReceiptTime());
 
         _ledger.AbandonInFlight(envelope.CommandId, leaseId, disposedReceipt);
         return new ObjectDisposedException(GetType().FullName, "Command coordinator was disposed before command execution started.");
