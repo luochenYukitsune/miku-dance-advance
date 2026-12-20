@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-20T04:53:06.9524273Z",
+    "generatedAtUtc":  "2026-12-20T06:02:18.6639718Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,16 +58,16 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  2014,
-                     "indexedCsharpAndProjectFiles":  2014,
+                     "expectedCsharpAndProjectFiles":  2016,
+                     "indexedCsharpAndProjectFiles":  2016,
                      "missing":  [
 
                                  ],
                      "extra":  [
 
                                ],
-                     "srcCsharpAndProjectFiles":  976,
-                     "testCsharpAndProjectFiles":  1019,
+                     "srcCsharpAndProjectFiles":  977,
+                     "testCsharpAndProjectFiles":  1020,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -590,7 +590,7 @@
                                                    ],
                          "purpose":  "插件清单／版本／依赖与加载、启停、注册回滚",
                          "status":  "implemented; scoped CPU and headless verification",
-                         "sourceAndProjectFileCount":  23,
+                         "sourceAndProjectFileCount":  24,
                          "projectReferences":  [
                                                    "src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj"
                                                ],
@@ -822,7 +822,7 @@
                                                    ],
                          "purpose":  "插件 API 2 端到端集成与 GPU 场景验证测试",
                          "status":  "implemented; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  57,
+                         "sourceAndProjectFileCount":  58,
                          "projectReferences":  [
                                                    "src/Yukiori.Core/Yukiori.Core.csproj",
                                                    "src/Yukiori.Formats/Yukiori.Formats.csproj",
@@ -2664,8 +2664,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  1242,
-                      "sha256":  "00abfc24123298ce3e02755ceb39b3d20171cb3ce8dcd480d95dffae95f54807",
+                      "bytes":  1423,
+                      "sha256":  "8fb3e0e10e42e5168b5df5fbd54cb121266d489c7f2a32f8b0548fe56ea42ce6",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -2716,8 +2716,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  52368,
-                      "sha256":  "1912106b5dc2c642b6d7b7527e10b2d0ea4af96167c338d09ad5a7325c8b573a",
+                      "bytes":  54742,
+                      "sha256":  "55137269dfb1c594f2f72c516a912707b31b5719565698df97637733a74c5a33",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -2729,8 +2729,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  27696,
-                      "sha256":  "fd9df74b8e4150d67a1211703b101dd2be53e2a39b93a1eb98fe329bed5fe946",
+                      "bytes":  28773,
+                      "sha256":  "8379a74fb8120f87dd1f9787766a04687e3b067512e148abad9281b538bf6416",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -10787,8 +10787,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  46839,
-                      "sha256":  "e6962e0ad32eeae3f14cdb276f029f839e8acd708575be4ad2435a798893b49f",
+                      "bytes":  47607,
+                      "sha256":  "ec3a1dda7c9e8925c34f7206f9ef9669942e54943c04e21e5be8af5b2bf60120",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -10800,8 +10800,8 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  21151,
-                      "sha256":  "77638e1c3ff7deab1ef939bb0dc826c133a8ef440d52a25fed154fd4260e6d25",
+                      "bytes":  20806,
+                      "sha256":  "7550e7d776d439ce004a02f1346367db9faa4429ac6cb08b1fc9eba9216cf24a",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -10956,8 +10956,21 @@
                                                     "插件加载器"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  16727,
-                      "sha256":  "137cc998148a3d1df013ed2baa566ab09f3a459070fac907e372f59bdcb0e627",
+                      "bytes":  17424,
+                      "sha256":  "723eb3d5d814566c1e9da123f19dae1060eec9c39411c0c7efbc1884fa6b62c1",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "src/Yukiori.Plugins/PluginManager.Isolation.cs",
+                      "project":  "Yukiori.Plugins",
+                      "role":  "product",
+                      "productModule":  "插件加载器",
+                      "relatedProductModules":  [
+                                                    "插件加载器"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  3307,
+                      "sha256":  "a0ece87881e4f2844b1617d740d3a12d70d93fa27f286c5f322e08d0b1ef4e78",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -15418,8 +15431,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  8783,
-                      "sha256":  "e0f834f98a86aa6d66bf58e9febd0723a7a2191afd14743c3ecd234d5de969d9",
+                      "bytes":  11460,
+                      "sha256":  "751057b6f84fac029bedec563e63e145713d8dfc3750058b77dd7d90450eb85d",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
@@ -23936,6 +23949,21 @@
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
+                      "path":  "tests/Mda.Plugins.E2E.Tests/Tier2/EditorPluginExecutionTests.cs",
+                      "project":  "Mda.Plugins.E2E.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "插件加载器",
+                                                    "现代渲染引擎",
+                                                    "GUI"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  13459,
+                      "sha256":  "05c9300488002634a696761cfada12c11f02441eaafab3e9f9aeac29e1e980cf",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
                       "path":  "tests/Mda.Plugins.E2E.Tests/Tier2/T2_F01_ContractsNegativeTests.cs",
                       "project":  "Mda.Plugins.E2E.Tests",
                       "role":  "test",
@@ -30085,16 +30113,16 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  204264,
-                                "sha256":  "112c0e24ec44b391919f3e2761c73c025b480435fdde9385ecc8198fe8555a93"
+                                "bytes":  204968,
+                                "sha256":  "204451c57c01d26eb796fcc8a30bc378f9b1838973b0b53250657dbfc053cb70"
                             },
                             {
                                 "path":  "src/Mda.App/Assets/Localization/ja.json",
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  254063,
-                                "sha256":  "0b97492a2bea4f56d39f5a7e842d9eca7ee0b9175e970cb978fd5203550d784c"
+                                "bytes":  255101,
+                                "sha256":  "4e79c62cc98a7cbeb7dab73d9c40ef66028a5817f345824d3af796523f03ff71"
                             },
                             {
                                 "path":  "src/Mda.App/Assets/Localization/manifest.json",
@@ -30117,8 +30145,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  199716,
-                                "sha256":  "dbfe09fe4d1659ff404d266bb18da2bcac1b695c541786f1e18b9681ef844961"
+                                "bytes":  200447,
+                                "sha256":  "e24fa97c6fb3fc5424ac86bde7e2f31e7082718f3273c3c769b0f07d8bf0f9b6"
                             },
                             {
                                 "path":  "src/Mda.App/EditorAboutWindow.axaml",
