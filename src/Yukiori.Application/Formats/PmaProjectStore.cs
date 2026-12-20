@@ -4,8 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Buffers;
 using System.IO.Compression;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Yukiori.Formats;
@@ -137,7 +137,7 @@ public static partial class PmaProjectStore
             options.AccessoryPersistence?.ValidateSelected(extensions, additionalResources, captured.Retained, selection, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             Guid projectId = captured.ProjectIdentity ?? captured.Retained?.ProjectId ?? Guid.NewGuid();
-            var snapshot = new PmaSaveSnapshot(new(captured, frozenOptions, additionalResources, extensions, projectId, lease, kind));
+            var snapshot = new PmaSaveSnapshot(new(captured, frozenOptions, additionalResources, extensions, projectId, lease, kind, project.PmaTargets));
             // Establish the session identity on its owner. Background saves never touch the live session,
             // and successive recovery captures of an unnamed project still share one stable identity.
             project.PmaProjectIdentity = projectId;
@@ -150,7 +150,7 @@ public static partial class PmaProjectStore
         }
     }
 
-    internal static void SaveSnapshot(string path, PmaSaveData captured, CancellationToken cancellationToken)
+    internal static void SaveSnapshot(string path, PmaSaveData captured, CancellationToken cancellationToken, bool newCopy)
     {
         var project = captured.Project;
         var options = captured.Options;
@@ -160,6 +160,10 @@ public static partial class PmaProjectStore
             throw new IOException("Choose a new file to preserve the original legacy project.");
         if (!Directory.Exists(parent)) throw new DirectoryNotFoundException(parent);
         cancellationToken.ThrowIfCancellationRequested();
+        var target = newCopy ? new SaveConcurrencyGuard() : captured.Targets.ForDestination(destination, cancellationToken);
+        SaveTargetToken expected = newCopy || (project.Retained?.UpgradeSource is not null && !options.AllowReplacingUpgradeCopy)
+            ? SaveTargetToken.ForNewFile(destination)
+            : target.CurrentToken!;
         string stage = FreshDirectory(options.CacheDirectory);
         string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         Exception? failure = null;
@@ -207,7 +211,8 @@ public static partial class PmaProjectStore
             ValidateProjectReferences(stage, manifest, options.ValidationOptions);
             WriteArchive(temporary, manifest, sources, options.ValidationOptions, captured.Kind, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporary, destination, overwrite: project.Retained?.UpgradeSource is null || options.AllowReplacingUpgradeCopy);
+            target.ExecuteGuardedSave(destination, SaveOperationKind.Save,
+                context => context.PublishFile(temporary, cancellationToken), expected, cancellationToken: cancellationToken);
             committed = true;
         }
         catch (Exception exception) { failure = exception; throw; }
@@ -257,6 +262,12 @@ public static partial class PmaProjectStore
     /// Blob digests are still verified by the normal Load path; this is not an integrity acceptance.</summary>
     public static string InspectPackageFormat(string path, PmaLoadOptions? options = null,
         CancellationToken cancellationToken = default)
+        => InspectPackageMetadata(path, options, cancellationToken).Format;
+
+    /// <summary>Reads and validates a PMA/PMC archive manifest summary by path without extracting blobs
+    /// or constructing models/physics. Blob digests remain verified by the full <see cref="Load"/> path.</summary>
+    public static PmaPackageMetadataSummary InspectPackageMetadata(string path, PmaLoadOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         var kind = Path.GetExtension(path).ToLowerInvariant() switch
@@ -267,9 +278,93 @@ public static partial class PmaProjectStore
         };
         options ??= new(); options.Validate(); cancellationToken.ThrowIfCancellationRequested();
         using var input = File.OpenRead(PackagePath(path, kind));
-        if (input.Length > options.MaxPackageBytes) throw new InvalidDataException("PMA package exceeds its input budget.");
-        using var zip = new ZipArchive(input, ZipArchiveMode.Read);
-        return ValidateArchive(zip, options, cancellationToken, kind, verifyBlobDigests: false).Format;
+        return InspectPackageMetadata(input, options, cancellationToken, kind);
+    }
+
+    /// <summary>Reads and validates a Modern PMA archive manifest summary from an open readable stream
+    /// without extracting blobs or constructing models/physics.</summary>
+    public static PmaPackageMetadataSummary InspectPackageMetadata(Stream archiveStream, PmaLoadOptions? options = null,
+        CancellationToken cancellationToken = default)
+        => InspectPackageMetadata(archiveStream, options, cancellationToken, PmaPackageKind.Modern);
+
+    internal static PmaPackageMetadataSummary InspectPackageMetadata(Stream archiveStream, PmaLoadOptions? options,
+        CancellationToken cancellationToken, PmaPackageKind kind)
+    {
+        ArgumentNullException.ThrowIfNull(archiveStream);
+        if (!archiveStream.CanRead)
+            throw new ArgumentException("Archive stream must be readable.", nameof(archiveStream));
+        options ??= new(); options.Validate(); cancellationToken.ThrowIfCancellationRequested();
+        Stream zipInput = archiveStream;
+        MemoryStream? bufferedStream = null;
+        try
+        {
+            if (archiveStream.CanSeek)
+            {
+                if (archiveStream.Length > options.MaxPackageBytes)
+                    throw new InvalidDataException("PMA package exceeds its input budget.");
+            }
+            else
+            {
+                bufferedStream = BufferArchiveStreamBounded(archiveStream, options.MaxPackageBytes, cancellationToken);
+                zipInput = bufferedStream;
+            }
+
+            using var zip = new ZipArchive(zipInput, ZipArchiveMode.Read, leaveOpen: true);
+            Manifest manifest = ValidateArchive(zip, options, cancellationToken, kind, verifyBlobDigests: false);
+            string[] modelSources = manifest.Models
+                .Select(m => m.OriginalSourcePath)
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .ToArray();
+            return new PmaPackageMetadataSummary(
+                manifest.Format,
+                manifest.Version,
+                manifest.ProjectSchema,
+                manifest.ProjectId,
+                manifest.Producer,
+                manifest.Files.Length,
+                modelSources);
+        }
+        finally
+        {
+            bufferedStream?.Dispose();
+        }
+    }
+
+    private static MemoryStream BufferArchiveStreamBounded(Stream source, long maxPackageBytes, CancellationToken cancellationToken)
+    {
+        long maxBufferedBytes = Math.Min(maxPackageBytes, Array.MaxLength);
+        int initialCapacity = (int)Math.Min(maxBufferedBytes, 64 * 1024);
+        var buffered = new MemoryStream(initialCapacity);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            long totalRead = 0;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                long remaining = maxBufferedBytes - totalRead;
+                int toRead = (int)Math.Min(buffer.Length, remaining + 1);
+                int read = source.Read(buffer, 0, toRead);
+                if (read == 0)
+                    break;
+                totalRead = checked(totalRead + read);
+                if (totalRead > maxBufferedBytes)
+                    throw new InvalidDataException("PMA package exceeds its input budget.");
+                cancellationToken.ThrowIfCancellationRequested();
+                buffered.Write(buffer, 0, read);
+            }
+            buffered.Position = 0;
+            return buffered;
+        }
+        catch
+        {
+            buffered.Dispose();
+            throw;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     internal static PmaLoadedProject Load(string path, string cacheDirectory,
@@ -296,12 +391,11 @@ public static partial class PmaProjectStore
                 .Select(f => new PmaAdditionalResource(f.Path, f.Length, f.Sha256)).ToArray());
             // The v1 envelope is common to old and current scenes. Validation requires an
             // exact schema match from v10 onward. Earlier declarations may be upper bounds.
-            PmaUpgradeSource? upgrade = null;
-            if (manifest.ProjectSchema < SceneAnimationProjectStore.DefaultRigidBackendVersion)
-            {
-                input.Position = 0;
-                upgrade = new(input.Name, Hash(input, cancellationToken, input.Length));
-            }
+            input.Position = 0;
+            string packageHash = Hash(input, cancellationToken, input.Length);
+            var loadedToken = new SaveTargetToken(input.Name, input.Length, packageHash, File.GetLastWriteTimeUtc(input.SafeFileHandle));
+            PmaUpgradeSource? upgrade = manifest.ProjectSchema < SceneAnimationProjectStore.DefaultRigidBackendVersion
+                ? new(input.Name, packageHash) : null;
             var retained = new PmaRetainedState(manifest.ProjectId, stage, manifest.Models,
                 manifest.OptionalExtensions.ToDictionary(p => p.Key, p => p.Value.Clone(), StringComparer.Ordinal),
                 resourceReader, inventory, upgrade);
@@ -350,6 +444,7 @@ public static partial class PmaProjectStore
             if (options.ModelAssetTransform is not null && transformed != expectedModels.Length)
                 throw new InvalidDataException("PMA model loader did not visit every validated instance.");
             session.PmaRetention = retained;
+            session.PmaTargets.TrackLoaded(loadedToken);
             session.AdoptPmaRenderingStyles(manifest.OptionalExtensions.TryGetValue(SceneRenderingStyles.ExtensionName, out var styles)
                 ? PmaRenderingStyleState.Parse(styles, manifest.Models.Select(m => m.ObjectId).ToHashSet()) : PmaRenderingStyleState.Default);
             return new(session, retained, manifest.Format);
@@ -704,20 +799,16 @@ public static partial class PmaProjectStore
         if (string.IsNullOrWhiteSpace(name) || name.Length > 256 || !name.Contains('.') || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-')))
             throw new InvalidDataException("PMA extension names must be namespaced ASCII identifiers.");
     }
-    private static bool IsHash(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    private static bool IsHash(string? value) => AssetContentFingerprint.IsValidSha256Hex(value);
     private static string Hash(Stream input, CancellationToken token, long maximum = long.MaxValue)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = new byte[64 * 1024]; long length = 0;
-        while (true)
+        if (maximum < 0) throw new InvalidDataException("PMA entry expanded beyond its declared length.");
+        var options = new AssetHashOptions
         {
-            token.ThrowIfCancellationRequested(); int count = input.Read(buffer);
-            if (count == 0) break;
-            length = checked(length + count); if (length > maximum) throw new InvalidDataException("PMA entry expanded beyond its declared length.");
-            hash.AppendData(buffer, 0, count);
-        }
-        if (maximum != long.MaxValue && length != maximum) throw new InvalidDataException("Truncated PMA resource.");
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
+            MaxBytes = Math.Max(maximum, 1),
+            ExpectedLength = maximum == long.MaxValue ? null : maximum,
+        };
+        return AssetContentHasher.Compute(input, options, token).Digest;
     }
     private static void Copy(Stream input, Stream output, CancellationToken token, long maximum = long.MaxValue)
     {

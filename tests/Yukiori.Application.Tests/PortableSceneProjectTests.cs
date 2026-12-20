@@ -533,6 +533,26 @@ public sealed class PortableSceneProjectTests : IDisposable
         }
     }
 
+    [Fact]
+    public void RedirectDetectedAfterReadingCannotBeTreatedAsAnEmptyTexture()
+    {
+        var composition = Composition(WritePmx());
+        string texture = Path.GetFullPath(Path.Combine(Source, "paint.png"));
+        int reads = 0;
+        FileAttributes Inspect(string path)
+        {
+            var attributes = File.GetAttributes(path);
+            if (string.Equals(path, texture, StringComparison.OrdinalIgnoreCase) && ++reads == 2)
+                return attributes | FileAttributes.ReparsePoint;
+            return attributes;
+        }
+        var options = SaveOptionsWithAttributes(Inspect, leaveMissingEmpty: true);
+        var error = Assert.Throws<IOException>(() => SceneProjectStore.Save(Project, composition, new(), options, Token));
+        Assert.Equal(2, reads);
+        Assert.Null(MissingModelDependencyException.Find(error));
+        Assert.False(File.Exists(Project));
+    }
+
     private static SceneProjectSaveOptions SaveOptionsWithAttributes(Func<string, FileAttributes> getAttributes, bool leaveMissingEmpty)
     {
         var assembly = typeof(SceneProjectSaveOptions).Assembly;

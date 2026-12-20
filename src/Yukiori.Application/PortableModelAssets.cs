@@ -165,10 +165,9 @@ internal static class PortableModelAssets
                 // An attribute probe that fails (e.g. access revoked after loading) is an unreadable dependency
                 // like any other. The filter below lets a confirmed reparse point through, so symlinks/junctions
                 // are never misclassified as missing textures or silently dropped under the manual opt-in.
-                RejectRedirects(dependency, limits.GetAttributes);
                 resource = SnapshotFile(dependency, limits.FileBytes, token, limits.GetAttributes);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !AssetPathSafety.IsReparsePointError(exception))
             {
                 if (capture.LeaveMissingDependenciesEmpty)
                 {
@@ -256,7 +255,7 @@ internal static class PortableModelAssets
                     RejectRedirects(local, limits.GetAttributes);
                     if (!File.Exists(local)) return name;
                 }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !IsRedirectError(exception))
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && !AssetPathSafety.IsReparsePointError(exception))
                 {
                     return name;
                 }
@@ -344,7 +343,7 @@ internal static class PortableModelAssets
     }
 
     private static string Relative(string hash, string name) => $"assets/models/{hash}/{name}";
-    private static bool IsHash(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    private static bool IsHash(string? value) => AssetContentFingerprint.IsValidSha256Hex(value);
     private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private static void Store(string directory, string name, Resource resource, CancellationToken token)
@@ -385,9 +384,9 @@ internal static class PortableModelAssets
         total += length;
     }
 
-    private static FileStream OpenInput(string path, long maximum, Func<string, FileAttributes>? getAttributes = null)
+    private static FileStream OpenInput(string path, long maximum)
     {
-        RejectRedirects(path, getAttributes);
+        RejectRedirects(path);
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length > maximum)
         { stream.Dispose(); throw new InvalidDataException($"Portable input exceeds {maximum} bytes: {path}"); }
@@ -396,30 +395,24 @@ internal static class PortableModelAssets
 
     private static Resource SnapshotFile(string path, long maximum, CancellationToken token, Func<string, FileAttributes>? getAttributes = null)
     {
-        token.ThrowIfCancellationRequested();
-        using var input = OpenInput(path, maximum, getAttributes);
-        long length = input.Length;
-        string hash = Transfer(input, null, length, token);
-        RejectRedirects(path, getAttributes);
-        return new(path, null, length, hash);
+        var fingerprint = AssetContentHasher.ComputeFile(path, CreateHashOptions(maximum, expectedLength: null, getAttributes), token);
+        return new(path, null, fingerprint.Length, fingerprint.Digest);
     }
 
-    // Reuses the framework incremental SHA256 implementation (dotnet/runtime, MIT); no file-sized byte array.
     private static string Transfer(Stream input, Stream? output, long length, CancellationToken token)
+        => AssetContentHasher.ComputeAndCopy(input, output, CreateHashOptions(length, expectedLength: length), token).Digest;
+
+    private static AssetHashOptions CreateHashOptions(long maximum, long? expectedLength, Func<string, FileAttributes>? getAttributes = null)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = new byte[64 * 1024]; long copied = 0;
-        while (true)
+        if (maximum < 0)
+            throw new InvalidDataException("Portable model resources exceed the configured byte budget.");
+        return new AssetHashOptions
         {
-            token.ThrowIfCancellationRequested();
-            int count = input.Read(buffer);
-            if (count == 0) break;
-            if (copied > length - count) throw new InvalidDataException("Portable input grew beyond its declared length.");
-            copied += count; hash.AppendData(buffer, 0, count); output?.Write(buffer, 0, count);
-        }
-        if (copied != length) throw new InvalidDataException("Portable input length changed.");
-        token.ThrowIfCancellationRequested();
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
+            MaxBytes = Math.Max(maximum, 1),
+            ExpectedLength = expectedLength ?? (maximum == 0 ? 0 : null),
+            RejectReparsePoints = true,
+            FileAttributeReader = getAttributes,
+        };
     }
 
     private static byte[] Read(string path, int maximum, CancellationToken token)
@@ -447,24 +440,8 @@ internal static class PortableModelAssets
             ?? throw new InvalidDataException($"Model dependency '{reference}' points outside the model directory.");
     }
 
-    private const string RedirectErrorPrefix = "Portable model paths must not redirect through reparse points: ";
-
-    private static bool IsRedirectError(Exception exception) =>
-        exception is IOException io && io.Message.StartsWith(RedirectErrorPrefix, StringComparison.Ordinal);
-
     private static void RejectRedirects(string path, Func<string, FileAttributes>? getAttributes = null)
-    {
-        var readAttributes = getAttributes ?? File.GetAttributes;
-        for (string? current = Path.GetFullPath(path); current is not null; current = Path.GetDirectoryName(current))
-        {
-            FileAttributes attributes;
-            try { attributes = readAttributes(current); }
-            catch (FileNotFoundException) { continue; }
-            catch (DirectoryNotFoundException) { continue; }
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"{RedirectErrorPrefix}{current}");
-        }
-    }
+        => AssetPathSafety.RejectReparsePoints(path, fileAttributeReader: getAttributes);
 
     private sealed class Manifest
     {

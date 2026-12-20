@@ -63,15 +63,18 @@ public static class VmdWriter
         byte[] bytes = new byte[(int)length];
         using var buffer = new MemoryStream(bytes, writable: true);
         using var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
+        bool preserveNames = options?.PreserveOriginalNames != false;
         WriteName(writer, version == 1 ? "Vocaloid Motion Data file" : "Vocaloid Motion Data 0002", 30, "header.signature", encoding);
         WriteName(writer, options?.ModelNameOverride ?? motion.ModelName, modelNameWidth, "header.modelName", encoding,
-            options?.ModelNameOverride is null ? motion.OriginalModelName : null, options?.PreserveOriginalNames != false);
+            options?.ModelNameOverride is null ? motion.OriginalModelName : null, preserveNames);
+        // Read overrides are scoped by name kind and unpadded bytes, never by frame.
+        var trackNames = new Dictionary<string, string>(StringComparer.Ordinal);
         writer.Write((uint)bones.Length);
         for (int i = 0; i < bones.Length; i++)
         {
             VmdBoneKeyframe key = bones[i];
             string field = $"bones[{i}]";
-            WriteName(writer, key.BoneName, 15, field + ".name", encoding, key.OriginalName, options?.PreserveOriginalNames != false);
+            WriteName(writer, key.BoneName, 15, field + ".name", encoding, key.OriginalName, preserveNames, trackNames);
             writer.Write(key.Frame);
             WriteVector3(writer, key.Translation, field + ".translation");
             Quaternion rotation = key.Rotation;
@@ -84,12 +87,13 @@ public static class VmdWriter
             WriteInterpolation(writer, key.Interpolation, 64, field + ".interpolation");
         }
 
+        trackNames.Clear();
         writer.Write((uint)morphs.Length);
         for (int i = 0; i < morphs.Length; i++)
         {
             VmdMorphKeyframe key = morphs[i];
             string field = $"morphs[{i}]";
-            WriteName(writer, key.MorphName, 15, field + ".name", encoding, key.OriginalName, options?.PreserveOriginalNames != false);
+            WriteName(writer, key.MorphName, 15, field + ".name", encoding, key.OriginalName, preserveNames, trackNames);
             writer.Write(key.Frame);
             WriteSingle(writer, key.Weight, field + ".weight");
         }
@@ -130,6 +134,7 @@ public static class VmdWriter
             WriteSingle(writer, key.Distance, field + ".distance");
         }
 
+        trackNames.Clear();
         writer.Write((uint)ik.Length);
         for (int i = 0; i < ik.Length; i++)
         {
@@ -140,7 +145,7 @@ public static class VmdWriter
             for (int j = 0; j < key.Switches.Count; j++)
             {
                 VmdIkSwitch item = key.Switches[j];
-                WriteName(writer, item.BoneName, 20, $"ik[{i}].bones[{j}].name", encoding, item.OriginalName, options?.PreserveOriginalNames != false);
+                WriteName(writer, item.BoneName, 20, $"ik[{i}].bones[{j}].name", encoding, item.OriginalName, preserveNames, trackNames);
                 writer.Write((byte)(item.Enabled ? 1 : 0));
             }
         }
@@ -159,36 +164,49 @@ public static class VmdWriter
     }
 
     private static void WriteName(BinaryWriter writer, string value, int width, string field, Encoding encoding,
-        VmdEncodedName? original = null, bool preserve = false)
+        VmdEncodedName? original = null, bool preserve = false, Dictionary<string, string>? trackNames = null)
     {
         ArgumentNullException.ThrowIfNull(value, field);
         if (value.Contains('\0'))
             throw new ArgumentException("VMD names cannot contain embedded NUL characters.", field);
+        Span<byte> bytes = stackalloc byte[width];
+        bytes.Clear();
+        int length;
         if (preserve && original is not null)
         {
             if (!string.Equals(original.Value, value, StringComparison.Ordinal))
                 throw new ArgumentException("VMD original name is stale; clear it or disable preservation after renaming.", field);
             if (original.Bytes.Count > width)
                 throw new ArgumentException($"VMD original name exceeds its {width}-byte field.", field);
-            Span<byte> preserved = stackalloc byte[width];
-            preserved.Clear();
-            for (int i = 0; i < original.Bytes.Count; i++) preserved[i] = original.Bytes[i];
-            writer.Write(preserved);
-            return;
+            length = original.Bytes.Count;
+            for (int i = 0; i < length; i++) bytes[i] = original.Bytes[i];
         }
-        try
+        else
         {
-            if (encoding.GetByteCount(value) > width)
-                throw new ArgumentException($"VMD name exceeds its {width}-byte CP{encoding.CodePage} field.", field);
-            Span<byte> bytes = stackalloc byte[width];
-            bytes.Clear();
-            encoding.GetBytes(value.AsSpan(), bytes);
-            writer.Write(bytes);
+            try
+            {
+                if (encoding.GetByteCount(value) > width)
+                    throw new ArgumentException($"VMD name exceeds its {width}-byte CP{encoding.CodePage} field.", field);
+                length = encoding.GetBytes(value.AsSpan(), bytes);
+            }
+            catch (EncoderFallbackException exception)
+            {
+                throw new ArgumentException($"VMD name cannot be encoded as CP{encoding.CodePage}.", field, exception);
+            }
         }
-        catch (EncoderFallbackException exception)
+
+        if (trackNames is not null)
         {
-            throw new ArgumentException($"VMD name cannot be encoded as CP{encoding.CodePage}.", field, exception);
+            // Only allocate a dictionary key for the first occurrence of each payload.
+            Span<char> payload = stackalloc char[length * 2];
+            Convert.TryToHexString(bytes[..length], payload, out _);
+            var names = trackNames.GetAlternateLookup<ReadOnlySpan<char>>();
+            if (!names.TryGetValue(payload, out string? existing))
+                names[payload] = value;
+            else if (!string.Equals(existing, value, StringComparison.Ordinal))
+                throw new ArgumentException("Distinct VMD track names encode to the same bytes.", field);
         }
+        writer.Write(bytes);
     }
 
     private static void WriteSingle(BinaryWriter writer, float value, string field)

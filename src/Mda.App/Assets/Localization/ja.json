@@ -2328,5 +2328,7 @@
   "Mda.Text.FileDrop.Hint.OpenProject": "ドロップしてプロジェクトファイルを開く",
   "Mda.Text.FileDrop.Hint.ImportModelsAndMotions": "ドロップして {0} 件を読み込み（モデルを先に読み込みます）",
   "Mda.Text.FileDrop.Hint.ImportModels": "ドロップしてモデル {0} 件を読み込む",
-  "Mda.Text.FileDrop.Hint.ImportMotions": "ドロップしてモーション／ポーズ {0} 件を読み込む"
+  "Mda.Text.FileDrop.Hint.ImportMotions": "ドロップしてモーション／ポーズ {0} 件を読み込む",
+  "Mda.Text.Vpd.EncodingTitle": "VPD ファイルの文字コードを選択",
+  "Mda.Text.Vpd.EncodingPrompt": "文字コードによってポーズの各項目とボーンやモーフの対応が変わります。一致した数と例を確認して選択してください。\nUTF-8：ボーン {0} 件、モーフ {1} 件。{2}\nCP932：ボーン {3} 件、モーフ {4} 件。{5}"
 }

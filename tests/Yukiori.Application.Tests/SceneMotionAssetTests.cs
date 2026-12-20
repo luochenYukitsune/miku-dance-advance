@@ -8,6 +8,7 @@ using System.Numerics;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using Yukiori.Application.MotionEditing;
 using Yukiori.Formats;
 using Xunit;
 
@@ -20,6 +21,33 @@ public sealed class SceneMotionAssetTests : IDisposable
     private delegate SceneMotionAsset RenameAsset(SceneMotionAsset asset, string name);
 
     public SceneMotionAssetTests() => Directory.CreateDirectory(directory);
+
+    [Fact]
+    public void RegisteringAnEncodedAliasCannotSilentlyReplaceTheOriginalAsset()
+    {
+        var original = SceneMotionAsset.FromMotion(new VmdMotion
+        {
+            BoneKeyframes = [new() { BoneName = "中", Frame = 3, Translation = new(3, 0, 0) }],
+        }, options: new() { AnsiCodePage = 936 });
+        byte[] retained = Bytes(original).ToArray();
+        var editor = new MotionEditor(original.Motion);
+        var plan = editor.PrepareRegister(new VmdMotion
+        {
+            BoneKeyframes = [new() { BoneName = "ﾖﾐ", Frame = 14, Translation = new(14, 0, 0) }],
+        });
+        Assert.Empty(plan.Conflicts);
+        editor.Apply(plan);
+        VmdMotion edited = editor.ExportMotion();
+        Assert.Throws<ArgumentException>("bones[1].name", () => SceneMotionAsset.FromMotion(edited));
+        Assert.Equal(retained, Bytes(original).ToArray());
+        Assert.Equal("中", Assert.Single(original.Motion.BoneKeyframes).BoneName);
+
+        var transcoded = SceneMotionAsset.FromMotion(edited, options: new() { PreserveOriginalNames = false });
+        Assert.Equal(new byte[] { 0x92, 0x86 }, Bytes(transcoded)[54..56].ToArray());
+        Assert.Equal(new byte[] { 0xd6, 0xd0 }, Bytes(transcoded)[165..167].ToArray());
+        Assert.Equal(new[] { ("中", 3f), ("ﾖﾐ", 14f) },
+            transcoded.Motion.BoneKeyframes.Select(key => (key.BoneName, key.Translation.X)));
+    }
 
     [Fact]
     public void FromBytesPreservesOriginalBytesHashAndParsedTracks()

@@ -2328,5 +2328,7 @@
   "Mda.Text.FileDrop.Hint.OpenProject": "Release to open the dropped project file",
   "Mda.Text.FileDrop.Hint.ImportModelsAndMotions": "Release to import {0} files (models first, then motions/poses)",
   "Mda.Text.FileDrop.Hint.ImportModels": "Release to import {0} model file(s)",
-  "Mda.Text.FileDrop.Hint.ImportMotions": "Release to import {0} motion/pose file(s)"
+  "Mda.Text.FileDrop.Hint.ImportMotions": "Release to import {0} motion/pose file(s)",
+  "Mda.Text.Vpd.EncodingTitle": "Choose VPD file encoding",
+  "Mda.Text.Vpd.EncodingPrompt": "The encoding changes how pose records map to bones or morphs. Check the match counts and examples before choosing.\nUTF-8 matches {0} bones and {1} morphs. {2}\nCP932 matches {3} bones and {4} morphs. {5}"
 }

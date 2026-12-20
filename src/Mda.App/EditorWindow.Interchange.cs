@@ -114,6 +114,19 @@ public partial class EditorWindow
         shell.StopPlayback();
         shell.SynchronizePendingScrub();
         var document = shell.Workspace.DocumentId;
+        var session = shell.Workspace.Session;
+        if (session is null) return false;
+        uint frame = (uint)shell.CurrentFrame;
+        bool IsCurrent() => ReferenceEquals(_shell, shell) && shell.Workspace.DocumentId == document
+            && ReferenceEquals(session, shell.Workspace.Session) && frame == (uint)shell.CurrentFrame
+            && shell.Browser.SelectedModel is { } current && current.ObjectId == selected.ObjectId
+            && ReferenceEquals(current.PmxModel, selected.PmxModel);
+        SceneActorMotion? CurrentActor() =>
+            shell.Workspace.Motions.SingleOrDefault(item => item.ObjectId == selected.ObjectId);
+        var initial = CurrentActor();
+        if (initial is null) return false;
+        bool SameMotion() => IsCurrent() && ReferenceEquals(initial.Motion, CurrentActor()?.Motion);
+
         string? path = requestedPath;
         if (path is null)
         {
@@ -128,27 +141,30 @@ public partial class EditorWindow
             });
             path = files.FirstOrDefault();
         }
-        if (path is null || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return false;
-        uint frame = (uint)shell.CurrentFrame;
-        VmdMotion? prepared = null;
+        if (path is null || !SameMotion()) return false;
+        VmdMotion? preparedPose = null;
         await ExecuteAsync(Text("正在载入动作…"), async token =>
-            prepared = await Task.Run(() => EditorProjectInterchange.PrepareVpd(path, selected.PmxModel, frame, token: token), token));
-        if (prepared is not { } records || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document
-            || frame != (uint)shell.CurrentFrame || shell.Browser.SelectedModel?.ObjectId != selected.ObjectId) return false;
+        {
+            var prepared = await Task.Run(() => EditorVpdImport.Prepare(path, selected.PmxModel, frame, token), token);
+            token.ThrowIfCancellationRequested();
+            if (!SameMotion()) { shell.MarkOperationCancelled(); return; }
+            var pose = await ChoosePoseEncodingAsync(prepared);
+            token.ThrowIfCancellationRequested();
+            if (pose is null || !SameMotion()) { shell.MarkOperationCancelled(); return; }
+            preparedPose = pose;
+        });
+        if (preparedPose is not { } records || !SameMotion()) return false;
         if (!await CheckPoseDraftsAsync())
         {
             if (shell.ActivityState != EditorActivityState.Failed) shell.MarkOperationCancelled();
             return false;
         }
-        if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document || frame != (uint)shell.CurrentFrame
-            || shell.Browser.SelectedModel?.ObjectId != selected.ObjectId)
-            return false;
+
+        // Registering drafts may have replaced the motion. Prepare the import from that result.
+        if (!IsCurrent() || CurrentActor() is not { } actor) return false;
         bool committed = false;
         try
         {
-            var actor = shell.Workspace.Motions.FirstOrDefault(value => value.ObjectId == selected.ObjectId);
-            var session = shell.Workspace.Session;
-            if (actor is null || session is null) return false;
             await ExecuteAsync(Text("正在载入动作…"), async token =>
             {
                 var staged = new MotionEditor(actor.Motion); var plan = staged.PrepareRegister(records);
@@ -156,8 +172,7 @@ public partial class EditorWindow
                     Format("目标位置已有 {0} 个关键帧。覆盖后可以撤销。", plan.Conflicts.Count), Text("覆盖")))
                 { shell.MarkOperationCancelled(); return; }
                 token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(session, shell.Workspace.Session) || frame != (uint)shell.CurrentFrame
-                    || !ReferenceEquals(actor.Motion, shell.Workspace.Motions.Single(item => item.ObjectId == selected.ObjectId).Motion))
+                if (!IsCurrent() || !ReferenceEquals(actor.Motion, CurrentActor()?.Motion))
                 { shell.MarkOperationCancelled(); return; }
                 staged.Apply(plan, confirmOverwrite: true); shell.Workspace.CommitMotion(actor.ObjectId, staged.ExportMotion());
                 RememberOpenDirectory(path);
@@ -167,6 +182,19 @@ public partial class EditorWindow
         }
         catch (Exception error) { await ShowErrorAsync(error); }
         return committed;
+    }
+
+    private async Task<VmdMotion?> ChoosePoseEncodingAsync(EditorVpdImport prepared)
+    {
+        if (prepared.Alternative is not { } cp932) return prepared.Automatic;
+        var utf8 = prepared.Automatic;
+        string message = Format("Mda.Text.Vpd.EncodingPrompt",
+            utf8?.BoneKeyframes.Count ?? 0, utf8?.MorphKeyframes.Count ?? 0, prepared.Utf8Example ?? "—",
+            cp932.BoneKeyframes.Count, cp932.MorphKeyframes.Count, prepared.Cp932Example ?? "—");
+        int choice = await EditorDialogs.ChooseAsync(this, Text("Mda.Text.Vpd.EncodingTitle"), message,
+            utf8 is null ? [Text("取消"), "CP932"] : [Text("取消"), "UTF-8", "CP932"]);
+        if (choice == 1) return utf8 ?? cp932;
+        return choice == 2 && utf8 is not null ? cp932 : null;
     }
 
     private async void ImportSceneMotion(object? sender, RoutedEventArgs args)

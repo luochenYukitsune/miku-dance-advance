@@ -75,51 +75,220 @@ public static class PmdPmxAdapter
                 ToonMode = toonMode, ToonTextureIndex = toon, Memo = "", FaceVertexCount = m.IndexCount
             };
         }).ToArray();
+        int boneCount = source.Bones.Length;
         var ikByBone = new Dictionary<int, PmdIkChain>();
-        foreach (var ik in source.IkChains)
+        var ikControllerOrder = new int[boneCount]; Array.Fill(ikControllerOrder, -1);
+        var ikLinkMaxOrder = new int[boneCount]; Array.Fill(ikLinkMaxOrder, -1);
+        var minDrivingIkOrder = new int[boneCount]; Array.Fill(minDrivingIkOrder, int.MaxValue);
+        for (int i = 0; i < source.IkChains.Length; i++)
         {
-            if (ik.BoneIndex < 0 || ik.BoneIndex >= source.Bones.Length || !ikByBone.TryAdd(ik.BoneIndex, ik))
-                throw new InvalidDataException("Invalid or duplicate PMD IK controller.");
+            var ik = source.IkChains[i];
+            if (ik is null)
+                throw new InvalidDataException("PMD IK chain is null.");
+            if ((uint)ik.BoneIndex >= (uint)boneCount)
+                throw new InvalidDataException("Invalid PMD IK controller bone index.");
+            if ((uint)ik.TargetBoneIndex >= (uint)boneCount)
+                throw new InvalidDataException("Invalid PMD IK target bone index.");
+            if (!float.IsFinite(ik.AngleLimit) || ik.AngleLimit < 0 || !float.IsFinite(ik.AngleLimit * 4f))
+                throw new InvalidDataException("Invalid PMD IK angle limit.");
+            if (ik.Links is null)
+                throw new InvalidDataException("PMD IK link list is null.");
+            if (!ikByBone.TryAdd(ik.BoneIndex, ik))
+                throw new InvalidDataException("Duplicate PMD IK controller.");
+
+            ikControllerOrder[ik.BoneIndex] = i;
+            minDrivingIkOrder[ik.TargetBoneIndex] = Math.Min(minDrivingIkOrder[ik.TargetBoneIndex], i);
+            foreach (int link in ik.Links)
+            {
+                if ((uint)link >= (uint)boneCount)
+                    throw new InvalidDataException("Invalid PMD IK link.");
+                ikLinkMaxOrder[link] = Math.Max(ikLinkMaxOrder[link], i);
+                minDrivingIkOrder[link] = Math.Min(minDrivingIkOrder[link], i);
+            }
         }
-        var appendSources = new int[source.Bones.Length]; Array.Fill(appendSources, -1);
-        for (int i = 0; i < source.Bones.Length; i++)
+        var appendSources = new int[boneCount]; Array.Fill(appendSources, -1);
+        for (int i = 0; i < boneCount; i++)
         {
             var b = source.Bones[i];
+            if (b is null)
+                throw new InvalidDataException("PMD bone is null.");
+            if (b.Parent < -1 || b.Parent >= boneCount || b.Parent == i)
+                throw new InvalidDataException("Invalid PMD bone parent.");
             int parent = b.Type switch { 5 => b.IkParent, 9 => b.TailIndex, _ => -1 };
             if (b.Type is 5 or 9)
             {
-                if ((uint)parent >= (uint)source.Bones.Length || parent == i)
+                if ((uint)parent >= (uint)boneCount || parent == i)
                     throw new InvalidDataException("Invalid PMD rotation inheritance source.");
                 appendSources[i] = parent;
             }
         }
-        // Preserve IK-list order, and make inherited local rotations available before
-        // their recipients. Exact original PMD IK/append interleaving still needs a
-        // runtime golden comparison; this is a conversion into the shared PMX path.
-        var layers = new int[source.Bones.Length];
-        for (int i = 0; i < source.IkChains.Length; i++) layers[source.IkChains[i].BoneIndex] = source.Bones.Length + i;
-        var recipients = Enumerable.Range(0, source.Bones.Length).Select(_ => new List<int>()).ToArray();
-        var incoming = new int[source.Bones.Length];
+        // Full-graph iterative 3-color parent-chain cycle detection (rejects cycles of any length >= 2
+        // without recursion) while producing a root-to-leaf order for parent DeformDepth propagation.
+        var parentState = new byte[boneCount]; // 0 = unvisited, 1 = visiting, 2 = visited
+        var parentOrder = new List<int>(boneCount);
+        var parentStack = new List<int>();
+        for (int i = 0; i < boneCount; i++)
+        {
+            if (parentState[i] == 2) continue;
+            parentStack.Clear();
+            int current = i;
+            while (current != -1 && parentState[current] != 2)
+            {
+                if (parentState[current] == 1)
+                    throw new InvalidDataException("PMD bone parent cycle.");
+                parentState[current] = 1;
+                parentStack.Add(current);
+                current = source.Bones[current].Parent;
+            }
+            for (int j = parentStack.Count - 1; j >= 0; j--)
+            {
+                int node = parentStack[j];
+                parentState[node] = 2;
+                parentOrder.Add(node);
+            }
+        }
+        // Propagate earliest driving IK requirement up parent chains so IK links/effectors and
+        // their ancestors are not deferred past the IK chain that depends on them.
+        for (int idx = parentOrder.Count - 1; idx >= 0; idx--)
+        {
+            int child = parentOrder[idx];
+            int earliestIk = minDrivingIkOrder[child];
+            if (earliestIk == int.MaxValue) continue;
+            int parent = source.Bones[child].Parent;
+            if (parent >= 0 && source.IkChains[earliestIk].BoneIndex != parent)
+                minDrivingIkOrder[parent] = Math.Min(minDrivingIkOrder[parent], earliestIk);
+        }
+        // Kahn topological sort on rotation-inheritance edges (rejects append cycles of any length).
+        var recipients = Enumerable.Range(0, boneCount).Select(_ => new List<int>()).ToArray();
+        var incoming = new int[boneCount];
         for (int i = 0; i < appendSources.Length; i++)
             if (appendSources[i] >= 0) { recipients[appendSources[i]].Add(i); incoming[i]++; }
         var ready = new Queue<int>(Enumerable.Range(0, incoming.Length).Where(i => incoming[i] == 0));
-        int visited = 0;
+        var appendOrder = new List<int>(boneCount);
         while (ready.TryDequeue(out int index))
         {
-            visited++;
+            appendOrder.Add(index);
             foreach (int recipient in recipients[index])
-            {
-                layers[recipient] = Math.Max(layers[recipient], layers[index] + 1);
                 if (--incoming[recipient] == 0) ready.Enqueue(recipient);
+        }
+        if (appendOrder.Count != boneCount) throw new InvalidDataException("PMD rotation inheritance cycle.");
+
+        // 1) Pre-IK layering: propagate pure pre-IK append chains and ordinary parent ordering.
+        var layers = new int[boneCount];
+        int maxPreIkLayer = 0;
+        foreach (int index in appendOrder)
+        {
+            int src = appendSources[index];
+            if (src >= 0 && ikLinkMaxOrder[src] < 0 && ikControllerOrder[src] < 0)
+            {
+                int required = layers[src] + 1;
+                if (layers[index] < required)
+                {
+                    layers[index] = required;
+                    if (required > maxPreIkLayer) maxPreIkLayer = required;
+                }
             }
         }
-        if (visited != source.Bones.Length) throw new InvalidDataException("PMD rotation inheritance cycle.");
+        foreach (int index in parentOrder)
+        {
+            int parent = source.Bones[index].Parent;
+            if (parent >= 0 && ikControllerOrder[parent] < 0)
+            {
+                int required = index < parent ? layers[parent] + 1 : layers[parent];
+                if (layers[index] < required)
+                {
+                    layers[index] = required;
+                    if (required > maxPreIkLayer) maxPreIkLayer = required;
+                }
+            }
+        }
+
+        // 2) Preserve IK-list order starting at max(Bones.Length, maxPreIkLayer + 1) so pure pre-IK
+        // append/parent chains always evaluate strictly before every IK controller.
+        int ikBase = boneCount == 0 ? 0 : Math.Max(boneCount, maxPreIkLayer + 1);
+        var ikLinkLayers = new int[boneCount]; Array.Fill(ikLinkLayers, -1);
+        for (int i = 0; i < source.IkChains.Length; i++)
+        {
+            var ik = source.IkChains[i];
+            int ikLayer = ikBase + i;
+            layers[ik.BoneIndex] = Math.Max(layers[ik.BoneIndex], ikLayer);
+            foreach (int link in ik.Links)
+                ikLinkLayers[link] = Math.Max(ikLinkLayers[link], ikLayer);
+        }
+
+        // 3) Post-IK append propagation: recipients of IK links, IK controllers, or downstream
+        // post-IK append bones evaluate strictly after driving IK chains and source bones.
+        foreach (int index in appendOrder)
+        {
+            int src = appendSources[index];
+            if (src < 0) continue;
+            int sourceReadyLayer = Math.Max(layers[src], ikLinkLayers[src]);
+            int required = sourceReadyLayer + 1;
+            if (layers[index] < required)
+                layers[index] = required;
+        }
+        bool ikLayersShifted = false;
+        int minNextIkLayer = ikBase;
+        for (int i = 0; i < source.IkChains.Length; i++)
+        {
+            var ik = source.IkChains[i];
+            int prev = ikBase + i;
+            int effective = Math.Max(layers[ik.BoneIndex], minNextIkLayer);
+            if (effective > prev)
+            {
+                layers[ik.BoneIndex] = effective;
+                ikLayersShifted = true;
+            }
+            minNextIkLayer = layers[ik.BoneIndex] + 1;
+        }
+        if (ikLayersShifted)
+        {
+            Array.Fill(ikLinkLayers, -1);
+            for (int i = 0; i < source.IkChains.Length; i++)
+            {
+                var ik = source.IkChains[i];
+                int ikLayer = layers[ik.BoneIndex];
+                foreach (int link in ik.Links)
+                    ikLinkLayers[link] = Math.Max(ikLinkLayers[link], ikLayer);
+            }
+            foreach (int index in appendOrder)
+            {
+                int src = appendSources[index];
+                if (src < 0 || ikControllerOrder[index] >= 0) continue;
+                int sourceReadyLayer = Math.Max(layers[src], ikLinkLayers[src]);
+                int required = sourceReadyLayer + 1;
+                if (layers[index] < required)
+                    layers[index] = required;
+            }
+        }
+
+        // 4) Root-to-leaf ordinary Parent propagation: ensure descendants of post-IK append
+        // recipients (and non-IK descendants of IK links) evaluate after their parent (strictly
+        // greater when childIndex < parentIndex) in both MmdBoneSchedule and Saba schedules,
+        // without deferring IK links/effectors past their driving IK chain.
+        foreach (int index in parentOrder)
+        {
+            int parent = source.Bones[index].Parent;
+            if (parent < 0) continue;
+            int required = index < parent ? layers[parent] + 1 : layers[parent];
+            if (ikLinkLayers[parent] >= 0 && ikControllerOrder[index] < 0 && minDrivingIkOrder[index] == int.MaxValue)
+                required = Math.Max(required, ikLinkLayers[parent] + 1);
+            int earliestIk = minDrivingIkOrder[index];
+            if (earliestIk != int.MaxValue)
+            {
+                int ikLayer = layers[source.IkChains[earliestIk].BoneIndex];
+                if (required >= ikLayer)
+                    continue;
+            }
+            if (layers[index] < required)
+                layers[index] = required;
+        }
         var bones = source.Bones.Select((b, i) =>
         {
             PmxBoneFlags flags = PmxBoneFlags.AllowRotate;
             if (b.Type is 1 or 2) flags |= PmxBoneFlags.AllowTranslate;
             if (b.Type is not (3 or 6 or 7 or 9)) flags |= PmxBoneFlags.Visible | PmxBoneFlags.AllowControl;
-            bool hasTail = b.Type != 9 && b.TailIndex >= 0 && b.TailIndex < source.Bones.Length;
+            bool hasTail = b.Type != 9 && b.TailIndex >= 0 && b.TailIndex < boneCount;
             if (hasTail) flags |= PmxBoneFlags.TargetShowMode;
             if (appendSources[i] >= 0) flags |= PmxBoneFlags.AppendRotate;
             Vector3 axis = default;
@@ -133,7 +302,6 @@ public static class PmdPmxAdapter
             if (ik is not null) flags |= PmxBoneFlags.Ik;
             PmxIkLink Link(int index)
             {
-                if ((uint)index >= (uint)source.Bones.Length) throw new InvalidDataException("Invalid PMD IK link.");
                 bool knee = source.Bones[index].Name.Contains("ひざ", StringComparison.Ordinal);
                 // Saba's right-handed knee range [.5deg,180deg] changes sign
                 // when expressed in the unflipped MMD coordinate convention.

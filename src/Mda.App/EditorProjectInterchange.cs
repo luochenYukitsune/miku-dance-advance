@@ -367,21 +367,24 @@ public static class EditorProjectInterchange
     }
 
     internal static byte[] ReadPmmImportBytes(string path, long maximumBytes, CancellationToken token)
+        => ReadImportBytes(path, maximumBytes, token, "PMM");
+
+    internal static byte[] ReadImportBytes(string path, long maximumBytes, CancellationToken token, string format)
     {
         if (maximumBytes is < 1 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
         token.ThrowIfCancellationRequested();
         using var input = File.OpenRead(path);
-        if (input.Length > maximumBytes) throw new InvalidDataException("PMM import resource exceeds its byte limit: " + path);
+        if (input.Length > maximumBytes) throw new InvalidDataException(format + " import resource exceeds its byte limit: " + path);
         var bytes = new byte[checked((int)input.Length)];
         int offset = 0;
         while (offset < bytes.Length)
         {
             token.ThrowIfCancellationRequested();
             int count = input.Read(bytes, offset, Math.Min(16 * 1024, bytes.Length - offset));
-            if (count == 0) throw new EndOfStreamException("PMM import resource changed while freezing its original bytes.");
+            if (count == 0) throw new EndOfStreamException(format + " import resource changed while freezing its original bytes.");
             offset += count;
         }
-        if (input.ReadByte() != -1) throw new InvalidDataException("PMM import resource changed while freezing its original bytes.");
+        if (input.ReadByte() != -1) throw new InvalidDataException(format + " import resource changed while freezing its original bytes.");
         token.ThrowIfCancellationRequested();
         return bytes;
     }
@@ -510,15 +513,45 @@ public static class EditorProjectInterchange
     internal static void ExportSceneVmd(string path, VmdMotion motion, CancellationToken token = default)
         => ExportVmd(path, MergeSceneVmd(null, motion), token: token);
 
-    /// <summary>Returns named records for the existing MotionEditor.PrepareRegister conflict and Undo transaction.</summary>
+    /// <summary>Returns named records for the existing MotionEditor.PrepareRegister conflict and Undo transaction
+    /// using explicit read options without interactive encoding disambiguation.</summary>
+    /// <exception cref="InvalidDataException">Thrown while freezing input bytes when the file exceeds
+    /// <see cref="VpdReadOptions.MaxInputBytes"/> or changes concurrently during reading.</exception>
     public static VmdMotion PrepareVpd(string path, PmxModel model, uint frame,
         VpdReadOptions? options = null, CancellationToken token = default)
     {
-        token.ThrowIfCancellationRequested();
-        using var input = File.OpenRead(path);
-        var pose = VpdReader.Read(input, options);
-        token.ThrowIfCancellationRequested();
-        return VpdMotionAdapter.Convert(pose, model, frame);
+        ArgumentNullException.ThrowIfNull(model);
+        var effective = options ?? new VpdReadOptions();
+        var bytes = ReadVpdImportBytes(path, effective.MaxInputBytes, token);
+        return VpdMotionAdapter.Prepare(bytes, model, frame, effective, token);
+    }
+
+    /// <summary>Reads bounded VPD bytes from disk and delegates UTF-8/CP932 binding disambiguation to <see cref="VpdMotionAdapter"/>.</summary>
+    /// <exception cref="InvalidDataException">Thrown while freezing input bytes when the file exceeds
+    /// <see cref="VpdReadOptions.MaxInputBytes"/> or changes concurrently during reading.</exception>
+    public static VpdPreparedMotion PrepareVpdDisambiguated(string path, PmxModel model, uint frame,
+        VpdReadOptions? options = null, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        var effective = options ?? new VpdReadOptions();
+        var bytes = ReadVpdImportBytes(path, effective.MaxInputBytes, token);
+        return VpdMotionAdapter.PrepareDisambiguated(bytes, model, frame, effective, token);
+    }
+
+    private static byte[] ReadVpdImportBytes(string path, int maxInputBytes, CancellationToken token)
+    {
+        if (maxInputBytes < 0)
+            throw new ArgumentOutOfRangeException(nameof(maxInputBytes), "Input limit must be nonnegative.");
+        if (maxInputBytes == 0)
+        {
+            token.ThrowIfCancellationRequested();
+            using var input = File.OpenRead(path);
+            if (input.Length > 0 || input.ReadByte() != -1)
+                throw new InvalidDataException("VPD import resource exceeds its byte limit: " + path);
+            token.ThrowIfCancellationRequested();
+            return [];
+        }
+        return ReadImportBytes(path, maxInputBytes, token, "VPD");
     }
 
     /// <summary>Strict writer errors, including header.modelName, reach the dialog; only a user-supplied override changes the header.</summary>

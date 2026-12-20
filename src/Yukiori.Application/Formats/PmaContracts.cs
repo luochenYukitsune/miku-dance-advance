@@ -11,6 +11,16 @@ using Yukiori.Physics;
 
 namespace Yukiori.Application;
 
+/// <summary>Read-only manifest summary extracted via canonical PMA/PMC archive validation without extracting blobs or building runtime sessions.</summary>
+public sealed record PmaPackageMetadataSummary(
+    string Format,
+    int Version,
+    int ProjectSchema,
+    Guid ProjectId,
+    string Producer,
+    int FileCount,
+    IReadOnlyList<string> ModelOriginalSourcePaths);
+
 /// <summary>Full represented PMX sections are serialized with PmxWriter, never a render-material-only override.
 /// Texture paths in an override are resolved relative to that actor's source model.</summary>
 public sealed record PmaSaveOptions

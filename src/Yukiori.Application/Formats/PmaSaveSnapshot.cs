@@ -35,6 +35,11 @@ public sealed class PmaSaveSnapshot : IDisposable
     public void Save(string path, CancellationToken cancellationToken = default)
         => SaveCore(path, cancellationToken);
 
+    /// <summary>Writes a new recovery or conversion copy without registering its temporary path as a session target.
+    /// An existing file is never replaced.</summary>
+    public void SaveNewCopy(string path, CancellationToken cancellationToken = default)
+        => SaveCore(path, cancellationToken, newCopy: true);
+
     /// <summary>Saves once and releases the lease without masking a save failure or a committed result.</summary>
     public void SaveAndDispose(string path, CancellationToken cancellationToken = default)
     {
@@ -45,7 +50,7 @@ public sealed class PmaSaveSnapshot : IDisposable
         finally { PmaSaveCleanup.Complete(failure, committedDestination, Dispose); }
     }
 
-    private string SaveCore(string path, CancellationToken cancellationToken)
+    private string SaveCore(string path, CancellationToken cancellationToken, bool newCopy = false)
     {
         PmaSaveData captured;
         lock (gate)
@@ -60,7 +65,7 @@ public sealed class PmaSaveSnapshot : IDisposable
         try
         {
             string destination = PmaProjectStore.PackagePath(path, captured.Kind);
-            PmaProjectStore.SaveSnapshot(destination, captured, cancellationToken);
+            PmaProjectStore.SaveSnapshot(destination, captured, cancellationToken, newCopy);
             committedDestination = destination;
             return destination;
         }
@@ -99,6 +104,29 @@ internal sealed record PmaProjectInputs(SceneCompositionEditor Composition, Scen
 
 internal sealed record PmaSaveData(PmaProjectInputs Project, PmaSaveOptions Options,
     Dictionary<string, byte[]> AdditionalResources, Dictionary<string, JsonElement> Extensions,
-    Guid ProjectId, IDisposable? Lease, PmaPackageKind Kind);
+    Guid ProjectId, IDisposable? Lease, PmaPackageKind Kind, PmaSaveTargets Targets);
+
+// Detached snapshots share only the destination baselines, never the mutable editor session.
+// A recovery copy or Save As must not displace the baseline of the original package.
+internal sealed class PmaSaveTargets
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SaveConcurrencyGuard> guards =
+        new(AssetPathSafety.PathComparer);
+
+    internal void TrackLoaded(SaveTargetToken loaded)
+    {
+        var guard = new SaveConcurrencyGuard();
+        guard.TrackToken(loaded);
+        guards[loaded.Path] = guard;
+    }
+
+    internal SaveConcurrencyGuard ForDestination(string path, CancellationToken token)
+        => guards.GetOrAdd(path, static (destination, ct) =>
+        {
+            var guard = new SaveConcurrencyGuard();
+            guard.TrackLoadedTarget(destination, ct);
+            return guard;
+        }, token);
+}
 
 internal enum PmaPackageKind { Modern, Classic }

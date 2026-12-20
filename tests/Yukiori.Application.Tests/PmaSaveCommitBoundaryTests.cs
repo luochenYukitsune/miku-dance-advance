@@ -23,6 +23,61 @@ public sealed class PmaSaveCommitBoundaryTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void StaleLoadedSessionCannotOverwriteAnotherWriterEvenAfterSavingACopy(bool classic)
+    {
+        using var project = Fixture(out _, out _);
+        string original = Package("shared", classic), copy = Package("copy", classic);
+        Save(classic, original, project, Options(), Token);
+        using var first = Load(classic, original);
+        using var second = Load(classic, original);
+        using var detached = Capture(classic, first.Session, Options());
+        string recovery = Package("recovery", classic);
+        detached.SaveNewCopy(recovery, Token);
+        byte[] prior = File.ReadAllBytes(recovery);
+        Assert.Equal(SavePreflightOutcome.TargetUnexpectedlyCreated,
+            Assert.Throws<SaveConcurrencyException>(() => detached.SaveNewCopy(recovery, Token)).Outcome);
+        Assert.Equal(prior, File.ReadAllBytes(recovery));
+        detached.Save(copy, Token);
+        Save(classic, copy, first.Session, Options(), Token);
+
+        const string key = "org.example.writer";
+        var options = Options() with
+        {
+            OptionalExtensions = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                [key] = System.Text.Json.JsonSerializer.SerializeToElement("B")
+            }
+        };
+        Save(classic, original, second.Session, options, Token);
+        byte[] newer = File.ReadAllBytes(original);
+        Assert.Equal(SavePreflightOutcome.TargetModified,
+            Assert.Throws<SaveConcurrencyException>(() => detached.Save(original, Token)).Outcome);
+        Assert.Throws<SaveConcurrencyException>(() => Save(classic, original, first.Session, Options(), Token));
+        Assert.Equal(newer, File.ReadAllBytes(original));
+        using var reopened = Load(classic, original);
+        Assert.Equal("B", reopened.OptionalExtensions[key].GetString());
+        Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExternalWriteWhileStagingPreventsPublication(bool classic)
+    {
+        using var project = Fixture(out var model, out var id);
+        string path = Package("staging", classic);
+        Save(classic, path, project, Options(), Token);
+        byte[] other = [1, 2, 3];
+        var options = Override(model, id, () => File.WriteAllBytes(path, other));
+        var error = Assert.Throws<SaveConcurrencyException>(() => Save(classic, path, project, options, Token));
+        Assert.Equal(SavePreflightOutcome.TargetModified, error.Outcome);
+        Assert.Equal(other, File.ReadAllBytes(path));
+        Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void CapturedFormatAndExtensionArePublicReadOnlyAndSurviveDisposal(bool classic)
     {
         using var project = Fixture(out _, out _);

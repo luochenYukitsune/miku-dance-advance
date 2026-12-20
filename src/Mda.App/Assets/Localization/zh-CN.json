@@ -2328,5 +2328,7 @@
   "Mda.Text.FileDrop.Hint.OpenProject": "松开鼠标即可打开拖入的工程文件",
   "Mda.Text.FileDrop.Hint.ImportModelsAndMotions": "松开鼠标即可按顺序导入 {0} 个文件（先模型，后动作／姿势）",
   "Mda.Text.FileDrop.Hint.ImportModels": "松开鼠标即可导入 {0} 个模型文件",
-  "Mda.Text.FileDrop.Hint.ImportMotions": "松开鼠标即可导入 {0} 个动作／姿势文件"
+  "Mda.Text.FileDrop.Hint.ImportMotions": "松开鼠标即可导入 {0} 个动作／姿势文件",
+  "Mda.Text.Vpd.EncodingTitle": "选择 VPD 文件编码",
+  "Mda.Text.Vpd.EncodingPrompt": "编码会影响姿态记录与骨骼或表情的对应关系。请核对匹配数和示例后选择。\nUTF-8：{0} 个骨骼，{1} 个表情。{2}\nCP932：{3} 个骨骼，{4} 个表情。{5}"
 }
