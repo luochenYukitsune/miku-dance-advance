@@ -7,6 +7,7 @@
 using Yukiori.Application;
 using Yukiori.Application.MotionEditing;
 using Yukiori.Formats;
+using Yukiori.Formats.Interchange;
 using Yukiori.Plugins.Contracts;
 
 namespace Mda.App;
@@ -24,7 +25,8 @@ public sealed record EditorPluginImportCommitResult(
 /// </summary>
 public static class EditorPluginInterchangeService
 {
-    public static async Task<EditorPluginImportCommitResult> ImportWithPluginAsync(
+    /// <summary>Existing unattended imports retain their automatic acceptance policy.</summary>
+    public static Task<EditorPluginImportCommitResult> ImportWithPluginAsync(
         EditorProjectWorkspace workspace,
         IPluginAssetImporter importer,
         string sourcePath,
@@ -34,9 +36,25 @@ public static class EditorPluginInterchangeService
         Guid? targetObjectId = null,
         uint targetPoseFrame = 0,
         CancellationToken cancellationToken = default)
+        => ImportWithPluginReviewAsync(workspace, importer, sourcePath, static _ => Task.FromResult(true),
+            preferredKind, options, defaultMeshRole, targetObjectId, targetPoseFrame, cancellationToken);
+
+    /// <summary>Invokes the reviewer on the workspace owner before staging any lossy mesh.</summary>
+    public static async Task<EditorPluginImportCommitResult> ImportWithPluginReviewAsync(
+        EditorProjectWorkspace workspace,
+        IPluginAssetImporter importer,
+        string sourcePath,
+        Func<ConversionDiagnosticReport, Task<bool>> confirmMesh,
+        ImportedAssetKind? preferredKind = null,
+        StyleMaterialBindingData? options = null,
+        WorkspaceModelRole defaultMeshRole = WorkspaceModelRole.Character,
+        Guid? targetObjectId = null,
+        uint targetPoseFrame = 0,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(importer);
+        ArgumentNullException.ThrowIfNull(confirmMesh);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
 
         string fullSourcePath = Path.GetFullPath(sourcePath);
@@ -55,17 +73,7 @@ public static class EditorPluginInterchangeService
             switch (imported)
             {
                 case ImportedMeshAsset mesh:
-                {
-                    var neutralMesh = ToNeutralMesh(mesh);
-                    string stageDir = Path.Combine(workspace.PackageCacheDirectory, "imported-assets", Guid.NewGuid().ToString("N"));
-                    string pmxPath = PluginAssetInterchangeConverters.StageImportedMeshToDirectory(neutralMesh, stageDir);
-                    var asset = EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, workspace.Preferences.PmxMaxBytes, cancellationToken);
-                    var role = defaultMeshRole == WorkspaceModelRole.Unspecified
-                        ? ModelRole.Character
-                        : (ModelRole)defaultMeshRole;
-                    Guid id = workspace.AddModel(pmxPath, asset, new EditorModelImportOptions(new ModelPurpose(role)));
-                    return Task.FromResult(new EditorPluginImportCommitResult(ImportedAssetKind.Mesh, id, mesh.Name));
-                }
+                    return CommitMeshAsync(workspace, mesh, defaultMeshRole, confirmMesh, cancellationToken);
 
                 case ImportedMotionAsset motion:
                 {
@@ -133,6 +141,37 @@ public static class EditorPluginInterchangeService
                     throw new NotSupportedException($"Unsupported imported asset type '{imported.GetType().Name}'.");
             }
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<EditorPluginImportCommitResult> CommitMeshAsync(
+        EditorProjectWorkspace workspace, ImportedMeshAsset mesh, WorkspaceModelRole defaultMeshRole,
+        Func<ConversionDiagnosticReport, Task<bool>> confirmMesh, CancellationToken cancellationToken)
+    {
+        var conversion = await Task.Run(
+            () => PluginAssetInterchangeConverters.ConvertMeshToPmxWithDiagnostics(ToNeutralMesh(mesh)), cancellationToken);
+        string stageDir = Path.Combine(workspace.PackageCacheDirectory, "imported-assets", Guid.NewGuid().ToString("N"));
+        string pmxPath = await PluginAssetInterchangeConverters.StageReviewedMeshAsync(
+            conversion, stageDir, confirmMesh, cancellationToken);
+        SceneAnimationModelAsset asset;
+        try
+        {
+            asset = EditorProjectWorkspace.LoadModelAssetWithLimits(pmxPath, workspace.Preferences.PmxMaxBytes, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch (Exception loadError)
+        {
+            // Only this unpublished import owns the new directory. Never remove files after AddModel starts.
+            try { Directory.Delete(stageDir, recursive: true); }
+            catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException)
+            {
+                loadError.Data["MeshImportCleanupError"] = cleanupError;
+            }
+            throw;
+        }
+
+        var role = defaultMeshRole == WorkspaceModelRole.Unspecified ? ModelRole.Character : (ModelRole)defaultMeshRole;
+        Guid id = workspace.AddModel(pmxPath, asset, new EditorModelImportOptions(new ModelPurpose(role)));
+        return new EditorPluginImportCommitResult(ImportedAssetKind.Mesh, id, mesh.Name);
     }
 
     public static async Task ExportWithPluginAsync(
