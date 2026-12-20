@@ -23,6 +23,36 @@ public sealed class PmaSaveCommitBoundaryTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void StagedCopyOnlyPublishesVerifiedBytesOnceToADistinctSibling(bool classic)
+    {
+        using var project = Fixture(out _, out _);
+        using var snapshot = Capture(classic, project, Options());
+        string destination = Package("destination", classic);
+        string stage = Package("private", classic);
+        Assert.Throws<ArgumentException>(() => snapshot.StageNewCopy(destination, destination, false, Token));
+        Assert.Throws<ArgumentException>(() => snapshot.StageNewCopy(stage,
+            Path.Combine(directory, "other", Path.GetFileName(destination)), false, Token));
+        Assert.False(File.Exists(destination));
+        Assert.False(File.Exists(stage));
+
+        var publish = snapshot.StageNewCopy(stage, destination, true, Token);
+        byte[] bytes = File.ReadAllBytes(stage);
+        Assert.False(File.Exists(destination));
+        Assert.Throws<ObjectDisposedException>(() => snapshot.Save(destination, Token));
+        publish();
+        Assert.False(File.Exists(stage));
+        Assert.Equal(bytes, File.ReadAllBytes(destination));
+        Assert.Throws<InvalidOperationException>(publish);
+
+        File.Delete(destination);
+        Assert.Equal(SavePreflightOutcome.TargetDeleted,
+            Assert.Throws<SaveConcurrencyException>(() => Save(classic, destination, project, Options(), Token)).Outcome);
+        Assert.False(File.Exists(destination));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void StaleLoadedSessionCannotOverwriteAnotherWriterEvenAfterSavingACopy(bool classic)
     {
         using var project = Fixture(out _, out _);

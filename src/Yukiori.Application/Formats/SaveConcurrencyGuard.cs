@@ -384,17 +384,28 @@ public sealed class SaveExecutionContext
     /// <summary>Publishes a completed sibling file and binds the result to its pre-move bytes.
     /// Cooperating writers serialize the last check and replacement for this destination.</summary>
     public void PublishFile(string stagedPath, CancellationToken cancellationToken = default)
+        => PublishFileCore(stagedPath, cancellationToken, null);
+
+    internal static string RequireSibling(string stagedPath, string destination)
     {
         string source = SaveConcurrencyGuard.NormalizePath(stagedPath);
-        if (SaveConcurrencyGuard.PathsEqual(source, DestinationPath) ||
-            !SaveConcurrencyGuard.PathsEqual(Path.GetDirectoryName(source)!, Path.GetDirectoryName(DestinationPath)!))
+        if (SaveConcurrencyGuard.PathsEqual(source, destination) ||
+            !SaveConcurrencyGuard.PathsEqual(Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!))
             throw new ArgumentException("Publication requires a distinct file in the destination directory.", nameof(stagedPath));
+        return source;
+    }
+
+    internal void PublishFileCore(string stagedPath, CancellationToken cancellationToken, SaveTargetToken? verifiedStage)
+    {
+        string source = RequireSibling(stagedPath, DestinationPath);
         if (HasEnteredPublish)
             throw new InvalidOperationException("The publication boundary has already been entered.");
 
         using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         DateTime writeUtc = File.GetLastWriteTimeUtc(input.SafeFileHandle);
         var fingerprint = AssetContentHasher.Compute(input, AssetHashOptions.UnboundedStream, cancellationToken);
+        if (verifiedStage is not null)
+            verifiedStage.CompareTo(new SaveTargetToken(source, fingerprint.Length, fingerprint.Digest, writeUtc)).ThrowIfRejected();
         var proposed = new SaveTargetToken(DestinationPath, fingerprint.Length, fingerprint.Digest, writeUtc);
 
         string key = OperatingSystem.IsWindows() ? DestinationPath.ToUpperInvariant() : DestinationPath;

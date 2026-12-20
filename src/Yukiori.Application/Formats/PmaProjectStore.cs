@@ -150,14 +150,21 @@ public static partial class PmaProjectStore
         }
     }
 
-    internal static void SaveSnapshot(string path, PmaSaveData captured, CancellationToken cancellationToken, bool newCopy)
+    internal static string SaveDestination(string path, PmaSaveData captured)
+    {
+        string destination = PackagePath(path, captured.Kind);
+        if (captured.Project.Retained?.UpgradeSource is { } source &&
+            StringComparer.OrdinalIgnoreCase.Equals(destination, source.Path))
+            throw new IOException("Choose a new file to preserve the original legacy project.");
+        return destination;
+    }
+
+    internal static SaveTargetToken SaveSnapshot(string destination, PmaSaveData captured,
+        CancellationToken cancellationToken, bool newCopy)
     {
         var project = captured.Project;
         var options = captured.Options;
-        string destination = PackagePath(path, captured.Kind), parent = Path.GetDirectoryName(destination)!;
-        if (project.Retained?.UpgradeSource is { } source &&
-            StringComparer.OrdinalIgnoreCase.Equals(destination, source.Path))
-            throw new IOException("Choose a new file to preserve the original legacy project.");
+        string parent = Path.GetDirectoryName(destination)!;
         if (!Directory.Exists(parent)) throw new DirectoryNotFoundException(parent);
         cancellationToken.ThrowIfCancellationRequested();
         var target = newCopy ? new SaveConcurrencyGuard() : captured.Targets.ForDestination(destination, cancellationToken);
@@ -211,9 +218,10 @@ public static partial class PmaProjectStore
             ValidateProjectReferences(stage, manifest, options.ValidationOptions);
             WriteArchive(temporary, manifest, sources, options.ValidationOptions, captured.Kind, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            target.ExecuteGuardedSave(destination, SaveOperationKind.Save,
+            var result = target.ExecuteGuardedSave(destination, SaveOperationKind.Save,
                 context => context.PublishFile(temporary, cancellationToken), expected, cancellationToken: cancellationToken);
             committed = true;
+            return result.CommittedToken;
         }
         catch (Exception exception) { failure = exception; throw; }
         finally
