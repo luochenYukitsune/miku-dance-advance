@@ -732,7 +732,11 @@ public sealed record HistoryRecoveryReport(
     bool RecoveredFromFallback,
     string? ActiveBranch,
     CheckpointId? ActiveHead,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>At least one parent could not be verified. Intact snapshots remain independently readable.</summary>
+    public bool HasIncompleteAncestry { get; init; }
+}
 
 /// <summary>
 /// Storage and content-addressed deduplication statistics for a <see cref="ProjectHistoryStore"/>.
@@ -772,6 +776,13 @@ public sealed record ProjectHistoryStoreOptions
     public string DefaultBranchName { get; init; } = "main";
 
     /// <summary>
+    /// Tie writes to this instance's last observed index and branch heads. Reopen on a conflict.
+    /// Incomplete ancestry blocks writes and merge planning. A complete fallback permits only explicit repair.
+    /// Default callers still append to the latest disk state.
+    /// </summary>
+    public bool RequireUnchangedHistory { get; init; }
+
+    /// <summary>
     /// Optional streaming SHA-256 hash delegate (returning lowercase 64-char hex) for integrating shared hashers.
     /// </summary>
     public Func<Stream, CancellationToken, string>? ComputeSha256 { get; init; }
@@ -787,6 +798,13 @@ public sealed record ProjectHistoryStoreOptions
     /// Optional UTC clock provider for deterministic timestamps in tests.
     /// </summary>
     public Func<DateTimeOffset>? UtcNow { get; init; }
+}
+
+/// <summary>The displayed history no longer authorizes the requested write. No new entry was ingested.</summary>
+public sealed class HistoryViewChangedException : InvalidOperationException
+{
+    internal HistoryViewChangedException()
+        : base("Project history changed or requires recovery. Reopen it and review the current branches before writing.") { }
 }
 
 internal static class HistoryValidation
