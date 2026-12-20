@@ -244,8 +244,7 @@ public sealed partial class EditorModelPropertiesViewModel : INotifyPropertyChan
         draft = null;
         try
         {
-            string validatedName = Name == source.Name ? source.Name : Name.Trim();
-            if (string.IsNullOrWhiteSpace(validatedName) || validatedName != source.Name && validatedName.Any(char.IsControl))
+            if (!EditorModelName.TryNormalize(Name, source.Name, out string validatedName))
                 throw Error("请填写模型名称，且不要包含控制字符。");
             if (RoleIndex is < 0 or > 3) throw Error("请选择模型用途。");
             if ((uint)StyleIndex >= (uint)StyleChoices.Count) throw Error("请选择此模型的画风。");

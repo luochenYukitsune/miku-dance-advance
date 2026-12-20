@@ -19,7 +19,14 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
 {
     private readonly EditorProjectWorkspace _workspace;
     private readonly PluginHostInfo _hostInfo;
-    private readonly IExportCommandRunner _exportRunner;
+    private readonly IExportCommandRunner? _exportRunner;
+    private (ProjectRevisionState State, long? Expected)? RevisionGuard { get; init; }
+    internal ProjectRevision? ObservedRevision { get; private set; }
+    internal object EditOrigin { get; private init; } = new();
+
+    // Keep the target on this execution, including when UI dispatch is delayed or loses ExecutionContext.
+    internal EditorWorkspaceCommandHostAdapter ForRevision(ProjectRevisionState state, long? expected) =>
+        new(_workspace, _hostInfo, _exportRunner) { EditOrigin = EditOrigin, RevisionGuard = (state, expected) };
 
     public EditorWorkspaceCommandHostAdapter(
         EditorProjectWorkspace workspace,
@@ -31,7 +38,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
             typeof(EditorWorkspaceCommandHostAdapter).Assembly.GetName().Version ?? new Version(0, 1, 0),
             PluginHostInfo.CurrentApiVersion,
             "en");
-        _exportRunner = exportRunner ?? new EditorExportServiceCommandRunner(_workspace);
+        _exportRunner = exportRunner;
     }
 
     public Guid DocumentId => _workspace.DocumentId;
@@ -42,7 +49,8 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(callerId);
         ArgumentNullException.ThrowIfNull(capabilities);
-        return _workspace.CreateScopedWorkspaceService(new PluginServiceScope(callerId, _hostInfo, capabilities));
+        return _workspace.CreateScopedWorkspaceService(
+            new PluginServiceScope(callerId, _hostInfo, capabilities), VerifyRevision);
     }
 
     public CommandHostEditBaseline CaptureActiveEditBaseline(
@@ -50,10 +58,11 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         Action<CommandHostHistoryToken>? onCommitted = null)
     {
         ArgumentNullException.ThrowIfNull(transaction);
+        VerifyRevision();
         CommandHostHistoryToken currentToken = CaptureCurrentHistoryToken();
         if (onCommitted is not null)
         {
-            _workspace.AttachActivePluginEditCommitObserver(snapshot =>
+            _workspace.AttachActivePluginEditCommitObserver(EditOrigin, snapshot =>
                 onCommitted(new CommandHostHistoryToken(
                     snapshot.DocumentId,
                     snapshot.HistoryVersion,
@@ -142,7 +151,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
             Guid documentIdBefore = _workspace.DocumentId;
             ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
-            bool applied = _workspace.Undo();
+            bool applied = _workspace.ReplayHistory(undoing: true, origin: EditOrigin);
             CommandHostHistoryToken token = CaptureCurrentHistoryToken();
             return Task.FromResult(new CommandHostHistoryStepResult(
                 applied,
@@ -163,7 +172,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
             Guid documentIdBefore = _workspace.DocumentId;
             ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
-            bool applied = _workspace.Redo();
+            bool applied = _workspace.ReplayHistory(undoing: false, origin: EditOrigin);
             CommandHostHistoryToken token = CaptureCurrentHistoryToken();
             return Task.FromResult(new CommandHostHistoryStepResult(
                 applied,
@@ -226,6 +235,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         {
             PluginEditRollbackStatus status = await _workspace.TryRollbackCommittedPluginEditAsync(
                 editCheckpoint.Checkpoint,
+                EditOrigin,
                 expectedToken.DocumentId,
                 expectedToken.HistoryVersion,
                 expectedToken.TopUndoEntryId,
@@ -257,7 +267,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
                 }
             }
 
-            return Task.FromResult(_workspace.Undo()
+            return Task.FromResult(_workspace.ReplayHistory(undoing: true, origin: EditOrigin)
                 ? CommandHostRollbackStatus.Applied
                 : CommandHostRollbackStatus.Failed);
         }, cancellationToken).ConfigureAwait(false);
@@ -283,7 +293,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
                 }
             }
 
-            return Task.FromResult(_workspace.Redo()
+            return Task.FromResult(_workspace.ReplayHistory(undoing: false, origin: EditOrigin)
                 ? CommandHostRollbackStatus.Applied
                 : CommandHostRollbackStatus.Failed);
         }, cancellationToken);
@@ -306,7 +316,20 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         ArgumentNullException.ThrowIfNull(draft);
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfEmptyExpectedDocumentId(expectedDocumentId);
-        return _exportRunner.ExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
+        VerifyRevision();
+        if (_exportRunner is not null)
+            return _exportRunner.ExportAsync(expectedDocumentId, draft, ffmpegPath, ffprobePath, cancellationToken);
+
+        return _workspace.ExecuteOnUiOwnerAsync(
+            () => EditorExportService.ExportWithDocumentGuardAsync(
+                _workspace,
+                draft,
+                ffmpegPath,
+                ffprobePath,
+                activeDocumentId => ThrowIfDocumentMismatch(activeDocumentId, expectedDocumentId),
+                progress: null,
+                token: cancellationToken),
+            cancellationToken);
     }
 
     private static void ThrowIfEmptyExpectedDocumentId(Guid expectedDocumentId)
@@ -319,8 +342,9 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         }
     }
 
-    private static void ThrowIfDocumentMismatch(Guid activeDocumentId, Guid expectedDocumentId)
+    private void ThrowIfDocumentMismatch(Guid activeDocumentId, Guid expectedDocumentId)
     {
+        VerifyRevision();
         if (activeDocumentId != expectedDocumentId)
         {
             throw new CommandRejectedException(new CommandError(
@@ -329,23 +353,14 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         }
     }
 
-    private sealed class EditorExportServiceCommandRunner(EditorProjectWorkspace workspace) : IExportCommandRunner
+    private void VerifyRevision()
     {
-        public Task<ExportResult> ExportAsync(
-            Guid expectedDocumentId,
-            OutputSettingsDraft draft,
-            string? ffmpegPath,
-            string? ffprobePath,
-            CancellationToken cancellationToken)
-            => workspace.ExecuteOnUiOwnerAsync(
-                () => EditorExportService.ExportWithDocumentGuardAsync(
-                    workspace,
-                    draft,
-                    ffmpegPath,
-                    ffprobePath,
-                    activeDocumentId => ThrowIfDocumentMismatch(activeDocumentId, expectedDocumentId),
-                    progress: null,
-                    token: cancellationToken),
-                cancellationToken);
+        if (RevisionGuard is not { } guard)
+            return;
+        var observed = guard.State.Current;
+        if (guard.Expected is long expected && observed.Revision != expected)
+            throw new CommandRejectedException(new CommandError(
+                CommandErrorCode.RevisionConflict, "The workspace changed before the command reached its owner."));
+        ObservedRevision = observed;
     }
 }

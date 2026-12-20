@@ -9,6 +9,7 @@ using System.Text.Json.Serialization;
 using Yukiori.Application;
 using Yukiori.Plugins;
 using Yukiori.Plugins.Contracts;
+using Yukiori.Plugins.Isolation;
 using Yukiori.ViewOutput;
 using Yukiori.ViewOutput.D3D12;
 
@@ -156,7 +157,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
         bool tracksAppLanguage = false,
         EditorProjectWorkspace? workspace = null,
         string? settingsDirectory = null,
-        Func<PluginServiceScope, IEditorUiService>? uiServiceFactory = null)
+        Func<PluginServiceScope, IEditorUiService>? uiServiceFactory = null,
+        IsolatedPluginWorkerLaunchSpec? defaultWorker = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         hostInfo = host;
@@ -220,7 +222,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
             {
                 if (entry.Level >= PluginLogLevel.Error)
                     Diagnostic ??= $"{entry.PluginId}: {entry.Message}";
-            });
+            }) { DefaultWorker = defaultWorker };
         Manager.PluginsChanged += OnManagerPluginsChanged;
     }
 
@@ -239,7 +241,8 @@ internal sealed class EditorPluginService : IAsyncDisposable
             [Path.Combine(AppContext.BaseDirectory, "plugins")],
             EditorPluginAuthorization.IsBundled,
             tracksAppLanguage: tracksAppLanguage,
-            settingsDirectory: Path.Combine(directory, "settings"));
+            settingsDirectory: Path.Combine(directory, "settings"),
+            defaultWorker: IsolatedPluginWorkerLaunchSpec.ForAppDirectory(AppContext.BaseDirectory, "Mda.App"));
 
     internal void AttachWorkspace(EditorProjectWorkspace? workspace)
     {
@@ -514,6 +517,26 @@ internal sealed class EditorPluginService : IAsyncDisposable
             .FirstOrDefault();
     }
 
+    private bool RequiresInProcessConsent(PluginInfo plugin) =>
+        Manager.DefaultWorker is not null && !IsBundled(plugin) && !Manager.RunsInWorker(plugin);
+
+    private string GrantIdentity(PluginInfo plugin) =>
+        EditorPluginAuthorization.Grant(plugin, RequiresInProcessConsent(plugin));
+
+    internal async Task<PluginOperationResult> EnableFromWindowAsync(
+        PluginInfo selected, Func<PluginInfo, Task<bool>> confirmInProcess, CancellationToken token = default)
+    {
+        if (selected.Package is null || selected.State == PluginState.Incompatible)
+            return new(false, selected.Diagnostic);
+
+        // Prompt outside the lifecycle gate. Revalidate the selected bytes when entering it.
+        string approval = GrantIdentity(selected);
+        if (RequiresInProcessConsent(selected) && !await confirmInProcess(selected))
+            return new(false, EditorLocalization.Text("Mda.Text.Plugins.ApprovalDeclined"));
+
+        return await SetEnabledAsync(selected.Id, true, token, approval);
+    }
+
     public Task<PluginOperationResult> EnablePluginAsync(string id, CancellationToken cancellationToken = default)
         => SetEnabledAsync(id, true, cancellationToken);
 
@@ -585,7 +608,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
             // A default opt-out and a grant for another package with the same ID can coexist.
             if (IsBundled(plugin)) return !disabledDefaults.Contains(plugin.Id);
             return approved.TryGetValue(plugin.Id, out var grant) && !grant.FromBundle &&
-                grant.Identity == EditorPluginAuthorization.Grant(plugin);
+                grant.Identity == GrantIdentity(plugin);
         }
 
         foreach (var plugin in Manager.Plugins)
@@ -735,7 +758,32 @@ internal sealed class EditorPluginService : IAsyncDisposable
         : string.IsNullOrWhiteSpace(second) ? first
         : $"{first} {second}";
 
-    internal async Task<PluginOperationResult> SetEnabledAsync(string id, bool enabled, CancellationToken token = default)
+    internal Task<PluginOperationResult> SetEnabledAsync(string id, bool enabled, CancellationToken token = default)
+        => SetEnabledAsync(id, enabled, token, null);
+
+    private async Task<PluginOperationResult> ActivateAsync(string id, string? approval, CancellationToken token)
+    {
+        if (Manager.DefaultWorker is null)
+            return await Manager.EnableAsync(id, token).ConfigureAwait(false);
+
+        string? blocked = null;
+        bool Approved(PluginInfo plugin)
+        {
+            if (plugin.Id == id && approval is not null)
+                return GrantIdentity(plugin) == approval;
+            // Never let a dependency acquire in-process permission via its consumer.
+            if (plugin.State == PluginState.Active || !RequiresInProcessConsent(plugin))
+                return true;
+            blocked = plugin.Id;
+            return false;
+        }
+
+        var result = await Manager.EnableApprovedAsync(id, Approved, token).ConfigureAwait(false);
+        return blocked is null ? result : new(false, EditorLocalization.Format("Mda.Text.Plugins.ApprovalNeeded", blocked));
+    }
+
+    private async Task<PluginOperationResult> SetEnabledAsync(
+        string id, bool enabled, CancellationToken token, string? approval)
     {
         await gate.WaitAsync(token);
         EnterGateScope();
@@ -752,7 +800,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
             PluginOperationResult result;
             try
             {
-                result = await Task.Run(() => enabled ? Manager.EnableAsync(id, token) : Manager.DisableAsync(id, token), token);
+                result = await Task.Run(() => enabled ? ActivateAsync(id, approval, token) : Manager.DisableAsync(id, token), token);
             }
             catch
             {
@@ -1032,7 +1080,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Enablement(PreferenceSchema,
             Manager.Plugins.Where(plugin => plugin.State == PluginState.Active)
                 .OrderBy(plugin => plugin.Id, StringComparer.Ordinal)
-                .Select(plugin => new Grant(plugin.Id, EditorPluginAuthorization.Grant(plugin), IsBundled(plugin))).ToArray(),
+                .Select(plugin => new Grant(plugin.Id, GrantIdentity(plugin), IsBundled(plugin))).ToArray(),
             disabled), JsonOptions);
         string directory = Path.GetDirectoryName(preferencesPath)
             ?? throw new InvalidDataException("Plugin preferences path must include a parent directory.");
