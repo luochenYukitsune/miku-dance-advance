@@ -22,9 +22,13 @@ public static class PmaAssetRightsExtension
         return package.OptionalExtensions.TryGetValue(ExtensionName, out var value) ? Parse(value) : null;
     }
 
-    internal static IReadOnlyList<AssetRightsRecord> Restore(IReadOnlyList<AssetRightsRecord> records, JsonElement value)
+    internal static IReadOnlyDictionary<string, RightsArchiveAssetEntry>? Entries(PmaRetainedState? retained)
+        => retained?.Extensions.TryGetValue(ExtensionName, out var value) == true
+            ? Parse(value).Assets.ToDictionary(entry => entry.AssetKey, StringComparer.Ordinal) : null;
+
+    internal static IReadOnlyList<AssetRightsRecord> Restore(IReadOnlyList<AssetRightsRecord> records,
+        IReadOnlyDictionary<string, RightsArchiveAssetEntry> entries)
     {
-        var entries = Parse(value).Assets.ToDictionary(entry => entry.AssetKey, StringComparer.Ordinal);
         return records.Select(record =>
         {
             if (!entries.TryGetValue(record.AssetKey, out var saved)) return record;
@@ -125,21 +129,22 @@ public static class PmaSharePackageExporter
         if (session.PmaRetention is not { } retained) return review.Records;
         var versions = SceneProjectRightsInspector.Versions(retained)
             .ToDictionary(pair => pair.Version.ObjectId, pair => pair.Credit);
+        var originals = review.Models.Where(pair => versions.TryGetValue(pair.Key, out var saved) && saved == pair.Value)
+            .Select(pair => pair.Value).ToHashSet();
         var keys = new Dictionary<string, string>(StringComparer.Ordinal);
         var overrides = session.CaptureAuthoredContent().Motions.ToDictionary(m => m.ObjectId, m => m.Model);
         foreach (var item in session.Objects)
         {
             var model = review.Models[item.Id];
-            string key = model.Source;
-            if (versions.TryGetValue(item.Id, out var version))
+            // Use the common credit only if the original will survive this save.
+            // A lone newly added copy becomes its own raw backup.
+            string key = originals.Contains(model) ? model.ForArchive().Key : model.Source;
+            if (versions.TryGetValue(item.Id, out var version) && model.Source != version.Source)
             {
-                if (model.Source != version.Source)
-                {
-                    using var converted = PortableModelAssets.Prepare([item], token, overrides);
-                    var file = converted.Bundles.Single().Value.Files[Path.GetFileName(converted.Paths[item.Id])];
-                    version = version with { Source = SceneProjectRightsInspector.KeyPrefix + file.Sha256 };
-                }
-                key = version.ForArchive().Key;
+                using var converted = PortableModelAssets.Prepare([item], token, overrides);
+                var file = converted.Bundles.Single().Value.Files[Path.GetFileName(converted.Paths[item.Id])];
+                var target = version with { Source = SceneProjectRightsInspector.KeyPrefix + file.Sha256 };
+                key = target.ForArchive().Key;
             }
             Bind(keys, model.Key, key);
         }

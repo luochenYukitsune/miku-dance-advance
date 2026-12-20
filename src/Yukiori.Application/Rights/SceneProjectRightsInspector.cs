@@ -98,7 +98,8 @@ public static class SceneProjectRightsInspector
         var media = new Dictionary<Guid, string>();
         var byId = authored.Motions.ToDictionary(m => m.ObjectId);
         var retained = session.PmaRetention;
-        var retainedModels = RetainedModels(retained);
+        var entries = PmaAssetRightsExtension.Entries(retained);
+        var retainedModels = RetainedModels(retained, entries);
         var sources = new Dictionary<string, ModelCredit>(AssetPathSafety.PathComparer);
         foreach (var item in session.Objects)
         {
@@ -139,8 +140,7 @@ public static class SceneProjectRightsInspector
         }
 
         var records = RightsCreditAggregator.Aggregate(inputs);
-        if (retained?.Extensions.TryGetValue(PmaAssetRightsExtension.ExtensionName, out var payload) == true)
-            records = PmaAssetRightsExtension.Restore(records, payload);
+        if (entries is not null) records = PmaAssetRightsExtension.Restore(records, entries);
         return new(records, models.AsReadOnly(), motions.AsReadOnly(), media.AsReadOnly(), scene);
 
         string AddMotion(SceneMotionAsset asset)
@@ -157,17 +157,26 @@ public static class SceneProjectRightsInspector
 
     // Replacement preserves object IDs. Only a verified extracted source binds an instance
     // (including a newly added duplicate) to the original credit and its portable versions.
-    private static Dictionary<string, ModelCredit> RetainedModels(PmaRetainedState? retained)
+    private static Dictionary<string, ModelCredit> RetainedModels(PmaRetainedState? retained,
+        IReadOnlyDictionary<string, RightsArchiveAssetEntry>? entries)
     {
         var result = new Dictionary<string, ModelCredit>(AssetPathSafety.PathComparer);
         if (retained is null) return result;
-        bool archived = retained.Extensions.ContainsKey(PmaAssetRightsExtension.ExtensionName);
-        foreach (var (version, model) in Versions(retained))
+        foreach (var group in Versions(retained).GroupBy(pair => pair.Version.EditedModelPath, StringComparer.Ordinal))
         {
-            string path = Path.GetFullPath(version.EditedModelPath, retained.Directory);
-            var credit = archived ? model.ForArchive() : model;
-            if (!result.TryAdd(path, credit) && result[path] != credit)
-                throw new InvalidDataException("One extracted model has conflicting original credits.");
+            var credits = group.Select(pair => pair.Credit).Distinct().ToArray();
+            var model = credits[0];
+            if (credits.Length > 1)
+            {
+                // Re-adding the extracted PMX saves its portable bytes as the new instance's
+                // raw backup. Only that exact alias can share a unique original credit.
+                var originals = credits.Where(c => c.Key != c.Source).ToArray();
+                if (credits.Length != 2 || originals.Length != 1 || entries?.ContainsKey(model.Source) == true
+                    || group.Any(pair => pair.Version.OriginalModelPath != group.Key))
+                    throw new InvalidDataException("One extracted model has conflicting original credits.");
+                model = originals[0];
+            }
+            result.Add(Path.GetFullPath(group.Key, retained.Directory), entries is null ? model : model.ForArchive());
         }
         return result;
     }

@@ -212,7 +212,10 @@ public static class RightsCreditAggregator
             Authors = authors,
             SourceUrls = urls,
             LicenseSummary = licenseSummary,
-            Origin = RightsExtractionOrigin.ManualOverride,
+            // Restriction reminders use the archived origin. Editing an author, URL or
+            // summary must not assert that the user confirmed inherited usage terms.
+            Origin = ov.Terms is not null || ov.TermOverrides is { Count: > 0 }
+                ? RightsExtractionOrigin.ManualOverride : record.Origin,
             Confidence = ov.ReviewedByUser ? RightsConfidence.UserConfirmed : RightsConfidence.High,
             ReviewedByUser = ov.ReviewedByUser,
             Terms = effectiveTerms,
