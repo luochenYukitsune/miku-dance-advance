@@ -203,6 +203,9 @@ public sealed partial class PmmProjectPlayback : IDisposable
         }
         Reset(ik,morphs);
     }
+    private double LocalElapsed(double elapsed, double localFrame)
+        => Math.Min(elapsed, Math.Max(0, (localFrame - CurrentFrame) / SceneAnimationSession.FramesPerSecond));
+
     private void Evaluate(double frame,double elapsed,bool reset,bool ik,bool morphs,bool saved)
     {
         ObjectDisposedException.ThrowIf(disposed,this);
@@ -229,7 +232,6 @@ public sealed partial class PmmProjectPlayback : IDisposable
             }
             var controller=entry.Controller!;
             double local=saved?0:Math.Min(frame,controller.DurationFrames);
-            double prior=saved?0:Math.Min(CurrentFrame,controller.DurationFrames);
             var outside=new Dictionary<int,Matrix4x4>();
             foreach(var pair in bindings[id])
             {
@@ -247,23 +249,20 @@ public sealed partial class PmmProjectPlayback : IDisposable
             }
             controller.SetOutsideParentTrackWindows(TrackWindowsAt(id,entry.Source,saved?0:frame,saved));
             controller.SetOutsideParents(outside);
-            uint physicsFrame=saved?0:integer;
             if(PhysicsEnabled&&controller.SupportsPhysics&&!controller.PhysicsEnabled)
             {
                 var backend=physicsFactory(Plan.EffectivePhysics.Gravity,Plan.EffectivePhysics.GroundEnabled?0:null)
                     ??throw new InvalidOperationException("PMM physics factory returned no backend.");
                 if(legacyPhysicsBackends.Values.Any(active=>ReferenceEquals(active,backend)))
                     throw new InvalidOperationException("Independent PMM physics requires a distinct backend instance for each model.");
-                controller.EnablePhysics(backend,physicsFrame,ik,morphs);
+                controller.EnablePhysicsAt(backend,local,ik,morphs);
                 legacyPhysicsBackends.Add(id,backend);
             }
             // Freeze the local clock and solver at the tail, while still refreshing outside parents
             // and evaluation options. A zero-time Advance preserves physics history; Sample resets it.
-            double actorElapsed=saved?elapsed:Math.Min(elapsed,Math.Max(0,(local-prior)/SceneAnimationSession.FramesPerSecond));
-            // Only the legacy rigid solver resets on an integer frame. Stateless actors
-            // sample the same local time as continuous playback, even in a physics-enabled project.
+            double actorElapsed=saved?elapsed:LocalElapsed(elapsed,local);
             var pose = !reset ? controller.Advance(local, actorElapsed, ik, morphs)
-                : controller.PhysicsEnabled ? controller.ResetPhysics(physicsFrame, ik, morphs)
+                : controller.PhysicsEnabled ? controller.ResetPhysicsAt(local, ik, morphs)
                 : controller.SampleAt(local, ik, morphs);
             var frameFlags=PmxOriginalFrameAdapter.FromEvaluatedMaterials(entry.Source.Model,pose.Surface,pose.Outline)
                 .Select(f=>f with{CastSelfShadow=f.CastSelfShadow&&(Plan.Document.Version==1||entry.Source.Source.SelfShadowEnabled),ReceiveSelfShadow=f.ReceiveSelfShadow&&(Plan.Document.Version==1||entry.Source.Source.SelfShadowEnabled)});
