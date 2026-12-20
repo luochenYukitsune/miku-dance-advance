@@ -54,8 +54,7 @@ public partial class EditorWindow
         if (!inspection.CanAccept || !args.DragEffects.HasFlag(DragDropEffects.Copy) || paths is null)
         {
             args.DragEffects = DragDropEffects.None;
-            if (!inspection.CanAccept && _shell is { IsBusy: false } shell)
-                shell.OperationStatus = inspection.FormatMessage();
+            if (!inspection.CanAccept) _shell?.ReportRejectedDrop(inspection);
             return;
         }
         args.DragEffects = DragDropEffects.Copy;

@@ -384,6 +384,15 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
             Assert.Equal(frameZero + unregistered, shell.ActiveFrameSummary);
             Assert.Equal(frameZero + unregistered, statusBarFrame.Text);
 
+            shell.SceneInspector.SetPrimaryLightTrackActive(false);
+            Flush(window);
+            Assert.True(shell.SceneInspector.HasLightDraft);
+            Assert.Equal(frameZero, shell.ActiveFrameSummary);
+            Assert.Equal(frameZero, statusBarFrame.Text);
+            shell.SceneInspector.SetPrimaryLightTrackActive(true);
+            Flush(window);
+            Assert.Equal(frameZero + unregistered, statusBarFrame.Text);
+
             // Registering main light clears the main light draft indicator.
             shell.SceneInspector.RegisterLightKeyframeCommand.Execute(null);
             Flush(window);
@@ -667,6 +676,59 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
         return true;
     }, Token);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptySceneHistoryPreservesDraftOnOtherTrack(bool editCamera) => await session.Dispatch(async () =>
+    {
+        using var shell = new EditorShellViewModel();
+        AddModel(shell);
+        var scene = shell.SceneInspector;
+        if (editCamera)
+        {
+            shell.SceneSelectionIndex = 2;
+            scene.LightColorR = 0.77m;
+            shell.SceneSelectionIndex = 1;
+            scene.CopyCameraKeyframe();
+        }
+        else
+        {
+            shell.SceneSelectionIndex = 1;
+            await scene.DeleteCameraKeyframeAsync();
+            shell.SceneSelectionIndex = 2;
+            await scene.RegisterLightKeyframeAsync();
+            shell.SceneSelectionIndex = 1;
+            scene.CameraFov = 53m;
+            shell.SceneSelectionIndex = 2;
+            scene.CopyLightKeyframe();
+        }
+
+        void Check(bool hasKey)
+        {
+            Assert.Equal(hasKey, shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion is not null);
+            Assert.Equal(hasKey, editCamera ? scene.HasCameraKeyframeAtCurrentFrame : scene.HasLightKeyframeAtCurrentFrame);
+            Assert.True(editCamera ? scene.HasLightDraft : scene.HasCameraDraft);
+            Assert.Equal(editCamera ? 0.77m : 53m, editCamera ? scene.LightColorR : scene.CameraFov);
+        }
+
+        Check(true);
+        if (editCamera) await scene.DeleteCameraKeyframeAsync();
+        else await scene.DeleteLightKeyframeAsync();
+        Check(false);
+        Assert.True(shell.Workspace.Undo());
+        Check(true);
+        Assert.True(shell.Workspace.Redo());
+        Check(false);
+        if (editCamera) await scene.PasteCameraKeyframeAsync();
+        else await scene.PasteLightKeyframeAsync();
+        Check(true);
+        Assert.True(shell.Workspace.Undo());
+        Check(false);
+        Assert.True(shell.Workspace.Redo());
+        Check(true);
+        return true;
+    }, Token);
+
     [Fact]
     public async Task DeletingLastSceneKeyframeFromMixedVmdClearsSceneMotionAndUndoRedoRestoresCharacterRecords() => await session.Dispatch(async () =>
     {
@@ -890,6 +952,12 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
         Assert.Null(shell.Workspace.Session.PmmControls.CameraParentAt(0));
         Assert.Null(shell.Workspace.Session.PmmControls.CameraParentAt(0, saved: true));
 
+        var detached = shell.Workspace.Session.CameraPose!.Value;
+        Assert.Equal(new Vector3(0, 0, -4), detached.LookAt);
+        Assert.Equal(-4f, detached.Distance);
+        Assert.Equal(45f, detached.Fov);
+        Assert.Equal(detached, scene.CameraPose);
+
         // Export via Session.ExportPmm(), round-trip PMM binary bytes, and reopen through candidate.SavedCamera.
         var exported = shell.Workspace.Session.ExportPmm();
         var reread = PmmReader.Read(new MemoryStream(PmmWriter.ToBytes(exported)), new() { AnsiCodePage = exported.AnsiCodePage });
@@ -904,6 +972,8 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
         Assert.Equal(-1, reopenedCandidate.SavedCamera.ParentModelIndex);
         Assert.Equal(-1, reopenedCandidate.SavedCamera.ParentBoneIndex);
         reopenedShell.Workspace.Adopt(reopenedCandidate);
+        Assert.Equal(detached, reopenedShell.Workspace.Session!.CameraPose);
+        Assert.Equal(detached, reopenedShell.SceneInspector.CameraPose);
         reopenedShell.SceneInspector.SetCameraDraft(reopenedCandidate.SavedCamera);
         Assert.False(reopenedShell.SceneInspector.HasCameraParent);
         Assert.False(reopenedShell.Workspace.Session!.PmmControls!.HasRegisteredCameraParent);
@@ -932,6 +1002,13 @@ public sealed class EditorSceneTrackEditingTests : IAsyncDisposable
         var exportedAfterRedo = shell.Workspace.Session.ExportPmm();
         Assert.Equal(-1, exportedAfterRedo.Settings.CameraLookAtModelIndex);
         Assert.Equal(-1, exportedAfterRedo.Settings.CameraLookAtBoneIndex);
+        Assert.Equal(detached, scene.CameraPose);
+        await scene.RegisterCameraKeyframeAsync();
+        var registered = Assert.Single(SceneMotion(shell).CameraKeyframes);
+        Assert.Equal(detached.LookAt, registered.Interest);
+        Assert.Equal(-4f, registered.Distance);
+        Assert.Equal(45u, registered.ViewAngle);
+        Assert.False(scene.HasCameraParent);
 
         // Step 2: multi-frame PMM — deleting a single frame preserves remaining parented frames on export;
         // deleting the final remaining non-zero frame clears SavedCamera parent and single-step Undo restores it.

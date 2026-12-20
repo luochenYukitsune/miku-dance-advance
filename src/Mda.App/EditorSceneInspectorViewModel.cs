@@ -37,6 +37,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     {
         if (primaryLightTrackActive == active) return;
         primaryLightTrackActive = active; Changed(nameof(ShowsPrimaryLightTrack)); Changed(nameof(ActiveTimelineTrack));
+        DraftChanged();
     }
 
     private void RebuildSceneTimeline()
@@ -119,7 +120,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public bool HasLightDraft => lightDraft;
     internal VmdSelfShadowPose SelfShadowPose => selfShadowPose;
     internal bool HasSelfShadowDraft => selfShadowDraft;
-    public bool HasDraft => IsCameraInspector ? HasCameraDraft : IsLightInspector && HasLightDraft;
+    public bool HasDraft => IsCameraInspector ? HasCameraDraft : ShowsPrimaryLightTrack && HasLightDraft;
     public bool CanRevertDraft => !IsBusy && HasDraft;
     public bool CanRevertLightDraft => !IsBusy && HasLightDraft;
     private bool CanCommitSceneTrack => (CommitSceneMotion is not null || CommitSceneMotionWithCameraParent is not null || CommitSceneMotionClearingCameraParent is not null)
@@ -482,15 +483,9 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
             LoadRegisteredOrAllPoses();
             return;
         }
-        if (!hasAsset)
-        {
-            LoadCamera();
-            LoadLight();
-            if (!selfShadowDraft) LoadSelfShadow();
-            DraftChanged();
-            return;
-        }
-        if (!hadSource)
+        // Undoing the first paste and redoing the last deletion also cross the empty-asset
+        // boundary. Only a document change discards unrelated drafts (RefreshWorkspace).
+        if (!hadSource || !hasAsset)
         {
             if (!cameraDraft) LoadCamera();
             if (!lightDraft) LoadLight();
@@ -558,10 +553,11 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private void LoadCamera()
     {
         cameraDraftGeneration++;
-        cameraPose = tracks.CameraAt(CurrentFrame) ?? baseCamera;
-        if (pmmControls is { } controls)
+        // As in SceneAnimationSession.CameraPose, an empty VMD track still has the PMM initial pose.
+        var retained = pmmControls?.CameraAt(CurrentFrame);
+        cameraPose = tracks.CameraAt(CurrentFrame) ?? retained ?? baseCamera;
+        if (retained is { } parent)
         {
-            var parent = controls.CameraAt(CurrentFrame);
             cameraPose = cameraPose with { ParentModelIndex = parent.ParentModelIndex, ParentBoneIndex = parent.ParentBoneIndex,
                 IgnoreParentRotation = parent.IgnoreParentRotation };
         }

@@ -491,6 +491,49 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RejectedDropPreservesFailureOrRelocalizesHint(bool failed)
+        => await session.Dispatch(async () =>
+        {
+            var (window, shell) = CreateEditor();
+            string previous = EditorLocalization.CurrentLanguage;
+            using (shell)
+            try
+            {
+                EditorLocalization.SetLanguage("en");
+                string path = Path.Combine(directory, "rejected.txt");
+                File.WriteAllText(path, "unsupported");
+                using var file = await window.StorageProvider.TryGetFileFromPathAsync(new Uri(path));
+                Assert.NotNull(file);
+                var data = new DataTransfer();
+                data.Add(DataTransferItem.Create(DataFormat.File, file));
+                if (failed) shell.ReportActivityFailure(new InvalidOperationException("preview detail"), previewUnavailable: true);
+                SendRawDrop(window, data);
+                if (failed)
+                {
+                    Assert.Equal(EditorActivityState.Failed, shell.ActivityState);
+                    Assert.Contains("preview detail", shell.ActivityDetails);
+                    Assert.True(window.FindControl<Button>("OperationDetailsButton")!.IsVisible);
+                }
+                else
+                {
+                    var status = window.FindControl<TextBlock>("OperationStatusText")!;
+                    Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.UnsupportedExtension", ".txt"), status.Text);
+                    EditorLocalization.SetLanguage("ja");
+                    window.UpdateLayout();
+                    Assert.Equal(EditorLocalization.Format("Mda.Text.FileDrop.UnsupportedExtension", ".txt"), status.Text);
+                }
+            }
+            finally
+            {
+                EditorLocalization.SetLanguage(previous);
+                CloseEditor(window);
+            }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
     [Fact]
     public async Task DragHoverBannerShowsAndClearsOnDragLeaveAndRejectedDropsEchoStatus()
         => await session.Dispatch(async () =>

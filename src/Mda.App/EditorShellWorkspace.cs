@@ -82,14 +82,23 @@ public sealed partial class EditorShellViewModel : IDisposable
     public string OperationStatus
     {
         get => operationStatusSource?.Invoke() ?? EditorLocalization.Text(operationStatus);
-        set
-        {
-            operationStatusSource = null; operationStatus = value; operationMessageRevision++;
-            PluginNotificationSeverity = null;
-            if (!IsBusy) { activityState = EditorActivityState.Idle; activityError = null; }
-            OnPropertyChanged(); OnPropertyChanged(nameof(LoadingStatus)); OnPropertyChanged(nameof(Status));
-            NotifyActivityChanged();
-        }
+        set => SetOperationStatus(value);
+    }
+
+    internal void ReportRejectedDrop(EditorFileDropInspection inspection)
+    {
+        // No operation was started. Keep the active operation or previous failure and its details.
+        if (IsBusy || HasActivityDetails) return;
+        SetOperationStatus(inspection.FormatMessage(), inspection.FormatMessage);
+    }
+
+    private void SetOperationStatus(string value, Func<string>? source = null)
+    {
+        operationStatusSource = source; operationStatus = value; operationMessageRevision++;
+        PluginNotificationSeverity = null;
+        if (!IsBusy) { activityState = EditorActivityState.Idle; activityError = null; }
+        OnPropertyChanged(nameof(OperationStatus)); OnPropertyChanged(nameof(LoadingStatus)); OnPropertyChanged(nameof(Status));
+        NotifyActivityChanged();
     }
     public string MotionLabel => HasProject ? EditorLocalization.Format("工程动画 · {0} 帧", Workspace.Session!.DurationFrames) : EditorLocalization.Text("未载入动作");
 
@@ -129,7 +138,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         Animation.IsHostBusy = () => IsBusy;
         Workspace.CapturePoseDrafts = Animation.CaptureNativeDrafts;
         Animation.DraftContentEdited += (_, _) => { if (IsPlaying) StopPlayback(); Workspace.MarkPoseDraftEdited(); OnPropertyChanged(nameof(ProjectTitle)); OnPropertyChanged(nameof(WindowTitle)); };
-        Animation.ReportStatus = message => { OperationStatus = message; operationStatusSource = () => Animation.Status; };
+        Animation.ReportStatus = message => SetOperationStatus(message, () => Animation.Status);
         Animation.PoseDraftChanged += (_, _) =>
         {
             if (!IsPlaying && !refreshingFrame && Animation.HasAnyDraft)
@@ -157,7 +166,7 @@ public sealed partial class EditorShellViewModel : IDisposable
                 or nameof(EditorSceneInspectorViewModel.IsCameraInspector) or nameof(EditorSceneInspectorViewModel.IsLightInspector))
                 RefreshRegisterKeyframeCommand();
         };
-        SceneInspector.ReportStatus = message => { OperationStatus = message; operationStatusSource = () => SceneInspector.Status; };
+        SceneInspector.ReportStatus = message => SetOperationStatus(message, () => SceneInspector.Status);
         SceneInspector.CanMutateProject = () => HasProject && !IsBusy && !IsPlaying;
         SceneInspector.CommitSceneMotion = motion => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion); };
         SceneInspector.CommitSceneMotionWithCameraParent = (motion, frame, camera) => { SynchronizePendingScrub(); Workspace.CommitSceneMotion(motion, frame, camera); };
