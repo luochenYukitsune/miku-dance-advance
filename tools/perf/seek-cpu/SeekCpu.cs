@@ -248,7 +248,7 @@ internal sealed partial class SeekCpu
             Console.WriteLine(JsonSerializer.Serialize(new { mode = "playback", direct, tracked }));
             return 0;
         }
-        if (args is ["pose" or "pair" or "joint" or "load" or "open" or "export-cpu" or "long-run"])
+        if (args is ["pose" or "pair" or "joint" or "load" or "open" or "scrub" or "export-cpu" or "long-run"])
         {
             object result = args[0] switch
             {
@@ -257,6 +257,7 @@ internal sealed partial class SeekCpu
                 "joint" => Joint.Check(),
                 "load" => Load.Check(),
                 "open" => Open.Check(),
+                "scrub" => Scrub.Check(),
                 "export-cpu" => ExportCpu.Check(),
                 _ => LongRun.Check()
             };
@@ -269,7 +270,7 @@ internal sealed partial class SeekCpu
         int count = 0;
         if (!check && !(args is ["sample", "project" or "single", var n] && int.TryParse(n, out count) && count > 0))
         {
-            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | joint | load | open | export-cpu | long-run | plan <folder> | audit <folder> <plan-hash> <aa-hash> [abba-hash] | audit-witness <folder> <plan-hash> <batch> <aa-hash> <aa-witness-hash> [<abba-hash> <abba-witness-hash>] | report project|single <count> <hz> <exit> | sample project|single <positive-count>");
+            Console.Error.WriteLine("SeekCpu check | pose | pair | playback | joint | load | open | scrub | export-cpu | long-run | plan <folder> | audit <folder> <plan-hash> <aa-hash> [abba-hash] | audit-witness <folder> <plan-hash> <batch> <aa-hash> <aa-witness-hash> [<abba-hash> <abba-witness-hash>] | report project|single <count> <hz> <exit> | sample project|single <positive-count>");
             return 2;
         }
         Console.WriteLine(JsonSerializer.Serialize(new
