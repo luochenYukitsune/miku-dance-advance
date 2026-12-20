@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-20T06:27:38.1058183Z",
+    "generatedAtUtc":  "2026-12-20T06:27:51.6967514Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -58,8 +58,8 @@
                      "cache":  "../.dev-cache"
                  },
     "coverage":  {
-                     "expectedCsharpAndProjectFiles":  2014,
-                     "indexedCsharpAndProjectFiles":  2014,
+                     "expectedCsharpAndProjectFiles":  2015,
+                     "indexedCsharpAndProjectFiles":  2015,
                      "missing":  [
 
                                  ],
@@ -67,7 +67,7 @@
 
                                ],
                      "srcCsharpAndProjectFiles":  976,
-                     "testCsharpAndProjectFiles":  1019,
+                     "testCsharpAndProjectFiles":  1020,
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
@@ -305,7 +305,7 @@
                                                    ],
                          "purpose":  "PMM导入/资源/轨道、材质表情和当前光源编辑测试",
                          "status":  "partial-implementation; evidence-is-scoped",
-                         "sourceAndProjectFileCount":  210,
+                         "sourceAndProjectFileCount":  211,
                          "projectReferences":  [
                                                    "src/Yukiori.Application/Yukiori.Application.csproj",
                                                    "src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj"
@@ -7290,8 +7290,8 @@
                                                     "MMD核心"
                                                 ],
                       "kind":  "csharp",
-                      "bytes":  22878,
-                      "sha256":  "345d920045320a7347edcdd0ee8e0278934d65518687e6e890fa3b90130bfcf7",
+                      "bytes":  23184,
+                      "sha256":  "65c2dd503bfaf734f4ec5f6499297de5fe2759cebb0a9bd7ef1ecfe8b7df366a",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -26292,6 +26292,19 @@
                       "kind":  "csharp",
                       "bytes":  13310,
                       "sha256":  "bd66a5631d3936798c819e5b73b1a721f02fe124b0f8b0906598fa1eca7af84b",
+                      "verificationStatus":  "evidence-is-scoped-see-current-stage"
+                  },
+                  {
+                      "path":  "tests/Yukiori.Application.Tests/PmmFractionalSeekTests.cs",
+                      "project":  "Yukiori.Application.Tests",
+                      "role":  "test",
+                      "productModule":  null,
+                      "relatedProductModules":  [
+                                                    "MMD核心"
+                                                ],
+                      "kind":  "csharp",
+                      "bytes":  7613,
+                      "sha256":  "336fbcb485461202d163dc9f54f367735c2e3d731f06399b5b81286d432d8b73",
                       "verificationStatus":  "evidence-is-scoped-see-current-stage"
                   },
                   {
