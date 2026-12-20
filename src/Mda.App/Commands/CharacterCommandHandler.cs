@@ -205,7 +205,12 @@ public sealed class CharacterCommandHandler : IHostCommandDomainHandler
             },
             cancellationToken).ConfigureAwait(false);
 
-        return new CommandTargetOutcome(HostCommandJson.Serialize(new { objectId, name = storedName }));
+        // A normalized no-op returns a receipt but commits no workspace history step.
+        bool applied = execution.RollbackKind == HostCommandRollbackKind.UndoOneStep;
+        return new CommandTargetOutcome(
+            HostCommandJson.Serialize(new { objectId, name = storedName }),
+            AdvancesRevision: applied,
+            EmitEvent: applied);
     }
 
     private static async ValueTask<CommandTargetOutcome> HandleVisibilityAsync(

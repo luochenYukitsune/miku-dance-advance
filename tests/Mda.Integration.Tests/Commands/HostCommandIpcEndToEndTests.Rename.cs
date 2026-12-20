@@ -168,4 +168,86 @@ public sealed partial class HostCommandIpcEndToEndTests
         Assert.Equal("A", Assert.Single(workspace.Session.Objects).Name);
         Assert.Equal(previous, workspace.TopUndoEntryId);
     }
+
+    [Theory]
+    [InlineData("A", " A ")]
+    [InlineData("Old\nActor", "Old\nActor")]
+    [InlineData("Old\nActor", " Old\nActor ")]
+    public async Task Rename_UnchangedNameKeepsRedoAndReplaysOriginalReceipt(string name, string input)
+    {
+        using var workspace = CreateWorkspace();
+        var id = AddNamedActor(workspace, name);
+        workspace.Edit(edit => edit.Composition.SetObjectMetadata(id, "Future", ModelRole.Character));
+        Assert.True(workspace.Undo());
+        var before = (workspace.TopUndoEntryId, workspace.TopRedoEntryId, workspace.IsDirty);
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await service.StartAsync(Ct);
+        await using var client = new YukioriCommandClient(listener.ConnectClient());
+        var hello = await client.ConnectAsync(service.PrimarySessionToken, Ct);
+        var initial = new ProjectRevision(hello.DocumentId, 0);
+        var target = new CommandCallOptions("same", hello.DocumentId, 0);
+
+        var receipt = await client.RenameCharacterAsync(id, input, target, Ct);
+        Assert.True(receipt.Succeeded, receipt.Error?.ToString());
+        Assert.False(receipt.ReplayedFromLedger);
+        Assert.Equal(initial, receipt.Revision);
+        using var payload = JsonDocument.Parse(receipt.ResultJson!);
+        Assert.Equal(id, payload.RootElement.GetProperty("objectId").GetGuid());
+        Assert.Equal(name, payload.RootElement.GetProperty("name").GetString());
+
+        var conflict = await client.RenameCharacterAsync(id, input + " ", target, Ct);
+        Assert.Equal(CommandErrorCode.IdempotencyConflict, conflict.Error!.Code);
+        var readOnly = new CommandCallOptions("denied", hello.DocumentId, 0, [CommandDomainScopes.CharacterRead]);
+        var denied = await client.RenameCharacterAsync(id, input, readOnly, Ct);
+        Assert.Equal(CommandErrorCode.Unauthorized, denied.Error!.Code);
+        Assert.Equal(before, (workspace.TopUndoEntryId, workspace.TopRedoEntryId, workspace.IsDirty));
+        Assert.Equal(initial, service.Coordinator.RevisionState.Current);
+        Assert.Empty((await client.ReplayEventsSinceAsync(0, cancellationToken: Ct)).Events);
+
+        Assert.True(workspace.Redo());
+        var stale = await client.RenameCharacterAsync(id, "Future", new CommandCallOptions("stale", hello.DocumentId, 0), Ct);
+        Assert.Equal(CommandErrorCode.RevisionConflict, stale.Error!.Code);
+        var replay = await client.RenameCharacterAsync(id, input, target, Ct);
+        Assert.True(replay.Succeeded && replay.ReplayedFromLedger);
+        Assert.Equal(receipt.ResultJson, replay.ResultJson);
+        Assert.Equal(initial, replay.Revision);
+        Assert.Equal("Future", Assert.Single(workspace.Session!.Objects).Name);
+        Assert.Equal(new ProjectRevision(hello.DocumentId, 1), client.RevisionGuard.LastApplied);
+        var change = Assert.Single((await client.ReplayEventsSinceAsync(0, cancellationToken: Ct)).Events);
+        Assert.Equal("scene.redo", change.CommandName);
+        Assert.Equal(1, change.Sequence);
+    }
+
+    [Fact]
+    public async Task Rename_SameNameInsidePluginTransactionPreservesOtherStagedChanges()
+    {
+        using var workspace = CreateWorkspace();
+        var id = AddNamedActor(workspace, "A");
+        long previous = workspace.TopUndoEntryId;
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await service.StartAsync(Ct);
+        var api = RenameService(workspace);
+        var result = await api.EditAsync("Rename and move", tx =>
+        {
+            tx.RenameModel(id, " A ");
+            tx.RenameModel(id, " B ");
+            tx.SetModelTransform(id, new System.Numerics.Vector3(5, 0, 0), System.Numerics.Quaternion.Identity, 1);
+            tx.RenameModel(id, "B");
+            return ValueTask.CompletedTask;
+        }, Ct);
+        Assert.True(result.Succeeded, result.ErrorMessage);
+        var model = Assert.Single((await api.GetSnapshotAsync(Ct)).Scene.Models);
+        Assert.Equal(("B", 5f), (model.Name, model.Position.X));
+        Assert.Equal(1, service.Coordinator.EventStream.LatestSequence);
+        Assert.True(workspace.Undo());
+        Assert.Equal(previous, workspace.TopUndoEntryId);
+        var restored = Assert.Single(workspace.Session!.Objects);
+        Assert.Equal(("A", 0f), (restored.Name, restored.Position.X));
+        Assert.True(workspace.Redo());
+        var redone = Assert.Single(workspace.Session.Objects);
+        Assert.Equal(("B", 5f), (redone.Name, redone.Position.X));
+        Assert.Equal(3, service.Coordinator.EventStream.LatestSequence);
+    }
 }

@@ -443,6 +443,8 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
             ?? throw new ArgumentException($"Model '{objectId:D}' was not found.", nameof(objectId));
         if (!EditorModelName.TryNormalize(name, obj.Name, out string normalized))
             throw new ArgumentException("Model name must be nonblank and contain no control characters.", nameof(name));
+        if (normalized == obj.Name)
+            return;
         edit.Composition.SetObjectMetadata(objectId, normalized, obj.Role);
         sceneProjectEdited = true;
         nonLightingSessionMutated = true;
