@@ -1,8 +1,10 @@
 # MMD核心：格式读取与适配
 
+[分格式读写与保真矩阵](FORMAT_MATRIX.md)列出版本、验证样本及 Binary FBX 静态网格子集。
+
 [项目](Yukiori.Formats.csproj) 依赖Core。实现 [PmxReader](PmxReader.cs)／PmxModel、PMX→中立场景／原风格／完整帧／描边适配、[VmdReader](VmdReader.cs)／VmdMotion及IK开关、[PmmReader](PmmReader.cs)／PmmDocument和原始文字／偏移保留。旧PMD基础读取位于Core的Model.cs。
 
-[Formats.Tests](../../tests/Yukiori.Formats.Tests/Yukiori.Formats.Tests.csproj) 覆盖读取边界及适配，PMMv2另有固定nanoem MIT C oracle 对照。VPD读写与VMD0001/0002六段保留／写回已验；VMD编码显式CP932／936，VmdWriteOptions允许仅覆盖导出模型头；PMD工程模型与PMD／PMX／PMMv2写回已集成；PMMv1与编辑会话→PMM映射仍未完成；读取metadata不等于播放或编辑全部实现。文件归属见 [SOURCE_INDEX.json](../SOURCE_INDEX.json)。
+[Formats.Tests](../../tests/Yukiori.Formats.Tests/Yukiori.Formats.Tests.csproj) 覆盖读取边界及适配，PMMv2另有固定nanoem MIT C oracle 对照。VPD读写与VMD0001/0002六段保留／写回已验；VMD编码显式CP932／936，VmdWriteOptions允许仅覆盖导出模型头；PMD工程模型与PMD／PMX／PMM v1/v2 写回已集成，v1 需对应模型元数据；编辑会话→PMM 的完整映射需单独验证；读取metadata不等于播放或编辑全部实现。文件归属见 [SOURCE_INDEX.json](../SOURCE_INDEX.json)。
 
 VmdEncodedName保留严格解码验证的原始名称payload，默认写回原字节；可显式关闭PreserveOriginalNames严格转码。VmdReadOptions支持名称配置及骨骼／表情候选唯一匹配，歧义报错。保真不含NUL后填充；不扩展.NET严格编码表。
 

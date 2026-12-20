@@ -1415,7 +1415,7 @@ public static class NeutralMeshConversionCore
         return (pmxFaces, pmxMaterials);
     }
 
-    private static SubmeshMaterialRange[] ValidateAndOrderSubmeshes(
+    internal static SubmeshMaterialRange[] ValidateAndOrderSubmeshes(
         IReadOnlyList<SubmeshMaterialRange> submeshes,
         int materialCount,
         int totalIndices)
