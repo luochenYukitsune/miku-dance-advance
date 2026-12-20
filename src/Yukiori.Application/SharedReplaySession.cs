@@ -12,7 +12,7 @@ using Yukiori.Physics;
 namespace Yukiori.Application;
 
 /// <summary>
-/// Experimental single-owner playback for two rigid characters. The owner supplies immutable
+/// Experimental single-owner playback for a fixed set of rigid characters. The owner supplies immutable
 /// models, motions and rest frames for the lifetime of this session, and a fresh, equivalently
 /// configured solver on each factory call. Do not drive the solver outside this owner.
 /// The in-memory history retains every successful call, including zero steps and clock edits.
@@ -48,9 +48,44 @@ public sealed partial class SharedReplaySession : IDisposable
             sharedPhysicsFactory, gravity, initialFrame, cancellationToken)
     { }
 
+    /// <summary>
+    /// Creates a fixed, ordered group of two or more distinct, motion-bound rigid characters.
+    /// The actor sequence is captured once. The host must keep the assets immutable and supply
+    /// a fresh equivalent backend for every replay. Groups larger than two support one independent
+    /// clock (clamped or looping), never paired clocks. Membership changes require a new session.
+    /// </summary>
+    public static SharedReplaySession CreateGroup(IEnumerable<RealtimeRosterActor> actors,
+        Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame = 0,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(actors);
+        ArgumentNullException.ThrowIfNull(sharedPhysicsFactory);
+        var members = new List<RealtimeRosterActor>();
+        foreach (var actor in actors)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidateActor(actor, nameof(actors));
+            members.Add(actor);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (members.Count < 2)
+            throw new ArgumentException("Shared replay requires at least two rigid characters.", nameof(actors));
+
+        // The scene layout validates identity uniqueness before allocating the shared world.
+        var objects = new RuntimeSceneObject[members.Count];
+        var motions = new SceneActorMotion[members.Count];
+        for (int i = 0; i < members.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            (objects[i], motions[i]) = members[i].ToRuntimePair();
+        }
+        return new((objects, motions), sharedPhysicsFactory, gravity, initialFrame, cancellationToken, members.Count);
+    }
+
     private SharedReplaySession((RuntimeSceneObject[] Objects, SceneActorMotion[] Motions) inputs,
         Func<ICharacterPhysicsMutableBackend> sharedPhysicsFactory, Vector3 gravity, double initialFrame,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int expectedActorCount = 2)
     {
         cancellationToken.ThrowIfCancellationRequested();
         objects = inputs.Objects;
@@ -58,7 +93,7 @@ public sealed partial class SharedReplaySession : IDisposable
         factory = sharedPhysicsFactory ?? throw new ArgumentNullException(nameof(sharedPhysicsFactory));
         this.gravity = gravity;
         this.initialFrame = initialFrame;
-        active = Create(cancellationToken);
+        active = Create(cancellationToken, expectedActorCount);
     }
 
     private static (RuntimeSceneObject[] Objects, SceneActorMotion[] Motions) ConvertActors(
@@ -176,13 +211,13 @@ public sealed partial class SharedReplaySession : IDisposable
         return backend;
     }
 
-    private SceneAnimationSession Create(CancellationToken token)
+    private SceneAnimationSession Create(CancellationToken token, int expectedActorCount)
     {
         var scene = new SceneAnimationSession(objects, motions, CreateBackend, gravity, initialFrame, token, ReportCleanup)
             { ContinueAfterMotionEnd = true, EnableSharedActorClocks = true };
         try
         {
-            scene.RequireReplayPair();
+            scene.RequireReplayActors(expectedActorCount);
             token.ThrowIfCancellationRequested();
             return scene;
         }
@@ -205,7 +240,7 @@ public sealed partial class SharedReplaySession : IDisposable
         try
         {
             DiscardPending();
-            candidate = Create(cancellationToken);
+            candidate = Create(cancellationToken, objects.Length);
             if (candidate.Actors[0].PhysicsBackend != active.Actors[0].PhysicsBackend)
                 throw new InvalidOperationException("The replay factory changed physics backends.");
             // Keep the original calls: even two advances to the same rounded frame may pay different ticks.
