@@ -233,6 +233,158 @@ public sealed class RealtimeRosterMultiActorTests
         Assert.Equal(parallel.BonesC, serial.BonesC);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RebuildAfterReentryPreservesTheFirstContactWhenStepFailsBeforePublication(bool collide)
+    {
+        const byte groupB = 5, groupC = 6;
+        var a = CreateNeutralBall("a", -4, 2, 0, 1);
+        var b = CreateNeutralBall("b", 0, groupB, collide ? (ushort)(1 << groupC) : (ushort)0, 1);
+        var c = CreateNeutralBall("c", .5f, groupC, 1 << groupB, 1);
+        int stride = a.Model.Vertices.Count;
+        var history = new List<Action<RealtimeRosterSession>>();
+        var failed = new TraceWorld();
+        using var live = new RealtimeRosterSession(a, () => failed, Vector3.Zero, cancellationToken: Token);
+
+        void Record(Action<RealtimeRosterSession> command)
+        {
+            command(live);
+            history.Add(command);
+        }
+
+        RunReentryPrefix(live, b, c, Record);
+        CheckPose(live, 0);
+        var frame = live.Frame;
+        var vertices = frame.Surface.Snapshot.Vertices.ToArray();
+        var actors = live.Actors;
+        var members = live.Members;
+        var revision = live.Current;
+        var error = new IOException("After the first reentry step");
+        failed.AfterStep = () =>
+        {
+            // The solver has already moved the balls. The last published pose cannot prove rollback.
+            float xA = failed.GetBodyWorldTransform(failed.Added[0]).M41;
+            float xC = failed.GetBodyWorldTransform(failed.Added[2]).M41;
+            float xB = failed.GetBodyWorldTransform(failed.Added[3]).M41;
+            TestContext.Current.TestOutputHelper?.WriteLine(
+                $"Step {failed.Ticks.Count}, slots [{string.Join(",", failed.Ticks[^1])}], X*64 [{xA * 64},{xC * 64},{xB * 64}]");
+            Near(-255d / 64, xA);
+            Near((collide ? 32 : 30) / 64d, xC);
+            Near((collide ? -2 : 0) / 64d, xB);
+            throw error;
+        };
+        Assert.Same(error, Assert.Throws<IOException>(() => Record(FinishTick)));
+        Assert.Equal(10, history.Count);
+        Assert.True(live.IsFaulted);
+        Assert.Same(error, live.FaultCause);
+        Assert.False(live.IsCurrent(revision));
+        Assert.Same(error, Assert.Throws<InvalidOperationException>(() => FinishTick(live)).InnerException);
+        Assert.Same(revision, live.Current);
+        Assert.Same(frame, live.Frame);
+        Assert.Same(actors, live.Actors);
+        Assert.Same(members, live.Members);
+        Assert.Equal(vertices, frame.Surface.Snapshot.Vertices.ToArray());
+        Assert.Equal(.125, live.CurrentFrame);
+        Assert.Equal(1, live.SharedPhysicsStepCount);
+        CloseReentryWorld(live, failed, 2);
+
+        var fresh = new TraceWorld();
+        using var rebuilt = new RealtimeRosterSession(a, () => fresh, Vector3.Zero, cancellationToken: Token);
+        foreach (var command in history) command(rebuilt);
+        var current = rebuilt.Current;
+        Assert.NotSame(members[2], rebuilt.Members[2]);
+        Assert.Throws<InvalidOperationException>(() => rebuilt.ApplyImpulse(current, members[2], 0, Vector3.UnitX, default, Token));
+        Assert.Throws<InvalidOperationException>(() => rebuilt.Advance(revision, H, Token));
+        Assert.True(rebuilt.IsCurrent(current));
+
+        var uninterrupted = new TraceWorld();
+        using var control = new RealtimeRosterSession(a, () => uninterrupted, Vector3.Zero, cancellationToken: Token);
+        RunReentryPrefix(control, b, c, command => command(control));
+        Compare(0);
+        FinishTick(control);
+        FinishTick(rebuilt);
+        Compare(1);
+        control.Advance(control.Current, H, Token);
+        rebuilt.Advance(rebuilt.Current, H, Token);
+        Compare(2);
+        CloseReentryWorld(control, uninterrupted, 3);
+        CloseReentryWorld(rebuilt, fresh, 3);
+        Assert.Equal(vertices, frame.Surface.Snapshot.Vertices.ToArray());
+
+        // With contact masked, a missing or repeated kick first changes C's position at the next tick.
+        if (!collide)
+        {
+            foreach (int kicks in new[] { 0, 2 })
+            {
+                using var other = new RealtimeRosterSession(a, () => new TraceWorld(), Vector3.Zero, cancellationToken: Token);
+                RunReentryPrefix(other, b, c, command => command(other), kicks);
+                Assert.Equal(vertices, other.Frame.Surface.Snapshot.Vertices.ToArray());
+                FinishTick(other);
+                Near((kicks == 0 ? 32 : 28) / 64d, BoneX(other, other.Members[1], stride));
+            }
+        }
+
+        static void FinishTick(RealtimeRosterSession s) => s.Advance(s.Current, H / 2, Token);
+
+        void Compare(int ticks)
+        {
+            CheckPose(control, ticks);
+            CheckPose(rebuilt, ticks);
+            Assert.Equal(control.Frame.Surface.Snapshot.Vertices.ToArray(), rebuilt.Frame.Surface.Snapshot.Vertices.ToArray());
+        }
+
+        void CheckPose(RealtimeRosterSession s, int ticks)
+        {
+            Assert.Equal([a.Id, c.Id, b.Id], s.Members.Select(m => m.ObjectId));
+            Assert.Equal([a.Id, c.Id, b.Id], s.Actors.Select(actor => actor.ObjectId));
+            Assert.Equal(1 + ticks, s.SharedPhysicsStepCount);
+            Assert.Equal(ticks == 0 ? .125 : ticks * .25, s.CurrentFrame);
+            Assert.Equal([s.CurrentFrame, s.CurrentFrame, 1.5], s.Actors.Select(actor => actor.LocalFrame));
+            // Unit masses: A travels 1/64 per tick. C transfers its -2/64 to the paused new B on contact.
+            Near((-256 + ticks) / 64d, BoneX(s, s.Resident, 0));
+            Near((collide ? 32 : 32 - 2 * ticks) / 64d, BoneX(s, s.Members[1], stride));
+            Near((collide ? -2 * ticks : 0) / 64d, BoneX(s, s.Members[2], 2 * stride));
+        }
+    }
+
+    private static void RunReentryPrefix(RealtimeRosterSession host, RealtimeRosterActor b,
+        RealtimeRosterActor c, Action<Action<RealtimeRosterSession>> run, int kicks = 1)
+    {
+        run(s => s.Join(s.Current, b, Token));
+        run(s => s.Join(s.Current, c, Token));
+        run(s => s.StabilizePhysicsAtCurrentFrame(s.Current, 1, Token));
+        run(s => s.Advance(s.Current, H / 2, Token));
+        var retired = host.Members[1];
+        run(s => s.ApplyImpulse(s.Current, s.Members[1], 0, new(7.5f, 0, 0), default, Token));
+        run(s => s.Leave(s.Current, s.Members[1], Token));
+        run(s => s.Join(s.Current, b, Token));
+        Assert.NotSame(retired, host.Members[2]);
+        var joined = host.Current;
+        Assert.Throws<InvalidOperationException>(() => host.ApplyImpulse(joined, retired, 0, Vector3.UnitX, default, Token));
+        Assert.True(host.IsCurrent(joined));
+        run(s => s.SetActorClock(s.Current, s.Members[2], 0, 1.5, Token));
+        var paused = host.Current;
+        Assert.Throws<InvalidOperationException>(() => host.Leave(paused, host.Members[2], Token));
+        Assert.True(host.IsCurrent(paused));
+        run(s => s.ApplyImpulse(s.Current, s.Resident, 0, new(1.875f, 0, 0), default, Token));
+        for (int i = 0; i < kicks; i++)
+            run(s => s.ApplyImpulse(s.Current, s.Members[1], 0, new(-3.75f, 0, 0), default, Token));
+    }
+
+    private static void CloseReentryWorld(RealtimeRosterSession host, TraceWorld world, int steps)
+    {
+        host.Dispose();
+        Assert.Equal(4, world.Added.Count);
+        int slotA = world.Added[0], retired = world.Added[1], slotC = world.Added[2], freshB = world.Added[3];
+        Assert.Equal([(2, retired, 7.5f), (2, slotA, 1.875f), (2, slotC, -3.75f)], world.Kicks);
+        Assert.Equal(steps, world.Ticks.Count);
+        Assert.Equal([slotA, retired, slotC], world.Ticks[0]);
+        Assert.All(world.Ticks.Skip(1), tick => Assert.Equal([slotA, slotC, freshB], tick));
+        Assert.Equal(world.Added.Order(), world.Removed.Order());
+        Assert.Equal(1, world.Disposals);
+    }
+
     [Fact]
     public void MultiActorJoinAndMiddleLeaveFaultsPreserveLastPublicationAndAllowCleanReplayRecovery()
     {
