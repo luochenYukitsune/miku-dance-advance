@@ -69,7 +69,7 @@ internal sealed class HistoryManifestAndIndexCodec
         return CheckpointId.Parse(HistoryCasObjectStore.ComputeCanonicalBytesSha256(payloadBytes));
     }
 
-    public void WriteCheckpointManifest(CheckpointManifest manifest, CancellationToken cancellationToken)
+    public string StageCheckpointManifest(CheckpointManifest manifest, CancellationToken cancellationToken)
     {
         var doc = ToCheckpointDocument(manifest);
         byte[] manifestBytes = JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions);
@@ -79,7 +79,22 @@ internal sealed class HistoryManifestAndIndexCodec
         }
 
         string manifestPath = fs.GetCheckpointPath(manifest.Id);
+        // The index publishes a checkpoint. A verified manifest alone is only salvageable data
+        // until that point. Write the marker first so an interrupted write cannot advance a head.
+        string pending = manifestPath + ".pending";
+        fs.EnsureSafeStorePath(manifestPath);
+        fs.EnsureSafeStorePath(pending);
+        if (File.Exists(manifestPath))
+        {
+            // Retrying the exact same checkpoint (including sequence and clock) after an index failure.
+            if (File.Exists(pending) && fs.ReadBoundedBytes(manifestPath, options.MaxManifestBytes).AsSpan().SequenceEqual(manifestBytes))
+                return pending;
+            throw new IOException("Checkpoint manifest already exists.");
+        }
+
+        fs.WriteFileAtomically(pending, [], overwrite: true, cancellationToken);
         fs.WriteFileAtomically(manifestPath, manifestBytes, overwrite: false, cancellationToken);
+        return pending;
     }
 
     public bool TryLoadAndVerifyCheckpoint(
@@ -231,6 +246,16 @@ internal sealed class HistoryManifestAndIndexCodec
             string fileName = Path.GetFileNameWithoutExtension(filePath);
             if (!CheckpointId.TryParse(fileName, out var id))
             {
+                continue;
+            }
+
+            // A valid index can explicitly reference a checkpoint even if marker cleanup failed.
+            // An index-free scan has no such proof. Keep its bytes accessible by ID for recovery.
+            string pending = filePath + ".pending";
+            fs.EnsureSafeStorePath(pending);
+            if (File.Exists(pending))
+            {
+                warnings?.Add($"Skipped unpublished checkpoint '{id}' during automatic recovery.");
                 continue;
             }
 

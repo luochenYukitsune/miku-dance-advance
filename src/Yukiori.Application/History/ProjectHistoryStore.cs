@@ -1172,7 +1172,7 @@ public sealed class ProjectHistoryStore
             author,
             normalizedMetadata);
 
-        codec.WriteCheckpointManifest(manifest, cancellationToken);
+        string pending = codec.StageCheckpointManifest(manifest, cancellationToken);
 
         var updatedBranch = new HistoryBranch(branchName, checkpointId, branchCreatedUtc, utc, branchDescription);
         var nextBranches = new Dictionary<string, HistoryBranch>(branches, StringComparer.Ordinal)
@@ -1185,6 +1185,7 @@ public sealed class ProjectHistoryStore
         };
 
         codec.PersistIndex(activeBranchName, sequence + 1, nextBranches, nextParents, ref lastSyncedIndexStamp, cancellationToken);
+        fs.TryDeleteStoreTempFile(pending);
 
         checkpoints[checkpointId] = manifest;
         checkpointParents[checkpointId] = parentIds;

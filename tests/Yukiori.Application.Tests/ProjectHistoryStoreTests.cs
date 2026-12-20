@@ -446,6 +446,34 @@ public sealed class ProjectHistoryStoreTests : IDisposable
     }
 
     [Fact]
+    public void FailedFirstIndexPublicationDoesNotAdvanceHeadButRetainsRecoverableBytes()
+    {
+        string dir = Path.Combine(workRoot, "failed-first");
+        var fixedTime = DateTimeOffset.UtcNow;
+        var options = new ProjectHistoryStoreOptions { MaxIndexBytes = 1, UtcNow = () => fixedTime };
+        var store = ProjectHistoryStore.Open(dir, options);
+        HistoryEntryInput[] entries = [HistoryEntryInput.FromBytes(ProjectHistoryDomain.Character, "hero", new byte[] { 42 })];
+        Assert.Throws<InvalidDataException>(() => store.CreateCheckpoint("first", entries, cancellationToken: Token));
+        Assert.Empty(store.ListBranches());
+
+        var reopened = ProjectHistoryStore.Open(dir, options);
+        Assert.Null(reopened.LastRecoveryReport.ActiveHead);
+        Assert.Empty(reopened.ListBranches());
+        Assert.Empty(reopened.ListCheckpoints());
+        Assert.Contains(reopened.LastRecoveryReport.Warnings, s => s.Contains("unpublished", StringComparison.Ordinal));
+        string file = Assert.Single(Directory.GetFiles(Path.Combine(dir, "checkpoints"), "*.json"));
+        var id = CheckpointId.Parse(Path.GetFileNameWithoutExtension(file));
+        var salvage = reopened.GetCheckpoint(id);
+        Assert.Equal(new byte[] { 42 }, reopened.ReadBlobBytes(Assert.Single(salvage.Entries).BlobSha256, Token));
+
+        var retry = ProjectHistoryStore.Open(dir, new ProjectHistoryStoreOptions { UtcNow = () => fixedTime });
+        var committed = retry.CreateCheckpoint("first", entries, cancellationToken: Token);
+        Assert.Equal(id, committed.Id);
+        File.Delete(Path.Combine(dir, "index.json"));
+        Assert.Equal(id, ProjectHistoryStore.Open(dir).LastRecoveryReport.ActiveHead);
+    }
+
+    [Fact]
     public void MissingOrCorruptedBothIndices_ReconstructsBranchesFromVerifiedCheckpoints()
     {
         string storeDir = Path.Combine(workRoot, "repo-both-indices-corrupt");
