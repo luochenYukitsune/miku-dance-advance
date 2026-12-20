@@ -222,6 +222,8 @@ public sealed class YukioriCommandClient : IAsyncDisposable
     /// reconnects and retries retryable transport failures while reusing the exact same <c>commandId</c>.
     /// The returned revision belongs to the original receipt. Consult RevisionGuard for the latest
     /// observed host state. Do not manually retry an unknown ID after ledger expiry or server restart.
+    /// A FrameTooLarge receipt error can follow a committed command. Check host state before
+    /// taking further action. Do not retry the command to recover an oversized receipt.
     /// Supply documentId and expectedRevision when editing a specific snapshot.
     /// </summary>
     public async Task<CommandResultEnvelope> SubmitAsync(

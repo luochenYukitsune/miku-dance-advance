@@ -696,6 +696,164 @@ public sealed class CommandIpcTransportTests
         Assert.Equal(0, server.ActiveSessionCount);
     }
 
+    [Theory(Timeout = 15_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Server_SmallFrameReplayPagesOrResyncsBeforeLiveDelivery(bool subscribe) =>
+        WithSmallFramesAsync(async (client, server, _) =>
+        {
+            const int count = 12;
+            for (int i = 1; i <= count; i++)
+                Assert.True((await client.SubmitAsync("scene.new", commandId: $"n{i}", cancellationToken: Ct)).Succeeded);
+
+            if (subscribe)
+            {
+                await using var sub = await client.SubscribeEventsAsync(0, cancellationToken: Ct);
+                Assert.True(sub.SnapshotResyncRequired);
+                Assert.Empty(sub.ReplayedEvents);
+                Assert.Equal(count, sub.LatestSequence);
+                Assert.True((await client.SubmitAsync("scene.new", commandId: "next", cancellationToken: Ct)).Succeeded);
+                await using var reader = sub.ReadAllAsync(Ct).GetAsyncEnumerator(Ct);
+                Assert.True(await reader.MoveNextAsync());
+                Assert.Equal(count + 1, reader.Current.Event?.Sequence);
+                return;
+            }
+
+            long seen = 0;
+            while (seen < count)
+            {
+                var page = await client.ReplayEventsSinceAsync(seen, cancellationToken: Ct);
+                Assert.False(page.SnapshotResyncRequired);
+                Assert.Null(page.Error);
+                Assert.Equal(count, page.LatestSequence);
+                Assert.InRange(page.Events.Count, 1, count - 1);
+                foreach (var evt in page.Events)
+                    Assert.Equal(++seen, evt.Sequence);
+                Assert.Equal(seen < count, page.HasMore);
+            }
+            Assert.Equal(count, seen);
+        });
+
+    [Fact(Timeout = 15_000)]
+    public Task Server_SmallFrameOversizedEventSignalsGapAndDeliversFollowingEvent() =>
+        WithSmallFramesAsync(async (client, server, _) =>
+        {
+            await using var sub = await client.SubscribeEventsAsync(cancellationToken: Ct);
+            Assert.True((await client.SubmitAsync("scene.largeEvent", cancellationToken: Ct)).Succeeded);
+            Assert.True((await client.SubmitAsync("scene.small", cancellationToken: Ct)).Succeeded);
+
+            await using var reader = sub.ReadAllAsync(Ct).GetAsyncEnumerator(Ct);
+            Assert.True(await reader.MoveNextAsync());
+            Assert.True(reader.Current.IsResyncRequired);
+            Assert.Equal(1, reader.Current.LatestSequence);
+            Assert.Null(reader.Current.Event);
+            Assert.True(await reader.MoveNextAsync());
+            Assert.Equal(2, reader.Current.Event?.Sequence);
+            Assert.Equal(1, server.TotalResyncNotifications);
+
+            var gap = await client.ReplayEventsSinceAsync(0, cancellationToken: Ct);
+            Assert.True(gap.SnapshotResyncRequired);
+            Assert.Equal(CommandErrorCode.SnapshotResyncRequired, gap.Error?.Code);
+            Assert.False(gap.HasMore);
+            Assert.Empty(gap.Events);
+            var next = await client.ReplayEventsSinceAsync(1, cancellationToken: Ct);
+            Assert.Equal(2, Assert.Single(next.Events).Sequence);
+        });
+
+    [Fact(Timeout = 15_000)]
+    public Task Server_SmallFrameCommittedReceiptRequiresReconciliationWithoutTransportRetry() =>
+        WithSmallFramesAsync(async (client, _, coordinator) =>
+        {
+            const string id = "commit";
+            var error = await Assert.ThrowsAsync<YukioriCommandClientException>(() =>
+                client.SubmitAsync("scene.largeReceipt", commandId: id, cancellationToken: Ct));
+            Assert.Equal(CommandWireErrorCodes.FrameTooLarge, error.ErrorCode);
+            Assert.False(error.Retryable);
+            Assert.Contains("check state", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("do not retry", error.Message, StringComparison.OrdinalIgnoreCase);
+            var lookup = await Assert.ThrowsAsync<YukioriCommandClientException>(() => client.GetReceiptAsync(id, Ct));
+            Assert.Equal(error.ErrorCode, lookup.ErrorCode);
+            Assert.False(lookup.Retryable);
+            Assert.Equal(1, (await client.PingAsync(Ct)).LatestEventSequence);
+            Assert.True(coordinator.Ledger.TryGetState(id, out var state));
+            Assert.Equal(CommandLedgerEntryState.Completed, state);
+        });
+
+    [Fact(Timeout = 15_000)]
+    public async Task Server_SmallFrameLongRequestIdDoesNotCommitOrLeakSubscription()
+    {
+        const int cap = 1024;
+        var target = new EchoTarget();
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("d"));
+        await using var listener = new InMemoryCommandTransportListener();
+        string token = CommandSessionToken.Generate();
+        var auth = new TokenCommandSessionAuthenticator(token, new CommandSessionPrincipal("u", CommandScopeSet.Of("scene.write")));
+        await using var server = new CommandIpcServer(coordinator, listener, auth, new CommandIpcServerOptions { MaxFrameBytes = cap });
+        await server.StartAsync(Ct);
+        await using var raw = listener.ConnectClient();
+
+        async Task<CommandWireResponseFrame> RequestAsync(string id, string op, object body)
+        {
+            var request = new CommandWireRequestFrame(CommandWireFrameTypes.Request, id, op,
+                CommandTransportProtocol.ProtocolVersion, JsonSerializer.SerializeToElement(body));
+            await raw.WriteFrameAsync(CommandNdjsonFraming.SerializeFrame(request, cap), cap, Ct);
+            using var doc = await ReadJsonAsync(raw, Ct);
+            var response = doc.RootElement.Deserialize<CommandWireResponseFrame>(CommandTransportProtocol.SerializerOptions);
+            Assert.NotNull(response);
+            Assert.Equal(id, response.Id);
+            return response;
+        }
+
+        Assert.True((await RequestAsync("hi", CommandWireOps.Hello, new { token })).Ok);
+        // Requests and compact errors fit, but neither a subscribe acknowledgement
+        // nor a post-commit warning fits alongside these UTF-8 request ids.
+        string prefix = new string('測', 290);
+        var submit = await RequestAsync(prefix + "1", CommandWireOps.CommandSubmit,
+            new { commandId = "c", commandName = "scene.new" });
+        Assert.Equal(CommandWireErrorCodes.InvalidEnvelope, submit.Error?.Code);
+        Assert.Equal(0, target.ExecutionCount);
+        var subscribe = await RequestAsync(prefix + "2", CommandWireOps.EventsSubscribe, new { });
+        Assert.Equal(CommandWireErrorCodes.FrameTooLarge, subscribe.Error?.Code);
+        Assert.True((await RequestAsync("ok", CommandWireOps.Ping, new { })).Ok);
+        Assert.Equal(0, server.ActiveSubscriptionCount);
+    }
+
+    private static async Task WithSmallFramesAsync(
+        Func<YukioriCommandClient, CommandIpcServer, UnifiedCommandCoordinator, Task> exercise)
+    {
+        const int cap = 1024;
+        string large = JsonSerializer.Serialize(new string('x', 1500));
+        int executions = 0;
+        int connections = 0;
+        var target = new DelegateCommandTarget((context, _) =>
+        {
+            executions++;
+            return ValueTask.FromResult(context.Envelope.CommandName switch
+            {
+                "scene.new" => new CommandTargetOutcome("{}", RevisionMutationKind.SwitchDocument, NewDocumentId: $"d{executions}"),
+                "scene.largeEvent" => new CommandTargetOutcome("{}", EventPayloadJson: large),
+                "scene.largeReceipt" => new CommandTargetOutcome(large, IrreversibleCommit: true),
+                _ => new CommandTargetOutcome("{}")
+            });
+        });
+        using var coordinator = new UnifiedCommandCoordinator(target, new ProjectRevisionState("d"));
+        await using var listener = new InMemoryCommandTransportListener();
+        string token = CommandSessionToken.Generate();
+        var auth = new TokenCommandSessionAuthenticator(token, new CommandSessionPrincipal("u", CommandScopeSet.Of("scene.write")));
+        await using var server = new CommandIpcServer(coordinator, listener, auth, new CommandIpcServerOptions { MaxFrameBytes = cap });
+        await server.StartAsync(Ct);
+        await using var client = new YukioriCommandClient(_ =>
+        {
+            connections++;
+            return ValueTask.FromResult<ICommandTransportChannel>(listener.ConnectClient());
+        }, new YukioriCommandClientOptions { MaxIdempotentRetryAttempts = 1 });
+        await client.ConnectAsync(token, Ct);
+        await exercise(client, server, coordinator);
+        Assert.Equal(executions, (await client.PingAsync(Ct)).LatestEventSequence);
+        Assert.Equal(1, connections);
+        Assert.Equal(0, server.ActiveSubscriptionCount);
+    }
+
     private static ValueTask WriteRawJsonAsync(StreamCommandTransportChannel channel, string json, CancellationToken ct) =>
         channel.WriteFrameAsync(Encoding.UTF8.GetBytes(json), cancellationToken: ct);
 

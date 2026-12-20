@@ -29,6 +29,12 @@ with YukioriCommandClient(transport_factory=lambda: NamedPipeTransport("yukiori-
 A replay returns the **original** result and revision. The client's revision guard follows the
 current host head from new responses, ping, and ordered events. After a subscription reports a
 gap (including a local queue overflow), read a fresh snapshot before continuing.
+Replay pages can be smaller than the requested count to fit the wire frame. When
+`has_more` is true, continue after the last returned sequence. An oversized single
+event or subscription backlog requires a snapshot.
+
+A `FrameTooLarge` receipt error can follow a committed command. Check the current
+host state and do not retry the operation to retrieve the oversized result.
 
 Use a new command ID for each operation. On a single live ledger the default limits are 1,024
 completed receipts and 4,096 additional retired IDs. A different payload for a retained ID or
