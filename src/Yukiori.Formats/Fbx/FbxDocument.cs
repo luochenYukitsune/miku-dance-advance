@@ -17,6 +17,9 @@ public sealed class FbxDocument
 {
     private readonly byte[]? original;
 
+    // Absent and explicitly empty layer names are distinct in an imported FBX.
+    internal string? UvLayerName { get; init; }
+
     public FbxDocument(NeutralMeshConversionInput mesh, int version = 7400,
         IReadOnlyDictionary<string, string>? userProperties = null)
     {

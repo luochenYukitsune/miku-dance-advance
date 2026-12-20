@@ -63,6 +63,24 @@ public sealed class FbxRoundtripTests
     }
 
     [Theory]
+    [InlineData(7400)]
+    [InlineData(7500)]
+    public void PreservesExplicitUvLayerName(int version)
+    {
+        byte[] input = Encode(version);
+        // Replace the default UV layer name at equal UTF-8 width, keeping all FBX offsets intact.
+        int start = After(input, "UVMap"u8) - "UVMap"u8.Length;
+        "UV雪"u8.CopyTo(input.AsSpan(start));
+
+        var document = FbxReader.Read(new MemoryStream(input));
+        Assert.Equal(input, document.GetOriginalBytes());
+        Assert.False(document.ImportDiagnostics!.RequiresPreWriteNotice);
+        using var output = new MemoryStream();
+        FbxWriter.Write(output, document);
+        Assert.Equal(input, output.ToArray());
+    }
+
+    [Theory]
     [InlineData(7400, 13)]
     [InlineData(7500, 25)]
     public void BinaryFieldsMatchIndependentLittleEndianValues(int version, int header)
@@ -130,6 +148,7 @@ public sealed class FbxRoundtripTests
     [InlineData("link")]
     [InlineData("footer")]
     [InlineData("nonfinite")]
+    [InlineData("uvName")]
     public void RejectsDamagedRecords(string fault)
     {
         byte[] data = Encode(7500);
@@ -144,6 +163,7 @@ public sealed class FbxRoundtripTests
             case "slot": Put(After(data, "Materialsi"u8) + 12, 2); break;
             case "link": Put(After(data, "OOL"u8), 12); break;
             case "footer": data[^1] ^= 1; break;
+            case "uvName": data[After(data, "UVMap"u8) - 1] = 0; break;
             case "nonfinite": BinaryPrimitives.WriteDoubleLittleEndian(data.AsSpan(After(data, "Verticesd"u8) + 12), double.NaN); break;
         }
         Assert.Throws<InvalidDataException>(() => FbxReader.Read(new MemoryStream(data)));

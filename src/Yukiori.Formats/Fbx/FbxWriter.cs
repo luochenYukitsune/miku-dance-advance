@@ -56,7 +56,7 @@ public static class FbxWriter
             new("Definitions", [], new FbxNode("Version", [100]), new FbxNode("Count", [3 + materials.Length]),
                 Definition("GlobalSettings", 1), Definition("Geometry", 1), Definition("Model", 1),
                 Definition("Material", materials.Length)),
-            new("Objects", [], [Geometry(mesh), model, ..materials]),
+            new("Objects", [], [Geometry(mesh, document.UvLayerName ?? "UVMap"), model, ..materials]),
             new("Connections", [], links.ToArray())
         ]);
     }
@@ -115,7 +115,7 @@ public static class FbxWriter
             throw new InvalidDataException("Non-finite FBX vector.");
     }
 
-    private static FbxNode Geometry(NeutralMeshConversionInput mesh)
+    private static FbxNode Geometry(NeutralMeshConversionInput mesh, string uvLayerName)
     {
         var slots = new int[mesh.Indices.Count / 3];
         if (mesh.Submeshes is { Count: > 0 } ranges)
@@ -156,13 +156,14 @@ public static class FbxWriter
         return new("Geometry", [GeometryId, ObjectName(mesh.Name, "Geometry"), "Mesh"],
             new FbxNode("GeometryVersion", [124]), new FbxNode("Vertices", [points]),
             new FbxNode("PolygonVertexIndex", [indices]),
-            Layer("Normal", "Normals", normals), Layer("UV", "UV", uv), Layer("Material", "Materials", slots),
+            Layer("Normal", "Normals", normals), Layer("UV", "UV", uv, uvLayerName),
+            Layer("Material", "Materials", slots),
             new FbxNode("Layer", [0], new FbxNode("Version", [100]), Reference("Normal"), Reference("UV"), Reference("Material")));
     }
 
-    private static FbxNode Layer(string type, string field, Array data) =>
+    private static FbxNode Layer(string type, string field, Array data, string name = "") =>
         new("LayerElement" + type, [0], new FbxNode("Version", [type == "Normal" ? 101 : 100]),
-            new FbxNode("Name", [type == "UV" ? "UVMap" : ""]),
+            new FbxNode("Name", [name]),
             new FbxNode("MappingInformationType", [type == "Material" ? "ByPolygon" : "ByVertice"]),
             new FbxNode("ReferenceInformationType", [type == "Material" ? "IndexToDirect" : "Direct"]),
             new FbxNode(field, [data]));

@@ -82,7 +82,7 @@ public static class FbxReader
         double error = 0;
         var materials = ReadMaterials(objects, root.One("Connections"), model.Value<long>(), geometry.Value<long>(), ref error);
         var mesh = ReadMesh(name, geometry, materials, ref error);
-        return new FbxDocument(mesh, version, user, bytes, error);
+        return new FbxDocument(mesh, version, user, bytes, error) { UvLayerName = ReadUvLayerName(geometry) };
     }
 
     private static string Name(FbxNode obj, string subtype)
@@ -184,6 +184,16 @@ public static class FbxReader
         if (!float.IsFinite(result)) throw new InvalidDataException("Non-finite or oversized FBX number.");
         error = Math.Max(error, Math.Abs(value - result));
         return result;
+    }
+
+    private static string? ReadUvLayerName(FbxNode geometry)
+    {
+        var uv = geometry.One("LayerElementUV");
+        if (!uv.Children.Any(child => child.Name == "Name")) return null;
+        var name = uv.One("Name");
+        if (name.Values is not [string text] || name.Children.Length != 0 || text.Contains('\0'))
+            throw new InvalidDataException("Invalid FBX UV layer name.");
+        return text;
     }
 
     private static T[] Layer<T>(FbxNode geometry, string type, string field)

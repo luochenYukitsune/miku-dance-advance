@@ -42,7 +42,7 @@ FbxWriter.Write(output, document);
 也可将 `NeutralMeshConversionInput` 传入 `new FbxDocument(mesh, version)` 生成新文件。调用期间保持输入集合不变。读写从流当前位置开始，调用方负责关闭流。写出前在内存中完成校验和编码。目标 I/O 故障仍可能部分写入，宿主应先用私有临时文件成功完成，再替换目标。
 
 - 单个同名 Geometry 和 Model，绑定根节点，右手 Y 向上，厘米，顶点已在目标坐标系中。使用 7400 的 32 位或 7500 的 64 位节点头，未压缩 int32 / double 数组。默认输入和最大输出为 64 MiB，最多 50 万控制点、100 万三角形、1024 种材质和 256 项自定义字符串。
-- 单层 `ByVertice / Direct` 法线和 UV。每点各一组，接缝需预先分点。`ByPolygon / IndexToDirect` 材质槽按连接顺序解释。多材质要求完整无交叠的 `SubmeshMaterialRange`。相邻同材质面读回时可合并为一个范围。
+- 单层 `ByVertice / Direct` 法线和 UV。每点各一组，接缝需预先分点。写回原文档时保留 UV 层的 `Name` 字符串（含空串，拒绝内嵌 NUL），没有 `Name` 或新建文档时使用 `UVMap`。`ByPolygon / IndexToDirect` 材质槽按连接顺序解释。多材质要求完整无交叠的 `SubmeshMaterialRange`。相邻同材质面读回时可合并为一个范围。
 - 不透明 Phong 的名称、漫反射、环境色、高光色和高光指数。使用 `EdgeEnabled: false`。材质值与着色画面分别验收。`User_` 开头的模型字符串按 `KString` 用户属性保留。其他模型属性、属性模板、额外对象、纹理、蒙皮、动画、变形和物理数据不在子集内。禁止把任意 DCC 文件按此子集无损改存。
 - 读回后可用 `GetOriginalBytes()` 独立取回原件，包括创建工具信息。新建文档无输入副本。`ImportDiagnostics` 记录浮点字段的最大绝对转换偏差。读取失败时由宿主保留输入源，非可寻址流需在读取前另存。
 
