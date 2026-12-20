@@ -336,6 +336,7 @@ public sealed class RealtimeRosterTests
         public Exception? Failure { get; set; }
         public Action? AfterAdd { get; set; }
         public Action? AfterImpulse { get; set; }
+        public Action? AfterStep { get; set; }
         public Action<int, Matrix4x4>? AfterRead { get; set; }
         public string Name => inner.Name;
         public IReadOnlyList<string> Diagnostics => inner.Diagnostics;
@@ -376,6 +377,7 @@ public sealed class RealtimeRosterTests
         {
             inner.Step(seconds);
             Ticks.Add(active.ToArray());
+            AfterStep?.Invoke();
         }
         public void Dispose() { Disposals++; inner.Dispose(); }
         public void SetGravity(Vector3 gravity) => inner.SetGravity(gravity);
