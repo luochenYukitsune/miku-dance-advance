@@ -63,9 +63,10 @@ public static class PmaSharePackageExporter
         ProjectRightsInspection review, CreditExportOptions? credits = null, CancellationToken cancellationToken = default)
     {
         review.RequireCurrent(session, cancellationToken);
-        var plan = SharePackageRightsPlanner.CreatePlan(review.Records, SaveAudienceMode.PrivateComplete,
+        var records = PrivateRecords(session, review, cancellationToken);
+        var plan = SharePackageRightsPlanner.CreatePlan(records, SaveAudienceMode.PrivateComplete,
             language: credits?.Language ?? CreditLanguage.ZhCn);
-        var result = Render(review.Records, plan, credits);
+        var result = Render(records, plan, credits);
         var options = new PmaSaveOptions
         {
             OptionalExtensions = new Dictionary<string, JsonElement>
@@ -86,8 +87,9 @@ public static class PmaSharePackageExporter
     {
         var plan = review.PlanShare(excludedKeys, credits?.Language ?? CreditLanguage.ZhCn);
         review.RequireCurrent(session, cancellationToken);
-        var selected = Project(session, review, plan.ExcludedAssetKeys.ToHashSet(StringComparer.Ordinal));
-        var published = PublishedRecords(review, selected, cancellationToken);
+        var excluded = plan.ExcludedAssetKeys.ToHashSet(StringComparer.Ordinal);
+        var selected = Project(session, review, excluded);
+        var published = PublishedRecords(review, selected);
         plan = SharePackageRightsPlanner.CreatePlan(published, SaveAudienceMode.PublicSharePackage,
             plan.ExcludedAssetKeys, credits?.Language ?? CreditLanguage.ZhCn);
         var result = Render(published, plan, credits);
@@ -102,29 +104,77 @@ public static class PmaSharePackageExporter
         // collision handling, cancellation and publication, just as for native recovery copies.
         using var snapshot = new PmaSaveSnapshot(new(selected, new(), [], extensions,
             Guid.NewGuid(), null, PmaPackageKind.Modern, new()));
-        PublishShare(snapshot, destination, plan.ExcludedAssetKeys, cancellationToken);
+        // Deny the model bytes under every reviewed representation, without denying
+        // textures or motions independently required by a surviving model.
+        var denied = new HashSet<string>(excluded, StringComparer.Ordinal);
+        foreach (var model in review.Models.Values)
+        {
+            if (!excluded.Contains(model.Key)) continue;
+            denied.Add(model.Source);
+            denied.Add(model.Portable);
+        }
+        PublishShare(snapshot, destination, denied, cancellationToken);
         return result;
+    }
+
+    // A replacement does not overwrite the private backup. Bind its correction to the
+    // edited PMX that will actually reopen, using the same portable conversion as StagePma.
+    private static IReadOnlyList<AssetRightsRecord> PrivateRecords(SceneProjectSession session,
+        ProjectRightsInspection review, CancellationToken token)
+    {
+        if (session.PmaRetention is not { } retained) return review.Records;
+        var versions = SceneProjectRightsInspector.Versions(retained)
+            .ToDictionary(pair => pair.Version.ObjectId, pair => pair.Credit);
+        var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+        var overrides = session.CaptureAuthoredContent().Motions.ToDictionary(m => m.ObjectId, m => m.Model);
+        foreach (var item in session.Objects)
+        {
+            var model = review.Models[item.Id];
+            string key = model.Source;
+            if (versions.TryGetValue(item.Id, out var version))
+            {
+                if (model.Source != version.Source)
+                {
+                    using var converted = PortableModelAssets.Prepare([item], token, overrides);
+                    var file = converted.Bundles.Single().Value.Files[Path.GetFileName(converted.Paths[item.Id])];
+                    version = version with { Source = SceneProjectRightsInspector.KeyPrefix + file.Sha256 };
+                }
+                key = version.ForArchive().Key;
+            }
+            Bind(keys, model.Key, key);
+        }
+        return Rebind(review.Records, keys);
     }
 
     // An opened package points at a portable edited model. In a fresh share that file
     // becomes the original source, so its digest must also identify the retained credit.
-    private static AssetRightsRecord[] PublishedRecords(ProjectRightsInspection review, PmaProjectInputs selected,
-        CancellationToken token)
+    private static AssetRightsRecord[] PublishedRecords(ProjectRightsInspection review, PmaProjectInputs selected)
     {
         var keys = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var item in selected.Composition.Objects)
         {
-            string previous = review.ModelKeys[item.Id];
-            string current = SceneProjectRightsInspector.ModelKey(item.SourcePath, token);
-            if (!keys.TryAdd(previous, current) && keys[previous] != current)
-                throw new InvalidDataException("One model credit would identify several different published sources.");
+            var model = review.Models[item.Id];
+            Bind(keys, model.Key, model.Source);
         }
-        var records = review.Records.Select(record => record with
+        return Rebind(review.Records, keys).Select(record => record with
         {
-            AssetKey = keys.GetValueOrDefault(record.AssetKey, record.AssetKey),
             UserNote = null,
             SanitizedExcerpts = [],
             AutomaticSnapshot = null
+        }).ToArray();
+    }
+
+    private static void Bind(Dictionary<string, string> keys, string previous, string current)
+    {
+        if (!keys.TryAdd(previous, current) && keys[previous] != current)
+            throw new InvalidDataException("One model credit would identify several different published sources.");
+    }
+
+    private static AssetRightsRecord[] Rebind(IReadOnlyList<AssetRightsRecord> source, Dictionary<string, string> keys)
+    {
+        var records = source.Select(record => record with
+        {
+            AssetKey = keys.GetValueOrDefault(record.AssetKey, record.AssetKey)
         }).ToArray();
         if (records.DistinctBy(record => record.AssetKey).Count() != records.Length)
             throw new InvalidDataException("Different credits would identify the same published source.");
@@ -133,7 +183,7 @@ public static class PmaSharePackageExporter
 
     // A kept texture or model may have the exact bytes of a denied asset. In that case
     // neither including the bytes nor silently breaking the remaining object is safe.
-    private static void PublishShare(PmaSaveSnapshot snapshot, string path, IReadOnlyList<string> excluded, CancellationToken token)
+    private static void PublishShare(PmaSaveSnapshot snapshot, string path, IReadOnlySet<string> excluded, CancellationToken token)
     {
         string destination = PmaProjectStore.PackagePath(path, PmaPackageKind.Modern);
         string stage = Path.Combine(Path.GetDirectoryName(destination)!, $".{Guid.NewGuid():N}.pma");

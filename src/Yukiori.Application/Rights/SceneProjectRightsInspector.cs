@@ -8,21 +8,30 @@ using Yukiori.Formats.Rights;
 
 namespace Yukiori.Application.Rights;
 
+internal readonly record struct ModelCredit(string Key, string Source, string Portable)
+{
+    // A regular private save keeps the original backup and its optional archive
+    // even after replacement. A divergent edited version needs its own evidence.
+    internal ModelCredit ForArchive() => Source == Portable ? this : new(Source, Source, Source);
+}
+
 /// <summary>Identities of the reviewed assets, independent of their filenames or display names.</summary>
 public sealed class ProjectRightsInspection
 {
     public IReadOnlyList<AssetRightsRecord> Records { get; }
     public IReadOnlyDictionary<Guid, string> ModelKeys { get; }
+    internal IReadOnlyDictionary<Guid, ModelCredit> Models { get; }
     internal IReadOnlyDictionary<Guid, string> Motions { get; }
     internal IReadOnlyDictionary<Guid, string> Media { get; }
     internal string? SceneMotion { get; }
 
     internal ProjectRightsInspection(IReadOnlyList<AssetRightsRecord> records,
-        IReadOnlyDictionary<Guid, string> models, IReadOnlyDictionary<Guid, string> motions,
+        IReadOnlyDictionary<Guid, ModelCredit> models, IReadOnlyDictionary<Guid, string> motions,
         IReadOnlyDictionary<Guid, string> media, string? sceneMotion)
     {
         Records = Array.AsReadOnly(records.ToArray());
-        ModelKeys = models;
+        Models = models;
+        ModelKeys = models.ToDictionary(pair => pair.Key, pair => pair.Value.Key).AsReadOnly();
         Motions = motions;
         Media = media;
         SceneMotion = sceneMotion;
@@ -35,7 +44,7 @@ public sealed class ProjectRightsInspection
         var available = Records.Select(r => r.AssetKey).ToHashSet(StringComparer.Ordinal);
         if (changes.Any(change => !available.Remove(change.AssetKey)))
             throw new ArgumentException("Unknown or duplicate asset key.", nameof(changes));
-        return new(RightsCreditAggregator.AggregateRecords(Records, changes), ModelKeys, Motions, Media, SceneMotion);
+        return new(RightsCreditAggregator.AggregateRecords(Records, changes), Models, Motions, Media, SceneMotion);
     }
 
     /// <summary>Excluding all owners of a motion removes its bytes and adds it to the missing list.
@@ -56,12 +65,12 @@ public sealed class ProjectRightsInspection
     internal void RequireCurrent(SceneProjectSession session, CancellationToken token)
     {
         var current = SceneProjectRightsInspector.Inspect(session, cancellationToken: token);
-        if (!Matches(ModelKeys, current.ModelKeys) || !Matches(Motions, current.Motions)
+        if (!Matches(Models, current.Models) || !Matches(Motions, current.Motions)
             || !Matches(Media, current.Media) || SceneMotion != current.SceneMotion)
             throw new InvalidOperationException("Project assets changed. Review the exclusions again.");
 
-        static bool Matches(IReadOnlyDictionary<Guid, string> old, IReadOnlyDictionary<Guid, string> now)
-            => old.Count == now.Count && old.All(pair => now.TryGetValue(pair.Key, out var key) && pair.Value == key);
+        static bool Matches<T>(IReadOnlyDictionary<Guid, T> old, IReadOnlyDictionary<Guid, T> now) where T : IEquatable<T>
+            => old.Count == now.Count && old.All(pair => now.TryGetValue(pair.Key, out var key) && pair.Value.Equals(key));
     }
 }
 
@@ -84,20 +93,25 @@ public static class SceneProjectRightsInspector
         if (authored.Accessories.Count != 0)
             throw new NotSupportedException("Independent Classic accessories cannot be shared as native PMA assets.");
         var inputs = new List<RightsAnalysisInput>();
-        var models = new Dictionary<Guid, string>();
+        var models = new Dictionary<Guid, ModelCredit>();
         var motions = new Dictionary<Guid, string>();
         var media = new Dictionary<Guid, string>();
         var byId = authored.Motions.ToDictionary(m => m.ObjectId);
         var retained = session.PmaRetention;
-        var original = retained?.Models.ToDictionary(m => m.ObjectId);
-        var hashes = retained?.Files.All.ToDictionary(f => f.Path, f => f.Sha256, StringComparer.Ordinal);
+        var retainedModels = RetainedModels(retained);
+        var sources = new Dictionary<string, ModelCredit>(AssetPathSafety.PathComparer);
         foreach (var item in session.Objects)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string key = original is not null && original.TryGetValue(item.Id, out var version)
-                ? Key(hashes![version.OriginalSourcePath])
-                : ModelKey(item.SourcePath, cancellationToken);
-            models.Add(item.Id, key);
+            string path = Path.GetFullPath(item.SourcePath);
+            if (!sources.TryGetValue(path, out var credit))
+            {
+                string source = ModelKey(path, cancellationToken);
+                credit = retainedModels.TryGetValue(path, out var saved) && saved.Source == source
+                    ? saved : new(source, source, source);
+                sources.Add(path, credit);
+            }
+            models.Add(item.Id, credit);
             var kind = item.Role switch
             {
                 ModelRole.Environment => RightsAssetKind.Stage,
@@ -108,7 +122,7 @@ public static class SceneProjectRightsInspector
                 ? AssetRightsMetadataReader.FromPmxModel(binding.Model)
                 : ReadHeader(item.SourcePath);
             var companions = scanCompanionReadmes && retained is null ? ReadCompanions(item.SourcePath, cancellationToken) : null;
-            inputs.Add(RightsAnalysisInput.FromRawMetadata(key, metadata, kind, item.Name, companions));
+            inputs.Add(RightsAnalysisInput.FromRawMetadata(credit.Key, metadata, kind, item.Name, companions));
         }
         foreach (var binding in authored.Motions)
         {
@@ -141,7 +155,32 @@ public static class SceneProjectRightsInspector
     internal const string KeyPrefix = "sha256:";
     private static string Key(string digest) => KeyPrefix + digest;
 
-    internal static string ModelKey(string path, CancellationToken token)
+    // Replacement preserves object IDs. Only a verified extracted source binds an instance
+    // (including a newly added duplicate) to the original credit and its portable versions.
+    private static Dictionary<string, ModelCredit> RetainedModels(PmaRetainedState? retained)
+    {
+        var result = new Dictionary<string, ModelCredit>(AssetPathSafety.PathComparer);
+        if (retained is null) return result;
+        bool archived = retained.Extensions.ContainsKey(PmaAssetRightsExtension.ExtensionName);
+        foreach (var (version, model) in Versions(retained))
+        {
+            string path = Path.GetFullPath(version.EditedModelPath, retained.Directory);
+            var credit = archived ? model.ForArchive() : model;
+            if (!result.TryAdd(path, credit) && result[path] != credit)
+                throw new InvalidDataException("One extracted model has conflicting original credits.");
+        }
+        return result;
+    }
+
+    internal static IEnumerable<(PmaModelVersion Version, ModelCredit Credit)> Versions(PmaRetainedState retained)
+    {
+        var keys = retained.Files.All.ToDictionary(f => f.Path, f => Key(f.Sha256), StringComparer.Ordinal);
+        foreach (var version in retained.Models)
+            yield return (version, new(keys[version.OriginalSourcePath], keys[version.EditedModelPath],
+                keys[version.OriginalModelPath]));
+    }
+
+    private static string ModelKey(string path, CancellationToken token)
         => Key(AssetContentHasher.ComputeFile(path, cancellationToken: token).Digest);
 
     private static AssetRightsRawMetadata ReadHeader(string path)

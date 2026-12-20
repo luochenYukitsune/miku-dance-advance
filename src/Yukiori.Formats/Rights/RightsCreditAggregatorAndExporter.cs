@@ -187,6 +187,11 @@ public static class RightsCreditAggregator
             userNote = cleanNote.Length > 0 ? cleanNote : null;
         }
 
+        // A private annotation makes no assertion about the extracted credit or terms.
+        if (ov.UserNote is not null && ov.DisplayName is null && ov.Authors is null && ov.SourceUrls is null
+            && ov.LicenseSummary is null && ov.Terms is null && ov.TermOverrides is not { Count: > 0 })
+            return record with { UserNote = userNote, RedactedPathCount = redactedCount };
+
         var notices = RightsRuleAnalyzer.BuildTermNotices(effectiveTerms);
         notices.Add(new AssetRightsNotice(
             RightsNoticeCodes.ManualOverrideApplied,
