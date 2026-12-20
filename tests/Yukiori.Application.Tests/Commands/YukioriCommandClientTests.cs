@@ -748,8 +748,9 @@ public sealed class YukioriCommandClientTests
             }
         }, Ct);
 
-        Action<byte[]>? onClientReadFrame = null;
-        var wrappedClientCh = new InterceptingReadChannel(rawClientCh, payload => onClientReadFrame?.Invoke(payload));
+        Func<byte[], Task>? onClientReadFrame = null;
+        var wrappedClientCh = new InterceptingReadChannel(rawClientCh,
+            payload => onClientReadFrame?.Invoke(payload) ?? Task.CompletedTask);
 
         await using (var client = new YukioriCommandClient(wrappedClientCh))
         {
@@ -764,9 +765,16 @@ public sealed class YukioriCommandClientTests
                 bool useThreadPool = (round % 2) == 1;
                 int triggered = 0;
 
-                onClientReadFrame = payload =>
+                // Hold one received reply until the public subscribe task observes cancellation.
+                // The other rounds still race inline and queued cancellation against dispatch.
+                var releaseReply = round == 0 ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+                string expectedId = $"sub-r2b2-{round + 1}";
+                onClientReadFrame = async payload =>
                 {
-                    if (Encoding.UTF8.GetString(payload).Contains("\"subscriptionId\":\"sub-r2b2-", StringComparison.Ordinal) &&
+                    using JsonDocument frame = JsonDocument.Parse(payload);
+                    if (frame.RootElement.TryGetProperty("body", out var body) &&
+                        body.TryGetProperty("replayedEvents", out _) &&
+                        body.GetProperty("subscriptionId").GetString() == expectedId &&
                         Interlocked.Exchange(ref triggered, 1) == 0)
                     {
                         if (useThreadPool)
@@ -781,6 +789,8 @@ public sealed class YukioriCommandClientTests
                         {
                             try { roundCts.Cancel(); }
                             catch (ObjectDisposedException) { }
+                            if (releaseReply is not null)
+                                await releaseReply.Task.WaitAsync(Ct);
                         }
                     }
                 };
@@ -789,14 +799,18 @@ public sealed class YukioriCommandClientTests
                 {
                     await using YukioriEventSubscription sub = await client.SubscribeEventsAsync(cancellationToken: subCts.Token);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (subCts.IsCancellationRequested && !Ct.IsCancellationRequested)
                 {
                     cancelledRounds++;
                 }
                 finally
                 {
                     onClientReadFrame = null;
+                    releaseReply?.TrySetResult();
                 }
+
+                if (round == 0)
+                    Assert.Equal(1, cancelledRounds);
 
                 // PingAsync acts as a strict FIFO barrier on ReadLoopAsync so any in-flight onResponseSync
                 // for the previous subscribe frame has completed before we assert _subscriptions is empty.
@@ -1135,7 +1149,7 @@ public sealed class YukioriCommandClientTests
         }
     }
 
-    private sealed class InterceptingReadChannel(ICommandTransportChannel inner, Action<byte[]> onReadFrame) : ICommandTransportChannel
+    private sealed class InterceptingReadChannel(ICommandTransportChannel inner, Func<byte[], Task> onReadFrame) : ICommandTransportChannel
     {
         public string TransportKind => inner.TransportKind;
         public string EndpointDescription => inner.EndpointDescription;
@@ -1144,7 +1158,7 @@ public sealed class YukioriCommandClientTests
         {
             CommandNdjsonReadResult res = await inner.ReadFrameAsync(maxFrameBytes, cancellationToken).ConfigureAwait(false);
             if (res.Status == CommandNdjsonReadStatus.Frame && res.Utf8Payload is not null)
-                onReadFrame(res.Utf8Payload);
+                await onReadFrame(res.Utf8Payload).ConfigureAwait(false);
             return res;
         }
 
