@@ -31,6 +31,16 @@ function Get-WallState($phases) {
     'diagnostic'
 }
 
+# GetSystemTimes includes idle in kernel. Check the aggregate child charge even
+# outside the measured phases, without assuming synchronised kernel/user attribution.
+function Assert-Balance($a, $b, [bigint]$childCpu) {
+    $kernel = [bigint]$b.kernel - $a.kernel
+    $idle = [bigint]$b.idle - $a.idle
+    $user = [bigint]$b.user - $a.user
+    if ($user -lt 0 -or $idle -lt 0 -or $kernel -lt $idle -or
+        $childCpu -lt 0 -or $childCpu -gt $kernel - $idle + $user) { throw 'CPU balance' }
+}
+
 function Get-Phase($left, $right, $ticks, $cores, $budget) {
     $short = [bigint]$right.before - $left.after
     $long = [bigint]$right.after - $left.before
@@ -43,7 +53,8 @@ function Get-Phase($left, $right, $ticks, $cores, $budget) {
     }
     $cpu = ([bigint]$right.processKernel - $left.processKernel) + ($right.processUser - $left.processUser)
     $busy = $capacity - ($right.idle - $left.idle)
-    if ($cpu -le 0 -or $busy -lt $cpu -or $right.kernel-$left.kernel -lt $right.idle-$left.idle) { throw 'CPU balance' }
+    Assert-Balance $left $right $cpu
+    if (!$cpu) { throw 'Missing work' }
     $sum = [bigint]0
     foreach ($t in $ticks) {
         if (($t -isnot [int] -and $t -isnot [long]) -or $t -lt 0) { throw 'ticks' }
@@ -123,6 +134,10 @@ try {
             }
             $previous = $p
         }
+        $first = $x.points[0]
+        $last = $x.points[-1]
+        Assert-Balance $run.left $first ([bigint]$first.processKernel + $first.processUser)
+        Assert-Balance $last $run.right ([bigint]$child.kernel - $last.processKernel + $child.user - $last.processUser)
         $summary.Add([pscustomobject]@{phases=$phases; main=$phases[1]})
         $state = 'invalid'
         switch (Get-WallState $phases) {

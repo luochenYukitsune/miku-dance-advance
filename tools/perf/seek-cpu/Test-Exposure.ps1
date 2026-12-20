@@ -90,4 +90,37 @@ Case 'same-class over budget' diagnostic { $rows[1].window.left.idle += 8000000;
 Case 'same-class inclusive' consistent { $rows[1].window.left.idle += 8000000; $rows[1].window.right.idle -= 8000000 }
 Case 'phase inclusive' consistent { $rows[1].window.driver.user = 3800000 }
 Case 'phase one over' diagnostic { $rows[1].window.driver.user = 3800001 }
+# Earlier fixtures exercise aggregate busy bounds. Here both system mode deltas also cover
+# the corresponding process and helper counters, including warm-up and post-phase work.
+Case 'mode feasible' consistent {
+    foreach ($slot in $rows) {
+        $edges = @($slot.window.left) + $slot.exposure.points + @($slot.window.right)
+        foreach ($p in $edges) {
+            $p.user = $p.time - $slot.window.left.time
+            $p.kernel -= $p.user
+        }
+    }
+}
+Case 'warmup equality' consistent { $rows[1].window.left.idle -= 9000000 }
+Case 'warmup deficit' diagnostic { $rows[1].window.left.idle -= 9000001 }
+Case 'tail equality' consistent { $rows[1].window.right.idle += 9000000 }
+Case 'tail deficit' diagnostic { $rows[1].window.right.idle += 9000001 }
+Case 'idle before first point exceeds kernel' diagnostic {
+    foreach ($p in @($x.points) + @($rows[1].window.right)) {
+        $p.kernel -= 10000001
+        $p.user += 10000001
+    }
+}
+Case 'idle after last point exceeds kernel' diagnostic {
+    $rows[1].window.right.kernel -= 10000001
+    $rows[1].window.right.user = 10000001
+}
+Case 'idle in phase exceeds kernel' diagnostic {
+    $x.points[2].kernel -= 20000001
+    $x.points[2].user += 20000001
+    $x.points[3].kernel -= 20000001
+    $x.points[3].user += 20000001
+    $rows[1].window.right.kernel -= 20000001
+    $rows[1].window.right.user += 20000001
+}
 @{passed=$passed.Count;failed=0;skipped=0;cases=$passed} | ConvertTo-Json -Compress
