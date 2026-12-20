@@ -45,10 +45,8 @@ public static partial class PmaProjectStore
         if (retained is null) return changed;
         // Different actors can share an original while using distinct edited models.
         var candidates = new Dictionary<string, string>(StringComparer.Ordinal);
-        var originalPaths = retained.Models.Select(item => item.OriginalModelPath).ToHashSet(StringComparer.Ordinal);
         foreach (var item in retained.Models)
-            if (originalPaths.Contains(item.EditedModelPath) && originals.TryGetValue(item.ObjectId, out var current)
-                && current != item.EditedModelPath)
+            if (originals.TryGetValue(item.ObjectId, out var current) && current != item.EditedModelPath)
                 candidates.TryAdd(item.EditedModelPath, current);
         if (candidates.Count == 0) return changed;
         Func<string, bool> isCandidate = candidates.ContainsKey;

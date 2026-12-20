@@ -625,7 +625,7 @@ public static partial class PmaProjectStore
                 requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits, loose);
         }
         if (inventory is not null)
-            RegisterOriginalTextures(stage, manifest, limits, inventory, inspected, token);
+            RegisterOriginalTextures(stage, manifest, files, limits, inventory, inspected, token);
         void RequireResource(JsonElement resource)
         {
             string path = resource.GetProperty("assetPath").GetString()!; ValidatePath(path);
@@ -685,8 +685,8 @@ public static partial class PmaProjectStore
         return ReadModelDependencies(stage, path, limits, RequireTexture);
     }
 
-    private static void RegisterOriginalTextures(string stage, Manifest manifest, PmaLoadOptions limits,
-        LoadedFiles inventory, HashSet<string> inspected, CancellationToken token)
+    private static void RegisterOriginalTextures(string stage, Manifest manifest, Dictionary<string, FileData> files,
+        PmaLoadOptions limits, LoadedFiles inventory, HashSet<string> inspected, CancellationToken token)
     {
         // Live models already went through strict validation. A raw source only
         // preserves its own bytes. Inspect each remaining usable original once.
@@ -697,6 +697,17 @@ public static partial class PmaProjectStore
             token.ThrowIfCancellationRequested();
             string path = version.OriginalModelPath;
             if (!inspected.Add(path)) continue;
+            // Only the edited bundles are declared in the layout. A matching content-addressed
+            // manifest identifies a separate portable original. Legacy loose files can use
+            // the same directory convention with an unrelated manifest.json sidecar.
+            if (PortableModelAssets.BundleHash(path) is { } hash
+                && files.TryGetValue($"assets/models/{hash}/manifest.json", out var index) && index.Sha256 == hash)
+            {
+                PortableModelAssets.Verify(stage, [hash], [path], token,
+                    PortableModelAssets.Limits.FromPma(limits), inventory.RegisterModelFile);
+                ValidateModelDependencies(stage, path, files, limits, inventory);
+                continue;
+            }
             string directory = Path.GetDirectoryName(Path.Combine(root, path))!;
             bool Register(string reference, bool _)
             {

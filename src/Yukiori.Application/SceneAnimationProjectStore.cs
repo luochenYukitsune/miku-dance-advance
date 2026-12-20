@@ -120,9 +120,9 @@ public static class SceneAnimationProjectStore
     }
 
     // Accepts only a detached authored capture. PMA background saves must never read an animation owner.
-    internal static void SaveSnapshot(string path, SceneCompositionEditor composition, SceneLightingEditor lighting,
+    internal static int SaveSnapshot(string path, SceneCompositionEditor composition, SceneLightingEditor lighting,
         SceneAnimationSession.SaveSnapshot state, ProjectSettings? settings, SceneMediaTrack[] media,
-        SceneProjectSaveOptions options, CancellationToken cancellationToken)
+        SceneProjectSaveOptions options, CancellationToken cancellationToken, PortableModelAssets.Capture? preparedModels = null)
     {
         ArgumentNullException.ThrowIfNull(options); settings?.Validate(); ValidateMediaTracks(media);
         string destination = ProjectPath(path), parent = Path.GetDirectoryName(destination)!;
@@ -140,8 +140,8 @@ public static class SceneAnimationProjectStore
         var unique = capturedAssets.DistinctBy(asset => asset.Sha256).ToArray();
         if (unique.Sum(asset => (long)asset.Length) > MaxAssetBytes)
             throw new InvalidDataException("Copied motion assets exceed the supported total size.");
-        string layoutJson = SceneProjectStore.Serialize(destination, composition, lighting);
-        using var portable = options.CopyModelAssets
+        string layoutJson = SceneProjectStore.Serialize(destination, composition, lighting, preparedModels);
+        using var portable = preparedModels is null && options.CopyModelAssets
             ? PortableModelAssets.Prepare(composition.Objects, cancellationToken, limits: options.PortableLimits,
                 leaveMissingDependenciesEmpty: options.LeaveMissingModelDependenciesEmpty)
             : null;
@@ -181,12 +181,13 @@ public static class SceneAnimationProjectStore
             throw new InvalidDataException("Decoded motion profiles exceed the supported total size.");
         string json = JsonSerializer.Serialize(document, version >= DefaultRigidBackendVersion ? JsonOptions : LegacyWriteOptions);
         if (Utf8.GetByteCount(json) > MaxDocumentBytes) throw new InvalidDataException("Animation project exceeds the supported size.");
-        portable?.Publish(parent, cancellationToken);
+        (preparedModels ?? portable)?.Publish(parent, cancellationToken);
         // Published resource names are immutable. A failed document replacement cannot change old referenced assets.
         foreach (var asset in unique)
         { cancellationToken.ThrowIfCancellationRequested(); StoreAsset(parent, asset, cancellationToken); }
         foreach (var asset in media.Select(track => track.Asset).DistinctBy(asset => asset.Sha256)) StoreMedia(parent, asset, cancellationToken);
         WriteDocument(destination, Utf8.GetBytes(json), cancellationToken);
+        return version;
     }
 
     private static int SelectDocumentVersion(SceneAnimationSession.SaveSnapshot state, ProjectSettings? settings)

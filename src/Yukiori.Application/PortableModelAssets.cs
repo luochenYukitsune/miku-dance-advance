@@ -75,11 +75,12 @@ internal static class PortableModelAssets
             if (!skipped.Contains(line)) skipped.Add(line);
             System.Diagnostics.Trace.TraceWarning(line);
         }
-        internal void Publish(string parent, CancellationToken token)
+        internal void Publish(string parent, CancellationToken token, IReadOnlySet<string>? selectedHashes = null)
         {
             foreach (var (hash, bundle) in Bundles)
             {
                 token.ThrowIfCancellationRequested();
+                if (selectedHashes is not null && !selectedHashes.Contains(hash)) continue;
                 string directory = Path.Combine(parent, "assets", "models", hash);
                 RejectRedirects(directory);
                 Directory.CreateDirectory(directory);
@@ -284,6 +285,13 @@ internal static class PortableModelAssets
         return new(manifestBytes, files);
     }
 
+    internal static string? BundleHash(string source)
+    {
+        string[] parts = source.Split('/');
+        return parts.Length == 4 && parts[0] == "assets" && parts[1] == "models"
+            && IsHash(parts[2]) && parts[3] is ("model.pmx" or "model.pmd") ? parts[2] : null;
+    }
+
     internal static void ValidateMetadata(string[]? hashes, IEnumerable<string> sources)
     {
         if (hashes is null) return;
@@ -293,11 +301,9 @@ internal static class PortableModelAssets
         var used = new HashSet<string>(StringComparer.Ordinal);
         foreach (string source in sources)
         {
-            string[] parts = source.Split('/');
-            if (parts.Length != 4 || parts[0] != "assets" || parts[1] != "models" || !hashes.Contains(parts[2], StringComparer.Ordinal)
-                || parts[3] is not ("model.pmx" or "model.pmd"))
+            if (BundleHash(source) is not { } hash || !hashes.Contains(hash, StringComparer.Ordinal))
                 throw new JsonException("Portable objects must use a canonical bundled PMX/PMD path.");
-            used.Add(parts[2]);
+            used.Add(hash);
         }
         if (used.Count != hashes.Length) throw new JsonException("Portable model metadata contains an unused bundle.");
     }
