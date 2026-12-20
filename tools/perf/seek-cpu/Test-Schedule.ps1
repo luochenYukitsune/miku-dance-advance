@@ -241,4 +241,59 @@ if ($WithSlotPreview) {
     Test-Preview 'preview-wrong-image' 5 $permit
     if ((Get-Content "$logs/preview-wrong-image.stderr" -Raw).Trim() -cne 'Wrong image or inventory.') { throw 'Image gate' }
 }
+
+# A-only is a distinct, witnessed plan. Warm-up rows must pass the same checks.
+$dir = (New-Item -Path "$logs/calibration" -ItemType Directory).FullName
+$only = $plan.Clone()
+$only.b = $null
+$only.abba = 0
+$only.count = 3
+$only.warmup = 1
+$only.route = 'project'
+$only.stage = 'project.seek'
+foreach ($key in 'warmup','abba','b') {
+    $bad = $only.Clone()
+    $bad[$key] = @{ warmup = 3; abba = 1; b = $plan.b }[$key]
+    $null = Write-Records 'plan.json' $bad
+    Invoke-Case "only-reject-$key" 1 @('plan',$dir)
+}
+$pin = Write-Records 'plan.json' $only
+$order = Invoke-Case 'only-plan' 0 @('plan',$dir)
+if ($order.plan -cne $pin -or ($order.slots.slotId -join ',') -cne 'A1,A2,A3,A4' -or
+    @($order.slots | Where-Object { $_.image -cne $only.a -or $_.kind -cne 'AA' }).Count) { throw 'A-only order' }
+$header.samples = 3
+$pose = ($header.checks | Where-Object { $_.route -eq 'project' -and !$_.traced }).rows
+$lines = foreach ($i in 0..2) {
+    $row = @{ stage = 'sample'; seekTicks = @(900,2,6)[$i] }
+    $rows = $pose[0..($pose.Length - 2)] + @($row, $pose[-1])
+    @{ i = $i; frequency = 2000; run = @{ route = 'project'; traced = $false; rows = $rows } }
+}
+function Test-Calibration($name, $rc) {
+    $ledger = foreach ($i in 0..3) {
+        $entry = $entries[$i].Clone()
+        $entry.observed = $order.slots[$i]
+        $entry.plan = $pin
+        $entry.raw = Write-Records "$($entry.token).jsonl" (@($header) + $lines)
+        $entry
+    }
+    $stream = foreach ($e in $ledger) {
+        @{ batch = $batch; plan = $pin; observed = $e.observed; token = $e.token }
+        @{ batch = $batch; token = $e.token; stdout = $e.raw; exit = 0 }
+    }
+    $receipt = Write-Records 'aa.jsonl' $ledger
+    $witness = Write-Records 'aa.witness.jsonl' $stream
+    $argsOnly = @('audit-witness',$dir,$pin,$batch,$receipt,$witness)
+    $cal = Invoke-Case $name $rc $argsOnly
+    if (!$rc) {
+        if (!$cal.calibrationOnly -or $cal.warmup -ne 1 -or $cal.measured -ne 2 -or
+            ($cal.report.blocks[0].values -join ',') -cne '2,2,2,2') { throw 'Recorded prefix' }
+        Invoke-Case 'only-unwitnessed' 1 @('audit',$dir,$pin,$receipt)
+        foreach ($file in 'abba.jsonl','abba.witness.jsonl') { [IO.File]::WriteAllBytes("$dir/$file", [byte[]]@()) }
+        $empty = (Get-FileHash "$dir/abba.jsonl").Hash
+        Invoke-Case 'only-promote' 1 ($argsOnly + @($empty, $empty))
+    }
+}
+Test-Calibration 'only-audit' 0
+$lines[0].run.rows[-2].seekTicks = -1
+Test-Calibration 'only-invalid-warmup' 1
 [ordered]@{ passed = $passed.Count; failed = 0; skipped = 0; cases = $passed } | ConvertTo-Json -Compress

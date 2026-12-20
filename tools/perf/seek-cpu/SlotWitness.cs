@@ -10,6 +10,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using static ProbeIdentity;
 
 // An independent observer supplies the pins. This process never creates a qualification receipt.
 internal static partial class CheckWitness
@@ -20,7 +21,7 @@ internal static partial class CheckWitness
     private sealed record ProcessRecord(Schedule.Launch Launch, int Pid, string[] Args, string Approval,
         string? AaDecision, Schedule.Completion End, string Stderr, string Witness);
 
-    private static (string Image, string Inventory, object Files) SlotImage()
+    private static (string Image, string Inventory, object Files, Image[] Images) SlotImage()
     {
         var images = ProbeImages();
         var config = Inspect(Path.ChangeExtension(Probe, ".runtimeconfig.json"));
@@ -29,7 +30,7 @@ internal static partial class CheckWitness
             .Select(file => new { name = Path.GetFileName(file.Path), file.Sha256 });
         var files = new { images, config, host = Inspect(Host), driver = Inspect(Tool),
             driverConfig = Inspect(Path.ChangeExtension(Tool, ".runtimeconfig.json")) };
-        return (Hash(Encode(content)), Hash(Encode(files)), files);
+        return (Hash(Encode(content)), Hash(Encode(files)), files, images);
     }
 
     private static int RunSlot(string[] args)
@@ -38,7 +39,7 @@ internal static partial class CheckWitness
         {
             if (args is ["slot-image"])
             {
-                var (image, inventory, files) = SlotImage();
+                var (image, inventory, files, _) = SlotImage();
                 Console.WriteLine(JsonSerializer.Serialize(new { image, inventory, files }, Json));
                 return 0;
             }
@@ -79,7 +80,7 @@ internal static partial class CheckWitness
 
             object result = preview
                 ? new { preview, slot, command }
-                : CaptureSlot(folder, record, path, previous, permit, args[5], command);
+                : CaptureSlot(folder, record, path, previous, permit, args[5], command, plan.B == null);
             Console.WriteLine(JsonSerializer.Serialize(result, Json));
             return 0;
         }
@@ -122,7 +123,7 @@ internal static partial class CheckWitness
     }
 
     private static object CaptureSlot(string folder, string record, string path, string? previous,
-        Approval permit, string approval, string[] command)
+        Approval permit, string approval, string[] command, bool calibrationOnly)
     {
         using var process = NewFile(record);
         using var witness = previous == null ? NewFile(path) :
@@ -138,7 +139,22 @@ internal static partial class CheckWitness
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         foreach (var arg in command) start.ArgumentList.Add(arg);
-        var result = RunProbe(start, _ => Append(witness, launch));
+        if (calibrationOnly)
+        {
+            start.WorkingDirectory = folder;
+            start.Environment[SlotToken] = token;
+        }
+        var result = RunProbe(start, pid =>
+        {
+            Append(witness, launch);
+            if (calibrationOnly)
+            {
+                string marker = Path.Combine(folder, $"{permit.Slot.Index}.started.json");
+                using (var file = NewFile(marker + ".tmp"))
+                    file.Write(Encode(new { launch, pid, args = command, approval }));
+                File.Move(marker + ".tmp", marker);
+            }
+        });
         stdout.Write(result.Stdout);
         stderr.Write(result.Stderr);
         var end = new Schedule.Completion(permit.Batch, token, Hash(result.Stdout), result.Exit);
@@ -148,6 +164,16 @@ internal static partial class CheckWitness
             end, Hash(result.Stderr), prefix));
         Require(Seal(stdout) == end.Stdout && Seal(stderr) == Hash(result.Stderr) &&
             result.Exit == 0 && result.Stdout.Length > 0 && result.Stderr.Length == 0, "Failed slot.");
+        if (calibrationOnly)
+        {
+            var loaded = JsonSerializer.Deserialize<Loaded>(
+                File.ReadAllBytes(Path.Combine(folder, token + ".loaded.json")), Json)!;
+            var current = SlotImage();
+            Require(current.Inventory == permit.Inventory && loaded.Token == token &&
+                loaded.Pid == result.Pid && loaded.Host == Host && loaded.Args.SequenceEqual(command) &&
+                loaded.Images.SequenceEqual(current.Images[..Required.Length]),
+                "Calibration process identity mismatch.");
+        }
         return new { token, result.Pid, process = Seal(process), witness = prefix };
     }
 }

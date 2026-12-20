@@ -14,6 +14,7 @@ using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using static ProbeIdentity;
 
 // Separate executable and child startup hook. No command, executable or output path comes from the plan.
 internal static partial class CheckWitness
@@ -32,8 +33,6 @@ internal static partial class CheckWitness
         "Yukiori.Core", "Yukiori.Formats", "Yukiori.Physics", "Yukiori.Physics.Bepu", "Yukiori.Physics.Runtime"
     ];
 
-    private sealed record Stamp(string Path, long Length, string Sha256, string? ProductVersion);
-    private sealed record Image(Stamp File, string Name, string Version, Guid Mvid, bool InfoPresent, string? Info);
     private sealed record Plan(string Batch, string[] Slots, string ExpectedStdout, Stamp Host, Stamp Driver,
         Stamp DriverConfig, Stamp Config, Image[] Images);
     private sealed record Launch(string Batch, string Plan, int Slot, string Token, int Pid);
@@ -48,15 +47,6 @@ internal static partial class CheckWitness
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
     private static byte[] Encode<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, Json);
     private static bool Hex(string text, int size) => text.Length == size && text.All(char.IsAsciiHexDigitUpper);
-
-    private static Stamp Inspect(string path)
-    {
-        var file = new FileInfo(path);
-        Require(file.Exists && file.LinkTarget == null, "Missing or redirected file.");
-        using var stream = file.OpenRead();
-        return new(file.FullName, file.Length, Convert.ToHexString(SHA256.HashData(stream)),
-            file.Extension == ".json" ? null : FileVersionInfo.GetVersionInfo(path).ProductVersion);
-    }
 
     // Inspect the planned files without loading the probe into the launcher.
     private static Image PlannedImage(string name)
@@ -105,14 +95,6 @@ internal static partial class CheckWitness
         return Required.Concat(["ICSharpCode.SharpZipLib", "Yukiori.Physics.Bullet"]).Select(PlannedImage).ToArray();
     }
 
-    private static Image LoadedImage(Assembly assembly)
-    {
-        var name = assembly.GetName();
-        var info = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
-        return new(Inspect(assembly.Location), name.Name!, name.Version!.ToString(), assembly.ManifestModule.ModuleVersionId,
-            info != null, info?.InformationalVersion);
-    }
-
     private static string Sidecar(Launch launch) => Path.Combine(Root, launch.Batch, launch.Token + ".json");
 
     // Called only in the child. The launcher checks the observed PID against its own process handle.
@@ -125,11 +107,7 @@ internal static partial class CheckWitness
         Require(args.SequenceEqual([Probe, "check"]), "Unexpected child command.");
         AppDomain.CurrentDomain.ProcessExit += (_, _) =>
         {
-            var images = AppDomain.CurrentDomain.GetAssemblies()
-                .Where(a => !a.IsDynamic && (a == Assembly.GetEntryAssembly() ||
-                    a.GetName().Name!.StartsWith("Yukiori.", StringComparison.Ordinal) ||
-                    a.GetName().Name is "BepuPhysics" or "BepuUtilities" or "ICSharpCode.SharpZipLib"))
-                .Select(LoadedImage).OrderBy(i => i.Name, StringComparer.Ordinal).ToArray();
+            var images = LoadedImages();
             using var file = NewFile(Sidecar(launch));
             file.Write(Encode(new Observation(launch, Host, args, images)));
         };

@@ -50,6 +50,9 @@ internal static partial class Schedule
         string? abba = args.Length switch { 5 => args[4], 8 => args[6], _ => null };
         string? abbaWitness = args.Length == 8 ? args[7] : null;
 
+        if (plan.B == null && (!witnessed || abba != null))
+            throw new InvalidDataException("Calibration-only plans require exactly one witnessed phase.");
+
         var audit = new Audit(folder, plan, digest, batch);
         audit.ReadPhase(true, aa, aaWitness);
         if (abba != null) audit.ReadPhase(false, abba, abbaWitness);
@@ -58,6 +61,14 @@ internal static partial class Schedule
             plan = digest, phase = abba != null ? "AA+ABBA" : "AA",
             plan.Stage, plan.Metric, blocks = audit.Blocks
         };
+        if (plan.B == null)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                batch, aa, aaWitness, calibrationOnly = true, plan.Warmup, measured = plan.Count - plan.Warmup, report
+            }, Json));
+            return 0;
+        }
         Console.WriteLine(witnessed
             ? JsonSerializer.Serialize(new { batch, aa, aaWitness, abba, abbaWitness, report }, Json)
             : JsonSerializer.Serialize(report, Json));
@@ -118,7 +129,7 @@ internal static partial class Schedule
         private double ReadMetric(Entry entry)
         {
             using var raw = Open(entry.Token + ".jsonl", entry.Raw);
-            var report = Report.Read(raw, plan.Route, plan.Count, plan.Hz, checks);
+            var report = Report.Read(raw, plan.Route, plan.Count, plan.Hz, checks, plan.Warmup);
             var current = report.GetProperty("header");
             header ??= current;
             if (!JsonElement.DeepEquals(header.Value, current))

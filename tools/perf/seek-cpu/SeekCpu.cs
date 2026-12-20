@@ -288,6 +288,7 @@ internal sealed partial class SeekCpu
             var run = new SeekCpu(false, true).Run(selected);
             Console.WriteLine(JsonSerializer.Serialize(new { i, frequency = Stopwatch.Frequency, run }));
         }
+        ProbeIdentity.RecordSlot();
         return 0;
     }
 }

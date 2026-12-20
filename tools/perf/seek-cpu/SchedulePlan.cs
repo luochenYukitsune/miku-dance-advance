@@ -15,8 +15,8 @@ using System.Text.Json.Serialization;
 // Shared wire format. The launcher and the offline audit must derive the same slot and argv.
 internal static partial class Schedule
 {
-    internal sealed record Plan(string Cell, string Reference, string A, string B, string Thermal,
-        string Route, string Stage, string Metric, int Count, long Hz, int Aa, int Abba);
+    internal sealed record Plan(string Cell, string Reference, string A, string? B, string Thermal,
+        string Route, string Stage, string Metric, int Count, long Hz, int Aa, int Abba, int Warmup = 0);
     internal sealed record Slot(int Index, int Block, string Kind, string SlotId, string Image);
     internal sealed record Launch(string Batch, string Plan, Slot Observed, string Token);
     internal sealed record Completion(string Batch, string Token, string Stdout, int Exit);
@@ -47,9 +47,11 @@ internal static partial class Schedule
 
     private static void Validate(Plan p)
     {
-        if (!Hex(p.A, 64) || !Hex(p.B, 64) || p.A == p.B || !Hex(p.Cell, 64) || !Hex(p.Reference, 64) ||
+        bool arms = p.B == null ? p.Abba == 0 : p.Abba > 0 && Hex(p.B, 64) && p.A != p.B;
+        if (!arms || p.Warmup < 0 || p.Warmup >= p.Count || (p.B != null && p.Warmup != 0) ||
+            !Hex(p.A, 64) || !Hex(p.Cell, 64) || !Hex(p.Reference, 64) ||
             p.Thermal != "process-hot" || p.Count <= 0 || p.Hz <= 0 ||
-            p.Aa <= 0 || p.Abba <= 0 || (long)p.Aa + p.Abba > int.MaxValue / 4 ||
+            p.Aa <= 0 || (long)p.Aa + p.Abba > int.MaxValue / 4 ||
             (p.Route, p.Stage) is not (("project", "project.seek") or ("single", "single.seek" or "single.stabilize")) ||
             p.Metric is not ("meanMs" or "maxMs" or "p50Ms" or "p95Ms" or "p99Ms"))
             throw new InvalidDataException("Invalid process-hot comparison plan.");
@@ -61,6 +63,7 @@ internal static partial class Schedule
     {
         if (index < 0 || index >= 4 * (p.Aa + p.Abba)) throw new InvalidDataException("Invalid slot.");
         int block = index / 4, position = index % 4;
+        if (p.B == null) return new(index, block, "AA", $"A{position + 1}", p.A);
         bool calibration = block < p.Aa;
         return new(index, block, calibration ? "AA" : "ABBA", Names[position],
             calibration || position is 0 or 3 ? p.A : p.B);
