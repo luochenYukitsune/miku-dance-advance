@@ -439,24 +439,49 @@ public sealed class EditorRecoveryStoreTests : IDisposable
         string actualRoot = Path.Combine(directory, "actual");
         string linkedRoot = Path.Combine(directory, "linked");
         Directory.CreateDirectory(actualRoot);
-        try { Directory.CreateSymbolicLink(linkedRoot, actualRoot); }
-        catch (UnauthorizedAccessException) { Assert.Skip("Creating a symbolic link requires OS permission."); return; }
-        try { Assert.Throws<IOException>(() => new EditorRecoveryStore(linkedRoot)); }
+        if (!RecoveryReparseFixture.TryCreateSymbolicLink(linkedRoot, actualRoot, isDirectory: true))
+            RecoveryReparseFixture.CreateJunction(linkedRoot, actualRoot);
+        try
+        {
+            Assert.True(File.GetAttributes(linkedRoot).HasFlag(FileAttributes.ReparsePoint));
+            Assert.Throws<IOException>(() => new EditorRecoveryStore(linkedRoot));
+        }
         finally { Directory.Delete(linkedRoot); }
 
         var store = Store();
         using var session = await store.CreateSessionAsync(null, "Project", Token);
         var point = await Write(store, session, 1, "safe");
         session.Dispose();
+        var original = Assert.Single(await store.ListRecoverableAsync(Token));
+        Assert.Equal(point.CheckpointId, Assert.Single(original.Checkpoints).CheckpointId);
         string outside = Path.Combine(directory, "outside.pma");
         File.Move(point.PackagePath, outside);
-        File.CreateSymbolicLink(point.PackagePath, outside);
+        string sessionPath = Path.GetDirectoryName(point.PackagePath)!;
+        bool fileLink = RecoveryReparseFixture.TryCreateSymbolicLink(point.PackagePath, outside, isDirectory: false);
+        if (!fileLink)
+        {
+            // A junction redirects a directory, never a package file. Keep the whole valid session reachable.
+            string relocated = Path.Combine(directory, "relocated");
+            File.Move(outside, point.PackagePath);
+            Directory.Move(sessionPath, relocated);
+            outside = Path.Combine(relocated, Path.GetFileName(point.PackagePath));
+            RecoveryReparseFixture.CreateJunction(sessionPath, relocated);
+        }
         try
         {
+            var attributes = File.GetAttributes(fileLink ? point.PackagePath : sessionPath);
+            Assert.True(attributes.HasFlag(FileAttributes.ReparsePoint));
+            Assert.Equal(!fileLink, attributes.HasFlag(FileAttributes.Directory));
+            Assert.Equal("safe", await File.ReadAllTextAsync(point.PackagePath, Token));
             Assert.Empty(await store.ListRecoverableAsync(Token));
+            Assert.Null(await store.GetLatestValidCheckpointAsync(session.SessionId, Token));
             Assert.Equal("safe", await File.ReadAllTextAsync(outside, Token));
         }
-        finally { File.Delete(point.PackagePath); }
+        finally
+        {
+            if (fileLink) File.Delete(point.PackagePath);
+            else Directory.Delete(sessionPath);
+        }
     }
 
     [Fact]
