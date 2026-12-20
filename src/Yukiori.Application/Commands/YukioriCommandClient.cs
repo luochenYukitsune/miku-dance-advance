@@ -249,7 +249,7 @@ public sealed class YukioriCommandClient : IAsyncDisposable
             using JsonDocument doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(payloadJson) ? "{}" : payloadJson);
             payloadElement = doc.RootElement.Clone();
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or ArgumentException { InnerException: System.Text.EncoderFallbackException })
         {
             throw new YukioriCommandClientException(
                 CommandWireErrorCodes.InvalidPayload,
