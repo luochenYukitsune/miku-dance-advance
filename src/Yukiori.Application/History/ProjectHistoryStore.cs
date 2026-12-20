@@ -26,8 +26,7 @@ public sealed class ProjectHistoryStore
     private Dictionary<CheckpointId, CheckpointId[]> checkpointParents = [];
     private string activeBranchName;
     private long nextSequence = 1;
-    private HistoryManifestAndIndexCodec.IndexFileStamp lastSyncedIndexStamp =
-        HistoryManifestAndIndexCodec.IndexFileStamp.Missing;
+    private HistoryManifestAndIndexCodec.IndexFileStamp? lastSyncedIndexStamp;
 
     private ProjectHistoryStore(string rootDirectory, ProjectHistoryStoreOptions options)
     {
@@ -744,7 +743,7 @@ public sealed class ProjectHistoryStore
     {
         fs.EnsureStoreDirectoriesSafe();
         var currentStamp = codec.ReadPrimaryIndexStamp(out _);
-        if (!currentStamp.IsReadable || !lastSyncedIndexStamp.IsReadable || currentStamp != lastSyncedIndexStamp)
+        if (currentStamp != lastSyncedIndexStamp)
         {
             InitializeAndLoadLocked(out var syncReport);
             LastRecoveryReport = syncReport;
@@ -755,7 +754,7 @@ public sealed class ProjectHistoryStore
     {
         // Mark sync stamp unreadable before loading so any mid-load failure (such as an unrecoverable
         // reparse-point IOException) forces the next write to reload from disk instead of trusting stale state.
-        lastSyncedIndexStamp = HistoryManifestAndIndexCodec.IndexFileStamp.Unreadable;
+        lastSyncedIndexStamp = null;
 
         fs.EnsureStoreDirectoriesSafe();
 
@@ -768,67 +767,37 @@ public sealed class ProjectHistoryStore
         var warnings = new List<string>();
         bool recoveredFromFallback = false;
 
-        string primaryIndexPath = fs.PrimaryIndexPath;
-        string backupIndexPath = fs.BackupIndexPath;
-        string checkpointsDir = fs.CheckpointsDirectory;
-
-        fs.EnsureSafeStorePath(primaryIndexPath);
-        fs.EnsureSafeStorePath(backupIndexPath);
+        fs.EnsureSafeStorePath(fs.BackupIndexPath);
 
         var primaryStamp = codec.ReadPrimaryIndexStamp(out byte[]? primaryBytes);
-        bool hasPrimary = primaryStamp.Exists;
-        bool hasBackup = File.Exists(backupIndexPath);
-        bool hasCheckpointFiles = Directory.Exists(checkpointsDir)
-            && Directory.EnumerateFiles(checkpointsDir, "*.json").Any();
-
-        if (!hasPrimary && !hasBackup && !hasCheckpointFiles)
-        {
-            CommitLoadedStateLocked(
-                loadedBranches,
-                loadedCheckpoints,
-                loadedCheckpointParents,
-                loadedActiveBranchName,
-                loadedNextSequence,
-                primaryStamp);
-            report = new HistoryRecoveryReport(false, activeBranchName, null, Array.Empty<string>());
-            return;
-        }
-
         HistoryManifestAndIndexCodec.StoreIndexDocument? primaryIndex = null;
-        if (hasPrimary)
+        if (primaryBytes is not null &&
+            !HistoryManifestAndIndexCodec.TryParseIndexDocument(primaryBytes, out primaryIndex, out string? primaryError))
         {
-            if (primaryBytes is null)
-            {
-                recoveredFromFallback = true;
-                warnings.Add($"Primary index '{HistoryStoreFileSystem.PrimaryIndexFileName}' is corrupted or unreadable.");
-            }
-            else if (!HistoryManifestAndIndexCodec.TryParseIndexDocument(primaryBytes, out primaryIndex, out string? primaryError))
-            {
-                recoveredFromFallback = true;
-                warnings.Add($"Primary index '{HistoryStoreFileSystem.PrimaryIndexFileName}' is corrupted or unreadable: {primaryError}");
-            }
+            recoveredFromFallback = true;
+            warnings.Add($"Primary index '{HistoryStoreFileSystem.PrimaryIndexFileName}' is corrupted: {primaryError}");
         }
-        else if (hasBackup || hasCheckpointFiles)
+
+        // An intact primary must not require opening the backup. Consult it only if recovery needs it.
+        var backup = new Lazy<(bool Exists, HistoryManifestAndIndexCodec.StoreIndexDocument? Index)>(
+            () => codec.LoadBackupIfPresent(warnings));
+        if (primaryBytes is null)
         {
+            if (!backup.Value.Exists && !Directory.EnumerateFiles(fs.CheckpointsDirectory, "*.json").Any())
+            {
+                CommitLoadedStateLocked(loadedBranches, loadedCheckpoints, loadedCheckpointParents,
+                    loadedActiveBranchName, loadedNextSequence, primaryStamp);
+                report = new HistoryRecoveryReport(false, activeBranchName, null, Array.Empty<string>());
+                return;
+            }
+
             recoveredFromFallback = true;
             warnings.Add($"Primary index '{HistoryStoreFileSystem.PrimaryIndexFileName}' is missing; attempting fallback recovery.");
         }
 
-        HistoryManifestAndIndexCodec.StoreIndexDocument? backupIndex = null;
-        if (hasBackup)
-        {
-            if (!codec.TryLoadIndexDocument(backupIndexPath, out backupIndex, out string? backupError))
-            {
-                if (primaryIndex is null)
-                {
-                    warnings.Add($"Backup index '{HistoryStoreFileSystem.BackupIndexFileName}' is also corrupted or unreadable: {backupError}");
-                }
-            }
-        }
-
         var verifiedBlobs = new HashSet<string>(StringComparer.Ordinal);
-        HistoryManifestAndIndexCodec.StoreIndexDocument? chosenIndex = primaryIndex ?? backupIndex;
-        if (primaryIndex is null && backupIndex is not null)
+        HistoryManifestAndIndexCodec.StoreIndexDocument? chosenIndex = primaryIndex ?? backup.Value.Index;
+        if (primaryIndex is null && chosenIndex is not null)
         {
             recoveredFromFallback = true;
             warnings.Add($"Fell back to backup index '{HistoryStoreFileSystem.BackupIndexFileName}'.");
@@ -859,7 +828,7 @@ public sealed class ProjectHistoryStore
             foreach (var branchDoc in chosenIndex.Branches)
             {
                 var headId = CheckpointId.Parse(branchDoc.Head);
-                if (codec.TryLoadAndVerifyCheckpoint(headId, verifiedBlobs, out var headManifest))
+                if (codec.TryLoadForRecovery(headId, verifiedBlobs, out var headManifest))
                 {
                     loadedCheckpoints[headId] = headManifest!;
                     loadedCheckpointParents[headId] = headManifest!.ParentIds.ToArray();
@@ -880,7 +849,7 @@ public sealed class ProjectHistoryStore
                 CheckpointManifest? fallbackManifest = FindFallbackCheckpointForBranch(
                     branchDoc.Name,
                     headId,
-                    backupIndex,
+                    backup,
                     loadedCheckpointParents,
                     verifiedBlobs,
                     ref scannedCheckpoints);
@@ -1002,7 +971,7 @@ public sealed class ProjectHistoryStore
     private CheckpointManifest? FindFallbackCheckpointForBranch(
         string branchName,
         CheckpointId damagedHead,
-        HistoryManifestAndIndexCodec.StoreIndexDocument? backupIndex,
+        Lazy<(bool Exists, HistoryManifestAndIndexCodec.StoreIndexDocument? Index)> backup,
         Dictionary<CheckpointId, CheckpointId[]> candidateCheckpointParents,
         HashSet<string> verifiedBlobs,
         ref Dictionary<CheckpointId, CheckpointManifest>? scannedCheckpoints)
@@ -1023,7 +992,7 @@ public sealed class ProjectHistoryStore
         while (queue.Count > 0)
         {
             var candidateId = queue.Dequeue();
-            if (codec.TryLoadAndVerifyCheckpoint(candidateId, verifiedBlobs, out var validManifest))
+            if (codec.TryLoadForRecovery(candidateId, verifiedBlobs, out var validManifest))
             {
                 validAncestors.Add(validManifest!);
                 continue;
@@ -1047,13 +1016,13 @@ public sealed class ProjectHistoryStore
         }
 
         // 2. Consult backup index head for this branch.
-        if (backupIndex is not null)
+        if (backup.Value.Index is { } backupIndex)
         {
             var backupBranch = backupIndex.Branches.FirstOrDefault(
                 b => StringComparer.Ordinal.Equals(b.Name, branchName));
             if (backupBranch is not null && CheckpointId.TryParse(backupBranch.Head, out var backupHead))
             {
-                if (codec.TryLoadAndVerifyCheckpoint(backupHead, verifiedBlobs, out var backupManifest))
+                if (codec.TryLoadForRecovery(backupHead, verifiedBlobs, out var backupManifest))
                 {
                     return backupManifest;
                 }

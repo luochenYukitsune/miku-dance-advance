@@ -410,6 +410,151 @@ public sealed class ProjectHistoryStoreTests : IDisposable
         Assert.Equal(content, reopened.ReadBlobBytes(c1.Entries[0].BlobSha256, Token));
     }
 
+    [Theory]
+    [InlineData("blob-limit")]
+    [InlineData("blob-locked")]
+    [InlineData("index-locked")]
+    public void UnreadableHistoryCannotReplaceNewerHead(string fault)
+    {
+        string dir = Path.Combine(workRoot, fault);
+        var a = ProjectHistoryStore.Open(dir, new ProjectHistoryStoreOptions
+        {
+            MaxBlobBytes = fault == "blob-limit" ? 1 : 16
+        });
+        static HistoryEntryInput Entry(byte[] bytes) =>
+            HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "light/main", bytes);
+        var c1 = a.CreateCheckpoint("one", [Entry([1])], cancellationToken: Token);
+        var b = ProjectHistoryStore.Open(dir);
+        var c2 = b.CreateCheckpoint("two", [Entry([2, 3])], cancellationToken: Token);
+        string index = Path.Combine(dir, "index.json");
+        byte[] before = File.ReadAllBytes(index);
+        string? locked = fault switch
+        {
+            "blob-locked" => Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+                .Single(path => File.ReadAllBytes(path).AsSpan().SequenceEqual(new byte[] { 2, 3 })),
+            "index-locked" => index,
+            _ => null
+        };
+        using (locked is null ? null : File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.ThrowsAny<IOException>(() => a.CreateCheckpoint("three", [Entry([4])], cancellationToken: Token));
+        Assert.Equal(before, File.ReadAllBytes(index));
+        Assert.Equal(c1.Id, a.GetBranch("main").Head);
+        Assert.Equal(c2.Id, ProjectHistoryStore.Open(dir).GetBranch("main").Head);
+        var retry = locked is null ? ProjectHistoryStore.Open(dir) : a;
+        var c3 = retry.CreateCheckpoint("three", [Entry([4])], cancellationToken: Token);
+        Assert.Equal(c2.Id, Assert.Single(c3.ParentIds));
+    }
+
+    [Theory]
+    [InlineData("manifest-locked")]
+    [InlineData("manifest-limit")]
+    [InlineData("index-limit")]
+    [InlineData("hash-io")]
+    public void RecoveryCannotPersistWhenNewHeadIsUnverifiable(string fault)
+    {
+        string dir = Path.Combine(workRoot, fault);
+        var writer = ProjectHistoryStore.Open(dir);
+        static HistoryEntryInput Light(byte value) =>
+            HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { value });
+        var first = writer.CreateCheckpoint("one", [Light(1)], cancellationToken: Token);
+        string index = Path.Combine(dir, "index.json");
+        string Manifest(CheckpointId id) => Path.Combine(dir, "checkpoints", id.Value + ".json");
+        bool failHash = false;
+        string Hash(Stream stream, CancellationToken _) => failHash
+            ? throw new IOException("Transient hash reader error.")
+            : Convert.ToHexStringLower(SHA256.HashData(stream));
+
+        var options = new ProjectHistoryStoreOptions
+        {
+            MaxIndexBytes = fault == "index-limit" ? File.ReadAllBytes(index).Length : ProjectHistoryStoreOptions.DefaultMaxIndexBytes,
+            MaxManifestBytes = fault == "manifest-limit" ? File.ReadAllBytes(Manifest(first.Id)).Length : ProjectHistoryStoreOptions.DefaultMaxManifestBytes,
+            ComputeSha256 = fault == "hash-io" ? Hash : null
+        };
+        var reader = ProjectHistoryStore.Open(dir, options);
+        var second = writer.CreateCheckpoint("longer second checkpoint", [Light(2)], cancellationToken: Token);
+        string backup = Path.Combine(dir, "index.prev.json");
+        byte[] primaryBytes = File.ReadAllBytes(index);
+        byte[] backupBytes = File.ReadAllBytes(backup);
+
+        failHash = true;
+        using (fault == "manifest-locked" ? File.Open(Manifest(second.Id), FileMode.Open, FileAccess.Read, FileShare.None) : null)
+        {
+            Assert.ThrowsAny<IOException>(() => reader.RecoverAndPersist(Token));
+            Assert.ThrowsAny<IOException>(() => ProjectHistoryStore.Open(dir, options));
+            Assert.Equal(first.Id, reader.GetBranch("main").Head);
+            Assert.Equal(fault == "index-limit", reader.VerifyCheckpointIntegrity(second.Id, Token));
+        }
+
+        failHash = false;
+        Assert.Equal(primaryBytes, File.ReadAllBytes(index));
+        Assert.Equal(backupBytes, File.ReadAllBytes(backup));
+        var retry = fault.EndsWith("-limit", StringComparison.Ordinal) ? ProjectHistoryStore.Open(dir) : reader;
+        var third = retry.CreateCheckpoint("third", [Light(3)], cancellationToken: Token);
+        Assert.Equal(second.Id, Assert.Single(third.ParentIds));
+        Assert.Equal(third.Id, ProjectHistoryStore.Open(dir).GetBranch("main").Head);
+    }
+
+    [Fact]
+    public void OnlyRecoveryNeedsToReadTheBackupAndMustNotSkipALockedOne()
+    {
+        string dir = Path.Combine(workRoot, "backup");
+        var store = ProjectHistoryStore.Open(dir);
+        var entry = HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "stage/light", new byte[] { 1 });
+        var first = store.CreateCheckpoint("one", [entry], cancellationToken: Token);
+        var second = store.CreateCheckpoint("two", [entry], cancellationToken: Token);
+        string primary = Path.Combine(dir, "index.json");
+        string backup = Path.Combine(dir, "index.prev.json");
+        byte[] before = File.ReadAllBytes(backup);
+        using (File.Open(backup, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Equal(second.Id, ProjectHistoryStore.Open(dir).GetBranch("main").Head);
+            File.WriteAllText(primary, "{");
+            Assert.ThrowsAny<IOException>(() => store.RecoverAndPersist(Token));
+            Assert.Equal("{", File.ReadAllText(primary));
+            Assert.Equal(second.Id, store.GetBranch("main").Head);
+        }
+
+        Assert.Equal(before, File.ReadAllBytes(backup));
+        Assert.True(store.RecoverAndPersist(Token).RecoveredFromFallback);
+        Assert.Equal(first.Id, ProjectHistoryStore.Open(dir).GetBranch("main").Head);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RecoveryNeverSkipsAnUnreadableCandidate(bool scanWithoutIndex)
+    {
+        string dir = Path.Combine(workRoot, "fallback");
+        var store = ProjectHistoryStore.Open(dir);
+        var entry = HistoryEntryInput.FromBytes(ProjectHistoryDomain.Lighting, "light", new byte[] { 1 });
+        store.CreateCheckpoint("first", [entry], cancellationToken: Token);
+        var second = store.CreateCheckpoint("second", [entry], cancellationToken: Token);
+        var third = store.CreateCheckpoint("third", [entry], cancellationToken: Token);
+        string primary = Path.Combine(dir, "index.json");
+        string backup = Path.Combine(dir, "index.prev.json");
+        string Manifest(CheckpointId id) => Path.Combine(dir, "checkpoints", id.Value + ".json");
+        File.Delete(Manifest(third.Id));
+        if (scanWithoutIndex)
+        {
+            File.Delete(primary);
+            File.Delete(backup);
+        }
+
+        byte[]? before = scanWithoutIndex ? null : File.ReadAllBytes(primary);
+        using (File.Open(Manifest(second.Id), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.ThrowsAny<IOException>(() => store.RecoverAndPersist(Token));
+            Assert.Equal(third.Id, store.GetBranch("main").Head);
+            if (before is null)
+                Assert.False(File.Exists(primary));
+            else
+                Assert.Equal(before, File.ReadAllBytes(primary));
+        }
+
+        Assert.Equal(second.Id, store.RecoverAndPersist(Token).ActiveHead);
+        Assert.Equal(second.Id, ProjectHistoryStore.Open(dir).GetBranch("main").Head);
+    }
+
     [Fact]
     public void TruncatedPrimaryIndex_FallsBackToBackupIndexAndPreservesPriorCheckpoint()
     {

@@ -151,68 +151,59 @@ internal sealed class HistoryCasObjectStore
             return false;
         }
 
-        string path = fs.GetBlobPath(blobSha256);
         try
         {
-            fs.EnsureSafeStorePath(path);
-            if (!File.Exists(path))
-            {
-                return false;
-            }
-
-            if (verifiedBlobs is not null && verifiedBlobs.Contains(blobSha256))
-            {
-                if (!expectedLength.HasValue)
-                {
-                    return true;
-                }
-
-                return new FileInfo(path).Length == expectedLength.Value;
-            }
-
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (stream.Length > options.MaxBlobBytes)
-            {
-                return false;
-            }
-
-            if (expectedLength.HasValue && stream.Length != expectedLength.Value)
-            {
-                return false;
-            }
-
-            bool matches;
-            if (options.ComputeSha256 is not null)
-            {
-                string actualHash = InvokeCustomHasher(stream, cancellationToken);
-                matches = StringComparer.Ordinal.Equals(actualHash, blobSha256);
-            }
-            else if (expectedLength.HasValue)
-            {
-                matches = AssetContentHasher.Verify(
-                    stream,
-                    AssetContentFingerprint.CreateSha256(expectedLength.Value, blobSha256),
-                    blobHashOptions,
-                    cancellationToken);
-            }
-            else
-            {
-                AssetContentFingerprint actual = AssetContentHasher.Compute(stream, blobHashOptions, cancellationToken);
-                matches = StringComparer.Ordinal.Equals(actual.Digest, blobSha256);
-            }
-
-            fs.EnsureSafeStorePath(path);
-            if (matches)
-            {
-                verifiedBlobs?.Add(blobSha256);
-            }
-
-            return matches;
+            return VerifyStoredBlob(blobSha256, expectedLength, verifiedBlobs, cancellationToken);
         }
-        catch (Exception ex) when (HistoryStoreFileSystem.IsRecoverableCorruptionException(ex))
+        catch (Exception ex) when (HistoryStoreFileSystem.IsVerificationFailure(ex))
         {
             return false;
         }
+    }
+
+    // The recovery path may discard a checkpoint only for missing or demonstrably mismatched bytes.
+    public bool VerifyStoredBlob(
+        string blobSha256,
+        long? expectedLength,
+        HashSet<string>? verifiedBlobs,
+        CancellationToken cancellationToken)
+    {
+        string path = fs.GetBlobPath(blobSha256);
+        using var stream = fs.OpenReadIfPresent(path);
+        if (stream is null || (expectedLength.HasValue && stream.Length != expectedLength.Value))
+            return false;
+        if (stream.Length > options.MaxBlobBytes)
+            throw new IOException("Cannot verify history blob within the configured MaxBlobBytes.");
+        if (verifiedBlobs?.Contains(blobSha256) == true)
+            return true;
+
+        bool matches;
+        if (options.ComputeSha256 is not null)
+        {
+            string actualHash = InvokeCustomHasher(stream, cancellationToken);
+            matches = StringComparer.Ordinal.Equals(actualHash, blobSha256);
+        }
+        else if (expectedLength.HasValue)
+        {
+            matches = AssetContentHasher.Verify(
+                stream,
+                AssetContentFingerprint.CreateSha256(expectedLength.Value, blobSha256),
+                blobHashOptions,
+                cancellationToken);
+        }
+        else
+        {
+            AssetContentFingerprint actual = AssetContentHasher.Compute(stream, blobHashOptions, cancellationToken);
+            matches = StringComparer.Ordinal.Equals(actual.Digest, blobSha256);
+        }
+
+        fs.EnsureSafeStorePath(path);
+        if (matches)
+        {
+            verifiedBlobs?.Add(blobSha256);
+        }
+
+        return matches;
     }
 
     public (int UniqueBlobCount, long PhysicalBlobBytes) CollectPhysicalStats()

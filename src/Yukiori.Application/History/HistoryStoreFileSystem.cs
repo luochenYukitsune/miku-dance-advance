@@ -187,13 +187,29 @@ internal sealed class HistoryStoreFileSystem
         }
     }
 
-    public byte[] ReadBoundedBytes(string path, int maxBytes)
+    // Only a failed open with a missing path proves absence. File.Exists also hides access failures.
+    public FileStream? OpenReadIfPresent(string path)
     {
         EnsureSafeStorePath(path);
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        try
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    public byte[]? ReadBoundedBytesIfPresent(string path, int maxBytes)
+    {
+        using var stream = OpenReadIfPresent(path);
+        if (stream is null)
+            return null;
+
         if (stream.Length > maxBytes)
         {
-            throw new InvalidDataException($"File exceeds maximum allowed size of {maxBytes} bytes.");
+            throw new IOException($"File exceeds maximum allowed size of {maxBytes} bytes.");
         }
 
         using var output = new MemoryStream((int)stream.Length);
@@ -213,7 +229,7 @@ internal sealed class HistoryStoreFileSystem
 
                 if (output.Length + read > maxBytes)
                 {
-                    throw new InvalidDataException($"File grew beyond maximum allowed size of {maxBytes} bytes.");
+                    throw new IOException($"File grew beyond maximum allowed size of {maxBytes} bytes.");
                 }
 
                 output.Write(buffer, 0, read);
@@ -246,7 +262,8 @@ internal sealed class HistoryStoreFileSystem
         }
     }
 
-    public static bool IsRecoverableCorruptionException(Exception ex)
+    // Boolean probes may report an inconclusive read as false. Recovery must propagate it.
+    public static bool IsVerificationFailure(Exception ex)
         => !ex.Data.Contains(SecurityViolationMarkerKey)
             && ex is IOException
                 or InvalidDataException
