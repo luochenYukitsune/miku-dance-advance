@@ -16,6 +16,7 @@ from typing import Any
 
 from .errors import (
     ERROR_HANDSHAKE_REQUIRED,
+    ERROR_SNAPSHOT_RESYNC_REQUIRED,
     ERROR_PROTOCOL_ERROR,
     ERROR_TIMEOUT,
     ERROR_TRANSPORT_CLOSED,
@@ -126,10 +127,22 @@ class EventSubscription:
         try:
             self._queue.put_nowait(item)
         except queue.Full:
+            # A closing subscription must not evict the final resync notification.
+            # A nonempty queue already wakes the reader, which checks _closed on drain.
+            if item is None:
+                return
             try:
                 self._queue.get_nowait()
             except queue.Empty:
                 pass
+            if item.event is not None:
+                item = EventNotification(
+                    subscription_id=self.subscription_id,
+                    is_resync_required=True,
+                    event=None,
+                    resync_reason="Client event buffer overflow. Resync from snapshot.",
+                    latest_sequence=item.event.sequence,
+                )
             self._queue.put_nowait(item)
 
     def _push_event(self, evt: CommandEvent) -> None:
@@ -187,7 +200,7 @@ class EventSubscription:
     def get(self, timeout: float | None = None) -> EventNotification | None:
         """Blocks until the next live notification arrives, or returns None once the subscription closes."""
         with self._lock:
-            if self._sentinel_seen:
+            if self._sentinel_seen or (self._closed and self._queue.empty()):
                 return None
         try:
             item = self._queue.get(timeout=timeout)
@@ -278,6 +291,9 @@ class YukioriCommandClient:
         self._session_info: SessionInfo | None = None
         self._closed = False
         self.revision_guard = LateResponseGuard()
+        self._head_conn_id = 0
+        self._head_sequence = 0
+        self._recovery_window: str | None = None
 
     def __repr__(self) -> str:
         return (
@@ -341,6 +357,22 @@ class YukioriCommandClient:
         if requested_scopes is not None:
             body["requestedScopes"] = list(requested_scopes)
 
+        with self._revision_lock:
+            origin = self.revision_guard.last_applied
+            original_window = self._recovery_window
+
+        def observe_response(frame: dict[str, Any], conn_id: int) -> None:
+            if not frame.get("ok"):
+                return
+            raw = frame["body"]
+            head = raw.get("currentHead")
+            if head is not None:
+                self._observe_head(conn_id, ProjectRevision(head["documentId"], head["revision"]),
+                                   head["latestEventSequence"], True, head["recoveryWindow"])
+            elif raw.get("succeeded") and not raw.get("replayedFromLedger") and raw.get("documentId") is not None:
+                self._observe_head(conn_id, ProjectRevision(raw["documentId"], raw["revision"]),
+                                   None, command_name == "scene.new")
+
         max_attempts = (self._max_idempotent_retry_attempts + 1) if self._transport_factory is not None else 1
         last_error: Exception | None = None
 
@@ -351,18 +383,24 @@ class YukioriCommandClient:
             attempt_conn_id = 0
             try:
                 attempt_conn_id = self._ensure_authenticated()
+                if attempt and origin is not None:
+                    with self._revision_lock:
+                        current = self.revision_guard.last_applied
+                        legacy = self._recovery_window is None
+                        if legacy != (original_window is None) or (
+                            legacy and (not current or origin.document_id != current.document_id)
+                        ):
+                            raise YukioriCommandError(
+                                ERROR_SNAPSHOT_RESYNC_REQUIRED,
+                                "Cannot verify the original retry window or document on a legacy connection.",
+                            )
+                    body["retryDocumentId"] = origin.document_id
+                    if original_window is not None:
+                        body["retryWindow"] = original_window
                 resp = self._send_request(
-                    OP_COMMAND_SUBMIT,
-                    body,
-                    expected_conn_id=attempt_conn_id,
+                    OP_COMMAND_SUBMIT, body, expected_conn_id=attempt_conn_id, on_response_sync=observe_response
                 )
-                receipt = _parse_receipt(resp)
-                if receipt.succeeded and receipt.document_id is not None and receipt.revision is not None:
-                    self._update_revision_guard(
-                        ProjectRevision(receipt.document_id, receipt.revision),
-                        is_switch_document=(command_name == "scene.new"),
-                    )
-                return receipt
+                return _parse_receipt(resp)
             except YukioriTransportError as exc:
                 if (
                     exc.retryable
@@ -448,6 +486,8 @@ class YukioriCommandClient:
                 )
             sub_id = str(resp_body["subscriptionId"])
             replayed = tuple(_parse_event(e) for e in resp_body.get("replayedEvents", ()))
+            for evt in replayed:
+                self._observe_event(conn_id, evt)
             sub = EventSubscription(
                 self,
                 sub_id,
@@ -483,8 +523,15 @@ class YukioriCommandClient:
         return created_sub[0]
 
     def ping(self) -> PingResponse:
-        self._ensure_authenticated()
-        resp = self._send_request(OP_PING, {})
+        conn_id = self._ensure_authenticated()
+
+        def observe_ping(frame: dict[str, Any], epoch: int) -> None:
+            if frame.get("ok"):
+                head = frame["body"]
+                self._observe_head(epoch, ProjectRevision(head["documentId"], head["revision"]),
+                                   head["latestEventSequence"], True)
+
+        resp = self._send_request(OP_PING, {}, expected_conn_id=conn_id, on_response_sync=observe_ping)
         return PingResponse(
             server_time_utc=str(resp["serverTimeUtc"]),
             document_id=str(resp["documentId"]),
@@ -1103,9 +1150,12 @@ class YukioriCommandClient:
                         "IPC transport closed during handshake.",
                         retryable=True,
                     )
+                with self._revision_lock:
+                    self._head_conn_id = conn_id
+                    self._head_sequence = info.latest_event_sequence
+                    self._recovery_window = resp.get("recoveryWindow")
+                    self.revision_guard.reset_for_document(info.document_id, info.revision)
                 self._session_info = info
-            with self._revision_lock:
-                self.revision_guard.reset_for_document(info.document_id, info.revision)
             return info
         except Exception as exc:
             self._teardown_connection_locked(
@@ -1377,11 +1427,8 @@ class YukioriCommandClient:
                 sub = self._subscriptions.get(sub_id)
             if kind == EVENT_KIND_EVENT and isinstance(frame.get("event"), dict):
                 evt = _parse_event(frame["event"])
-                self._update_revision_guard(
-                    ProjectRevision(evt.document_id, evt.revision),
-                    is_switch_document=(evt.mutation_kind == "SwitchDocument"),
-                )
                 if sub is not None:
+                    self._observe_event(conn_id, evt)
                     sub._push_event(evt)
             elif kind == EVENT_KIND_RESYNC_REQUIRED and sub is not None:
                 sub._push_resync(
@@ -1390,12 +1437,30 @@ class YukioriCommandClient:
                     frame.get("oldestRetainedSequence"),
                 )
 
-    def _update_revision_guard(self, revision: ProjectRevision, *, is_switch_document: bool) -> None:
+    def _observe_event(self, conn_id: int, evt: CommandEvent) -> None:
+        self._observe_head(conn_id, ProjectRevision(evt.document_id, evt.revision),
+                           evt.sequence, evt.mutation_kind == "SwitchDocument", is_event=True)
+
+    def _observe_head(
+        self, conn_id: int, revision: ProjectRevision, sequence: int | None, can_switch: bool,
+        recovery_window: str | None = None, *, is_event: bool = False,
+    ) -> None:
         with self._revision_lock:
-            if is_switch_document or self.revision_guard.last_applied is None:
+            if conn_id != self._head_conn_id or (sequence is not None and sequence < self._head_sequence):
+                return
+            if is_event and sequence == self._head_sequence:
+                return
+            current = self.revision_guard.last_applied
+            if current and current.document_id == revision.document_id:
+                self.revision_guard.try_accept(revision, allow_equal_revision=True)
+            elif can_switch:
                 self.revision_guard.reset_for_document(revision.document_id, revision.revision)
             else:
-                self.revision_guard.try_accept(revision, allow_equal_revision=True)
+                return
+            if sequence is not None:
+                self._head_sequence = sequence
+            if recovery_window is not None:
+                self._recovery_window = recovery_window
 
     def _fail_pending_for_conn(self, conn_id: int, reason: Exception) -> None:
         with self._state_lock:

@@ -431,6 +431,86 @@ class ProtocolAndClientTests(unittest.TestCase):
         finally:
             server.close()
 
+    def test_replayed_new_does_not_replace_newer_heads(self) -> None:
+        server = _InMemoryMockIpcServer(token="fixture", granted_scopes=("scene.write",))
+        self.addCleanup(server.close)
+        with YukioriCommandClient(server.connect_client()) as client:
+            client.connect("fixture")
+            # Frozen B@0 is still available after editing B or switching to C.
+            old = dict(protocolVersion=PROTOCOL_VERSION, commandId="new", succeeded=True,
+                       documentId="B", revision=0, completedAtUtc="2026-12-19T00:00:00Z")
+            for seq, doc, rev in ((2, "B", 1), (3, "C", 0)):
+                server.receipts["new"] = dict(old, currentHead=dict(
+                    documentId=doc, revision=rev, latestEventSequence=seq, recoveryWindow="window"))
+                reply = client.new_scene(command_id="new")
+                self.assertTrue(reply.replayed_from_ledger)
+                self.assertEqual(("B", 0), (reply.document_id, reply.revision))
+                self.assertEqual(ProjectRevision(doc, rev), client.revision_guard.last_applied)
+                server.receipts["new"] = old
+                client.new_scene(command_id="new")
+                self.assertEqual(ProjectRevision(doc, rev), client.revision_guard.last_applied)
+            self.assertEqual([], server.executed_commands)
+
+    def test_reconnect_retains_original_target_and_window(self) -> None:
+        pairs = [_create_in_memory_pair() for _ in range(2)]
+        transports = iter(pair[0] for pair in pairs)
+        requests = []
+
+        def serve() -> None:
+            for index, (_, peer) in enumerate(pairs):
+                hello = decode_ndjson_frame(peer.read_line() or b"")
+                _InMemoryMockIpcServer._send_ok(peer, hello["id"], dict(
+                    protocolVersion=PROTOCOL_VERSION, callerId="client", sessionId=str(index),
+                    grantedScopes=["scene.write"], documentId=("A", "B")[index],
+                    revision=0, latestEventSequence=index, recoveryWindow=("before", "after")[index]))
+                req = decode_ndjson_frame(peer.read_line() or b"")
+                requests.append(req["body"])
+                if index == 0:
+                    peer.close()
+                    continue
+                _InMemoryMockIpcServer._send_ok(peer, req["id"], dict(
+                    protocolVersion=PROTOCOL_VERSION, commandId="lost", succeeded=False,
+                    documentId="B", revision=0, error=dict(code=ERROR_REVISION_CONFLICT, message="wrong target")))
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            with YukioriCommandClient(transport_factory=lambda: next(transports),
+                                      max_idempotent_retry_attempts=1) as client:
+                client.connect("fixture")
+                receipt = client.new_scene(command_id="lost")
+                self.assertFalse(receipt.succeeded)
+                self.assertEqual(ERROR_REVISION_CONFLICT, receipt.error.code)
+                self.assertEqual(ProjectRevision("B", 0), client.revision_guard.last_applied)
+            self.assertEqual(["lost", "lost"], [r["commandId"] for r in requests])
+            self.assertEqual("A", requests[1]["retryDocumentId"])
+            self.assertEqual("before", requests[1]["retryWindow"])
+        finally:
+            for _, peer in pairs:
+                peer.close()
+            thread.join(timeout=2)
+
+    def test_local_queue_overflow_requires_resync(self) -> None:
+        server = _InMemoryMockIpcServer(token="fixture", granted_scopes=("scene.read",))
+        self.addCleanup(server.close)
+        with YukioriCommandClient(server.connect_client(), event_buffer_capacity=1) as client:
+            client.connect("fixture")
+            with client.subscribe_events() as sub:
+                for seq, mutation in ((1, "SwitchDocument"), (2, "Apply")):
+                    server.push_raw_event_frame(dict(
+                        type=FRAME_TYPE_EVENT, subscriptionId=sub.subscription_id, kind=EVENT_KIND_EVENT,
+                        event=dict(sequence=seq, commandId=str(seq), commandName="scene.new" if seq == 1 else "character.add",
+                                   documentId="B", revision=seq-1, mutationKind=mutation,
+                                   payload={}, occurredAtUtc="2026-12-19T00:00:00Z")))
+                client.ping()  # read-loop barrier after both pushes
+                sub.close()  # the final resync must remain readable after shutdown
+                note = sub.get(timeout=2)
+                self.assertTrue(note.is_resync_required)
+                self.assertEqual(2, note.latest_sequence)
+                self.assertIsNone(note.event)
+                self.assertIsNone(sub.get(timeout=2))
+                self.assertEqual(ProjectRevision("B", 1), client.revision_guard.last_applied)
+
     def test_idempotent_retry_reuses_same_command_id_and_executes_once(self) -> None:
         server = _InMemoryMockIpcServer(
             token="retry-token",
