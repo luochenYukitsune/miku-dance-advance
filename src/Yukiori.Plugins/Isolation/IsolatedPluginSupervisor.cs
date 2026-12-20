@@ -498,7 +498,6 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         int? workerPid = faultedSession.WorkerProcessId;
         string stderr = faultedSession.GetStderrText();
 
-        bool applied = false;
         lock (_stateSync)
         {
             // Ignore late fault callbacks from superseded or already stopped sessions.
@@ -512,21 +511,24 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
             _activationOrder.Remove(entry);
             _registry.Remove(entry.Id);
             PublishLocked();
-            applied = true;
         }
 
-        if (applied)
+        try
         {
             OnPluginsChanged();
             if (!Volatile.Read(ref _disposed))
                 PluginFaulted?.Invoke(this, new IsolatedPluginFaultEventArgs(entry.Id, workerPid, exitCode, diagnostic, stderr));
         }
-
-        _ = Task.Run(async () =>
+        finally
         {
-            try { await faultedSession.DisposeAsync().ConfigureAwait(false); }
-            catch { }
-        });
+            // The detached session has no other owner, even when a subscriber throws.
+            // Its read loop may be invoking this callback, so never wait for it here.
+            _ = Task.Run(async () =>
+            {
+                try { await faultedSession.DisposeAsync().ConfigureAwait(false); }
+                catch { }
+            });
+        }
     }
 
     private void ValidateCompatibility(Entry entry) =>

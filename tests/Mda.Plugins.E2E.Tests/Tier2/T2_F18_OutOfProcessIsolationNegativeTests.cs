@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using Mda.Plugins.E2E.Tests.Harness;
 using Yukiori.Plugins;
@@ -181,7 +182,16 @@ public sealed class T2_F18_OutOfProcessIsolationNegativeTests
     }
 
     [Fact(Timeout = 60_000)]
-    public async Task T2_F18_03_CommandTimeoutKillsWorkerProcessTreeAndWithdrawsProxies()
+    public Task T2_F18_03_CommandTimeoutKillsWorkerProcessTreeAndWithdrawsProxies() =>
+        VerifyCommandTimeoutAsync(null);
+
+    [Theory(Timeout = 60_000)]
+    [InlineData(nameof(IsolatedPluginSupervisor.PluginFaulted))]
+    [InlineData(nameof(IsolatedPluginSupervisor.PluginsChanged))]
+    public Task T2_F18_03_CommandTimeoutDisposesDetachedSessionWhenObserverThrows(string observer) =>
+        VerifyCommandTimeoutAsync(observer);
+
+    private static async Task VerifyCommandTimeoutAsync(string? throwingObserver)
     {
         using var scope = new E2ETempScope();
         string pluginsRoot = scope.Subdir("plugins");
@@ -244,12 +254,40 @@ public sealed class T2_F18_OutOfProcessIsolationNegativeTests
         int workerPid = Assert.NotNull(supervisor.GetWorkerProcessId("e2e.oop.hangcmd"));
         var proxy = Assert.Single(supervisor.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands)).Value;
 
+        // Once failed, the supervisor deliberately exposes no session. Keep the actual
+        // worker session through its proxy so a detached but undisposed session is observable.
+        var sessionField = Assert.Single(proxy.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic),
+            field => field.FieldType == typeof(IsolatedPluginSession));
+        var session = Assert.IsType<IsolatedPluginSession>(sessionField.GetValue(proxy));
+        Assert.Equal(IsolatedPluginSessionState.Running, session.State);
+        int throws = 0;
+        void FailObserver()
+        {
+            Interlocked.Increment(ref throws);
+            throw new InvalidOperationException("Fault observer failed.");
+        }
+
+        if (throwingObserver == nameof(IsolatedPluginSupervisor.PluginFaulted))
+            supervisor.PluginFaulted += (_, _) => FailObserver();
+        if (throwingObserver == nameof(IsolatedPluginSupervisor.PluginsChanged))
+            supervisor.PluginsChanged += (_, _) =>
+            {
+                if (supervisor.Plugins.Single().State == PluginState.Failed)
+                    FailObserver();
+            };
+
         await Assert.ThrowsAsync<TimeoutException>(() =>
             proxy.ExecuteAsync(new PluginCommandContext("en", WorkspaceSelectionSummary.Empty, null), Token).AsTask());
 
         Assert.Empty(supervisor.Extensions.GetExtensions<IPluginCommand>(PluginCapabilities.EditorCommands));
         Assert.Equal(PluginState.Failed, Assert.Single(supervisor.Plugins).State);
         await AssertProcessExitedAsync(workerPid, TimeSpan.FromSeconds(5));
+        Assert.Equal(throwingObserver is null ? 0 : 1, Volatile.Read(ref throws));
+        Assert.Null(supervisor.GetSessionState("e2e.oop.hangcmd"));
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (session.State != IsolatedPluginSessionState.Disposed && DateTime.UtcNow < deadline)
+            await Task.Delay(25, Token);
+        Assert.Equal(IsolatedPluginSessionState.Disposed, session.State);
     }
 
     [Fact(Timeout = 60_000)]

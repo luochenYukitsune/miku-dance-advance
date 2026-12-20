@@ -166,21 +166,27 @@ public static class CommandNdjsonFraming
     /// </summary>
     public static byte[] SerializeFrame<T>(T frame, int maxFrameBytes = CommandTransportProtocol.DefaultMaxFrameBytes)
     {
+        if (!TrySerializeFrame(frame, maxFrameBytes, out byte[] bytes))
+            throw new InvalidOperationException(
+                $"Serialized NDJSON frame ({bytes.Length} bytes) exceeds maximum allowed size ({maxFrameBytes} bytes).");
+
+        return bytes;
+    }
+
+    internal static bool TrySerializeFrame<T>(T frame, int maxFrameBytes, out byte[] bytes)
+    {
         ArgumentNullException.ThrowIfNull(frame);
         if (maxFrameBytes < 2)
             throw new ArgumentOutOfRangeException(nameof(maxFrameBytes), maxFrameBytes, "MaxFrameBytes must be at least 2.");
 
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(frame, CommandTransportProtocol.SerializerOptions);
+        bytes = JsonSerializer.SerializeToUtf8Bytes(frame, CommandTransportProtocol.SerializerOptions);
         if (bytes.Length > maxFrameBytes)
-        {
-            throw new InvalidOperationException(
-                $"Serialized NDJSON frame ({bytes.Length} bytes) exceeds maximum allowed size ({maxFrameBytes} bytes).");
-        }
+            return false;
 
         if (!TryValidateSingleLineUtf8(bytes, out string? error))
             throw new InvalidOperationException($"Serialized frame failed single-line NDJSON validation: {error}");
 
-        return bytes;
+        return true;
     }
 
     /// <summary>

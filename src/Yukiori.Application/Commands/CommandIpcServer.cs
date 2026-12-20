@@ -632,8 +632,7 @@ public sealed class CommandIpcServer : IAsyncDisposable
                         RecoveryWindow = current.RecoveryWindow
                     };
 
-                    await SendSuccessAsync(request.Id, helloResponse, _forceCancelCts.Token).ConfigureAwait(false);
-                    return true;
+                    return await SendSuccessAsync(request.Id, helloResponse, _forceCancelCts.Token).ConfigureAwait(false);
                 }
 
                 return false;
@@ -838,6 +837,15 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 RetryDocumentId = submit.RetryDocumentId
             };
 
+            // Even a very long request id must leave room for a correlated post-commit error.
+            if (!CommandNdjsonFraming.TrySerializeFrame(
+                OversizedResponse(request.Id, receipt: true), _server._options.MaxFrameBytes, out _))
+            {
+                await SendErrorAsync(request.Id, new CommandWireError(
+                    CommandWireErrorCodes.InvalidEnvelope, "Shorten request id."), commandCt).ConfigureAwait(false);
+                return;
+            }
+
             CommandResultEnvelope result;
             var ledger = _server._coordinator.Ledger;
             if (submit.RetryWindow is not null)
@@ -964,21 +972,46 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 : _server._options.MaxReplayCount;
 
             CommandEventReplayResult replay = _server._coordinator.EventStream.ReadSince(req.LastSeenSequence);
-            int takeCount = Math.Min(replay.Events.Count, maxCount);
-            var dtos = new CommandWireEventDto[takeCount];
-            for (int i = 0; i < takeCount; i++)
-                dtos[i] = CommandWireEventDto.FromEvent(replay.Events[i]);
-
-            bool hasMore = replay.Events.Count > takeCount;
             var response = new CommandWireReplayResponse(
-                replay.RequiresSnapshotResync,
-                replay.LatestSequence,
-                replay.OldestRetainedSequence,
-                dtos,
-                hasMore,
-                replay.Error is null ? null : CommandWireErrorCodes.FromCommandError(replay.Error));
+                replay.RequiresSnapshotResync, replay.LatestSequence, replay.OldestRetainedSequence, [],
+                Error: replay.Error is null ? null : CommandWireErrorCodes.FromCommandError(replay.Error));
+
+            if (replay.Events.Count > 0)
+            {
+                var page = FitEvents(request.Id, response, replay.Events, maxCount);
+                response = page.Count == 0
+                    ? response with
+                    {
+                        SnapshotResyncRequired = true,
+                        Error = new CommandWireError(CommandWireErrorCodes.SnapshotResyncRequired,
+                            "Event exceeds frame limit. Read a snapshot.")
+                    }
+                    : response with { Events = page, HasMore = page.Count < replay.Events.Count };
+            }
 
             await SendSuccessAsync(request.Id, response, ct).ConfigureAwait(false);
+        }
+
+        // Budget the actual UTF-8 envelope (including the request id) and comma-separated
+        // elements. Stop at the first gap instead of materializing the whole replay ring.
+        private List<CommandWireEventDto> FitEvents<T>(
+            string requestId, T emptyResponse, IReadOnlyList<CommandEvent> events, int maxCount)
+        {
+            int remaining = _server._options.MaxFrameBytes - JsonSerializer.SerializeToUtf8Bytes(
+                SuccessFrame(requestId, emptyResponse), CommandTransportProtocol.SerializerOptions).Length;
+            // The empty replay envelope reserves the longer "hasMore":false spelling.
+            var page = new List<CommandWireEventDto>();
+            int count = Math.Min(events.Count, maxCount);
+            for (int i = 0; i < count; i++)
+            {
+                var dto = CommandWireEventDto.FromEvent(events[i]);
+                int size = JsonSerializer.SerializeToUtf8Bytes(dto, CommandTransportProtocol.SerializerOptions).Length;
+                remaining -= size + (i == 0 ? 0 : 1);
+                if (remaining < 0)
+                    break;
+                page.Add(dto);
+            }
+            return page;
         }
 
         private async Task HandleEventsSubscribeAsync(CommandWireRequestFrame request, CancellationToken ct)
@@ -1032,28 +1065,22 @@ public sealed class CommandIpcServer : IAsyncDisposable
 
             // Subscribe BEFORE reading replay buffer so events emitted during replay are buffered
             // and deduplicated monotonically by sequence number without any gap.
-            IDisposable streamHandle = _server._coordinator.EventStream.Subscribe(worker.EnqueueFromStream);
-            worker.AttachStreamHandle(streamHandle);
+            var stream = _server._coordinator.EventStream;
+            worker.AttachStreamHandle(stream.Subscribe(worker.EnqueueFromStream));
 
-            CommandEventReplayResult? replay = null;
-            long dedupFloorSequence;
-            CommandWireEventDto[] replayedDtos;
-
-            if (req.LastSeenSequence.HasValue)
+            var replay = req.LastSeenSequence is long since ? stream.ReadSince(since) : null;
+            long baseline = replay?.LatestSequence ?? stream.LatestSequence;
+            var response = new CommandWireSubscribeResponse(
+                subscriptionId, replay?.RequiresSnapshotResync ?? false, baseline,
+                replay?.OldestRetainedSequence ?? stream.OldestRetainedSequence, []);
+            if (replay is { Events.Count: > 0 })
             {
-                replay = _server._coordinator.EventStream.ReadSince(req.LastSeenSequence.Value);
-                replayedDtos = new CommandWireEventDto[replay.Events.Count];
-                for (int i = 0; i < replay.Events.Count; i++)
-                    replayedDtos[i] = CommandWireEventDto.FromEvent(replay.Events[i]);
-
-                dedupFloorSequence = replay.Events.Count > 0
-                    ? replay.Events[^1].Sequence
-                    : replay.LatestSequence;
-            }
-            else
-            {
-                dedupFloorSequence = _server._coordinator.EventStream.LatestSequence;
-                replayedDtos = [];
+                // Subscribe has no continuation cursor. A partial replay would silently
+                // lose events between the page and the live delivery baseline.
+                var page = FitEvents(request.Id, response, replay.Events, replay.Events.Count);
+                response = page.Count == replay.Events.Count
+                    ? response with { ReplayedEvents = page }
+                    : response with { SnapshotResyncRequired = true };
             }
 
             if (!_subscriptions.TryAdd(subscriptionId, worker))
@@ -1068,17 +1095,11 @@ public sealed class CommandIpcServer : IAsyncDisposable
 
             _server.IncrementActiveSubscriptions();
 
-            var response = new CommandWireSubscribeResponse(
-                subscriptionId,
-                replay?.RequiresSnapshotResync ?? false,
-                replay?.LatestSequence ?? _server._coordinator.EventStream.LatestSequence,
-                replay?.OldestRetainedSequence ?? _server._coordinator.EventStream.OldestRetainedSequence,
-                replayedDtos);
-
-            // Send the subscribe response BEFORE starting the live pusher so the client learns the
-            // subscriptionId and replay baseline before any live event push frames arrive.
-            await SendSuccessAsync(request.Id, response, ct).ConfigureAwait(false);
-            worker.StartPushing(dedupFloorSequence);
+            // Never push or retain a subscription the peer could not learn about.
+            if (await SendSuccessAsync(request.Id, response, ct).ConfigureAwait(false))
+                worker.StartPushing(baseline);
+            else
+                await RemoveSubscriptionAsync(subscriptionId).ConfigureAwait(false);
         }
 
         private async Task HandleEventsUnsubscribeAsync(CommandWireRequestFrame request, CancellationToken ct)
@@ -1093,14 +1114,7 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 return;
             }
 
-            bool removed = false;
-            if (_subscriptions.TryRemove(req.SubscriptionId, out SubscriptionWorker? worker))
-            {
-                removed = true;
-                await worker.DisposeAsync().ConfigureAwait(false);
-                _server.DecrementActiveSubscriptions();
-            }
-
+            bool removed = await RemoveSubscriptionAsync(req.SubscriptionId).ConfigureAwait(false);
             await SendSuccessAsync(request.Id, new CommandWireUnsubscribeResponse(req.SubscriptionId, removed), ct).ConfigureAwait(false);
         }
 
@@ -1269,38 +1283,46 @@ public sealed class CommandIpcServer : IAsyncDisposable
             }
         }
 
-        private async Task SendSuccessAsync<T>(string requestId, T body, CancellationToken ct)
+        private static CommandWireResponseFrame SuccessFrame<T>(string requestId, T body) =>
+            new(CommandWireFrameTypes.Response, requestId, Ok: true,
+                Body: JsonSerializer.SerializeToElement(body, CommandTransportProtocol.SerializerOptions));
+
+        private static CommandWireResponseFrame OversizedResponse(string requestId, bool receipt) =>
+            new(CommandWireFrameTypes.Response, requestId, Ok: false,
+                Error: new CommandWireError(CommandWireErrorCodes.FrameTooLarge, receipt
+                    ? "Receipt too large. Command may have executed. Check state. Do not retry."
+                    : "Response exceeds frame limit."));
+
+        private async Task<bool> SendSuccessAsync<T>(string requestId, T body, CancellationToken ct)
         {
-            JsonElement bodyElement = JsonSerializer.SerializeToElement(body, CommandTransportProtocol.SerializerOptions);
-            var frame = new CommandWireResponseFrame(
-                CommandWireFrameTypes.Response,
-                requestId,
-                Ok: true,
-                Body: bodyElement,
-                Error: null);
-            await WriteWireFrameAsync(frame, ct).ConfigureAwait(false);
+            if (await TryWriteWireFrameAsync(SuccessFrame(requestId, body), ct).ConfigureAwait(false))
+                return true;
+
+            bool receipt = body is CommandWireReceiptDto or CommandWireReceiptResponse;
+            await SendSizeErrorAsync(requestId, receipt, ct).ConfigureAwait(false);
+            return false;
         }
 
         private async Task SendErrorAsync(string requestId, CommandWireError error, CancellationToken ct)
         {
-            var frame = new CommandWireResponseFrame(
-                CommandWireFrameTypes.Response,
-                requestId,
-                Ok: false,
-                Body: null,
-                Error: error);
-            await WriteWireFrameAsync(frame, ct).ConfigureAwait(false);
+            var frame = new CommandWireResponseFrame(CommandWireFrameTypes.Response, requestId, Ok: false, Error: error);
+            if (!await TryWriteWireFrameAsync(frame, ct).ConfigureAwait(false))
+                await SendSizeErrorAsync(requestId, receipt: false, ct).ConfigureAwait(false);
         }
 
-        internal async ValueTask SendEventFrameAsync(CommandWireEventFrame frame, CancellationToken ct)
+        private async Task SendSizeErrorAsync(string requestId, bool receipt, CancellationToken ct)
         {
-            await WriteWireFrameAsync(frame, ct).ConfigureAwait(false);
+            if (!await TryWriteWireFrameAsync(OversizedResponse(requestId, receipt), ct).ConfigureAwait(false))
+                throw new IOException("Request id leaves no room for a correlated response.");
         }
 
-        private async Task WriteWireFrameAsync<T>(T frame, CancellationToken ct)
+        internal async ValueTask<bool> TryWriteWireFrameAsync<T>(T frame, CancellationToken ct)
         {
-            byte[] bytes = CommandNdjsonFraming.SerializeFrame(frame, _server._options.MaxFrameBytes);
-            await _channel.WriteFrameAsync(bytes, _server._options.MaxFrameBytes, ct).ConfigureAwait(false);
+            int limit = _server._options.MaxFrameBytes;
+            if (!CommandNdjsonFraming.TrySerializeFrame(frame, limit, out byte[] bytes))
+                return false;
+            await _channel.WriteFrameAsync(bytes, limit, ct).ConfigureAwait(false);
+            return true;
         }
 
         private void CancelAllSubscriptionsNonBlocking()
@@ -1309,16 +1331,20 @@ public sealed class CommandIpcServer : IAsyncDisposable
                 worker.RequestStopNonBlocking();
         }
 
+        private async Task<bool> RemoveSubscriptionAsync(string id)
+        {
+            if (!_subscriptions.TryRemove(id, out var worker))
+                return false;
+
+            await worker.DisposeAsync().ConfigureAwait(false);
+            _server.DecrementActiveSubscriptions();
+            return true;
+        }
+
         private async Task DisposeAllSubscriptionsAsync()
         {
             foreach (string id in _subscriptions.Keys.ToArray())
-            {
-                if (_subscriptions.TryRemove(id, out SubscriptionWorker? worker))
-                {
-                    await worker.DisposeAsync().ConfigureAwait(false);
-                    _server.DecrementActiveSubscriptions();
-                }
-            }
+                await RemoveSubscriptionAsync(id).ConfigureAwait(false);
         }
     }
 
@@ -1418,6 +1444,22 @@ public sealed class CommandIpcServer : IAsyncDisposable
             }
         }
 
+        private async Task SendResyncAsync(long sequence, string reason)
+        {
+            var frame = new CommandWireEventFrame(
+                CommandWireFrameTypes.Event, _subscriptionId, CommandWireEventKinds.ResyncRequired,
+                ResyncReason: reason, LatestSequence: sequence,
+                OldestRetainedSequence: _server._coordinator.EventStream.OldestRetainedSequence);
+            // Never continue silently past a gap if even its compact marker cannot be delivered.
+            if (!await _session.TryWriteWireFrameAsync(frame, _stopCts.Token).ConfigureAwait(false))
+            {
+                _session.BeginGracefulDrain();
+                return;
+            }
+
+            _server.RecordResyncNotification();
+        }
+
         private async Task PumpLoopAsync(long lastDeliveredSequence)
         {
             try
@@ -1454,18 +1496,8 @@ public sealed class CommandIpcServer : IAsyncDisposable
 
                         if (sendResync)
                         {
-                            _server.RecordResyncNotification();
                             long latest = _server._coordinator.EventStream.LatestSequence;
-                            long oldest = _server._coordinator.EventStream.OldestRetainedSequence;
-                            var resyncFrame = new CommandWireEventFrame(
-                                CommandWireFrameTypes.Event,
-                                _subscriptionId,
-                                CommandWireEventKinds.ResyncRequired,
-                                Event: null,
-                                ResyncReason: $"Subscriber queue capacity ({_capacity}) overflowed; client must resynchronize from a snapshot or replay.",
-                                LatestSequence: latest,
-                                OldestRetainedSequence: oldest);
-                            await _session.SendEventFrameAsync(resyncFrame, _stopCts.Token).ConfigureAwait(false);
+                            await SendResyncAsync(latest, "Subscriber queue overflow.").ConfigureAwait(false);
                             lastDeliveredSequence = Math.Max(lastDeliveredSequence, latest);
                             continue;
                         }
@@ -1477,7 +1509,11 @@ public sealed class CommandIpcServer : IAsyncDisposable
                                 _subscriptionId,
                                 CommandWireEventKinds.Event,
                                 Event: CommandWireEventDto.FromEvent(nextEvent));
-                            await _session.SendEventFrameAsync(eventFrame, _stopCts.Token).ConfigureAwait(false);
+                            if (!await _session.TryWriteWireFrameAsync(eventFrame, _stopCts.Token).ConfigureAwait(false))
+                            {
+                                // Only this sequence is missing. Do not skip later queued events.
+                                await SendResyncAsync(nextEvent.Sequence, "Event exceeds frame limit.").ConfigureAwait(false);
+                            }
                             lastDeliveredSequence = nextEvent.Sequence;
                         }
                     }
