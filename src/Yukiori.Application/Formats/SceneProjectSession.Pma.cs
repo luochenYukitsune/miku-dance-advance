@@ -13,6 +13,7 @@ public sealed partial class SceneProjectSession
 {
     internal PmaRetainedState? PmaRetention { get; set; }
     internal Guid? PmaProjectIdentity { get; set; }
+    internal PmaSaveTargets PmaTargets { get; } = new();
     internal SceneAnimationSession.SaveSnapshot PmaSnapshot() { RequireIdle(); return animation.CaptureSaveSnapshot(); }
     internal PmmDocument PmaExportRaw(PmmSessionExportOptions? options) { RequireIdle(); return PmmSessionExporter.Export(animation, ProjectPmmOutput(options)); }
     private PmmSessionExportOptions ProjectPmmOutput(PmmSessionExportOptions? options)

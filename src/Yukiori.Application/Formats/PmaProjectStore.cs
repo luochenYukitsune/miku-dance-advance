@@ -137,7 +137,7 @@ public static partial class PmaProjectStore
             options.AccessoryPersistence?.ValidateSelected(extensions, additionalResources, captured.Retained, selection, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             Guid projectId = captured.ProjectIdentity ?? captured.Retained?.ProjectId ?? Guid.NewGuid();
-            var snapshot = new PmaSaveSnapshot(new(captured, frozenOptions, additionalResources, extensions, projectId, lease, kind));
+            var snapshot = new PmaSaveSnapshot(new(captured, frozenOptions, additionalResources, extensions, projectId, lease, kind, project.PmaTargets));
             // Establish the session identity on its owner. Background saves never touch the live session,
             // and successive recovery captures of an unnamed project still share one stable identity.
             project.PmaProjectIdentity = projectId;
@@ -150,7 +150,7 @@ public static partial class PmaProjectStore
         }
     }
 
-    internal static void SaveSnapshot(string path, PmaSaveData captured, CancellationToken cancellationToken)
+    internal static void SaveSnapshot(string path, PmaSaveData captured, CancellationToken cancellationToken, bool newCopy)
     {
         var project = captured.Project;
         var options = captured.Options;
@@ -160,6 +160,10 @@ public static partial class PmaProjectStore
             throw new IOException("Choose a new file to preserve the original legacy project.");
         if (!Directory.Exists(parent)) throw new DirectoryNotFoundException(parent);
         cancellationToken.ThrowIfCancellationRequested();
+        var target = newCopy ? new SaveConcurrencyGuard() : captured.Targets.ForDestination(destination, cancellationToken);
+        SaveTargetToken expected = newCopy || (project.Retained?.UpgradeSource is not null && !options.AllowReplacingUpgradeCopy)
+            ? SaveTargetToken.ForNewFile(destination)
+            : target.CurrentToken!;
         string stage = FreshDirectory(options.CacheDirectory);
         string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         Exception? failure = null;
@@ -207,7 +211,8 @@ public static partial class PmaProjectStore
             ValidateProjectReferences(stage, manifest, options.ValidationOptions);
             WriteArchive(temporary, manifest, sources, options.ValidationOptions, captured.Kind, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporary, destination, overwrite: project.Retained?.UpgradeSource is null || options.AllowReplacingUpgradeCopy);
+            target.ExecuteGuardedSave(destination, SaveOperationKind.Save,
+                context => context.PublishFile(temporary, cancellationToken), expected, cancellationToken: cancellationToken);
             committed = true;
         }
         catch (Exception exception) { failure = exception; throw; }
@@ -386,12 +391,11 @@ public static partial class PmaProjectStore
                 .Select(f => new PmaAdditionalResource(f.Path, f.Length, f.Sha256)).ToArray());
             // The v1 envelope is common to old and current scenes. Validation requires an
             // exact schema match from v10 onward. Earlier declarations may be upper bounds.
-            PmaUpgradeSource? upgrade = null;
-            if (manifest.ProjectSchema < SceneAnimationProjectStore.DefaultRigidBackendVersion)
-            {
-                input.Position = 0;
-                upgrade = new(input.Name, Hash(input, cancellationToken, input.Length));
-            }
+            input.Position = 0;
+            string packageHash = Hash(input, cancellationToken, input.Length);
+            var loadedToken = new SaveTargetToken(input.Name, input.Length, packageHash, File.GetLastWriteTimeUtc(input.SafeFileHandle));
+            PmaUpgradeSource? upgrade = manifest.ProjectSchema < SceneAnimationProjectStore.DefaultRigidBackendVersion
+                ? new(input.Name, packageHash) : null;
             var retained = new PmaRetainedState(manifest.ProjectId, stage, manifest.Models,
                 manifest.OptionalExtensions.ToDictionary(p => p.Key, p => p.Value.Clone(), StringComparer.Ordinal),
                 resourceReader, inventory, upgrade);
@@ -440,6 +444,7 @@ public static partial class PmaProjectStore
             if (options.ModelAssetTransform is not null && transformed != expectedModels.Length)
                 throw new InvalidDataException("PMA model loader did not visit every validated instance.");
             session.PmaRetention = retained;
+            session.PmaTargets.TrackLoaded(loadedToken);
             session.AdoptPmaRenderingStyles(manifest.OptionalExtensions.TryGetValue(SceneRenderingStyles.ExtensionName, out var styles)
                 ? PmaRenderingStyleState.Parse(styles, manifest.Models.Select(m => m.ObjectId).ToHashSet()) : PmaRenderingStyleState.Default);
             return new(session, retained, manifest.Format);
