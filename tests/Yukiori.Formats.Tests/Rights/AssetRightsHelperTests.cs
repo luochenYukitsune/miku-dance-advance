@@ -442,6 +442,21 @@ public sealed class AssetRightsHelperTests
     }
 
     [Fact]
+    public void SanitizationPreservesPlainFallbackKeysAndRejectsPathFallbacks()
+    {
+        var input = new RightsAnalysisInput(
+            AssetKey: "", AssetKind: RightsAssetKind.Other, DisplayName: "credits");
+        Assert.Equal("asset-001", RightsRuleAnalyzer.Analyze(input).AssetKey);
+        Assert.Equal("custom-123", RightsRuleAnalyzer.Analyze(input, "custom-123").AssetKey);
+        Assert.Equal("asset-000", RightsRuleAnalyzer.Analyze(input, "folder/item").AssetKey);
+        Assert.Equal("asset-000", RightsRuleAnalyzer.Analyze(input, @"folder\item").AssetKey);
+        Assert.False(RightsTextSanitizer.ContainsLocalPathLeak("sha256:sample"));
+        Assert.True(RightsTextSanitizer.ContainsLocalPathLeak("file://example.invalid/item"));
+        Assert.True(RightsTextSanitizer.ContainsLocalPathLeak(@"\\example.invalid\share\item"));
+        Assert.Equal("fallback", RightsTextSanitizer.SanitizeDisplayName("folder/..", "fallback"));
+    }
+
+    [Fact]
     public void AdversarialLargeInput_CompletesWithinLinearBudgetAndEmitsTruncationNotice()
     {
         var sb = new StringBuilder(320_000);

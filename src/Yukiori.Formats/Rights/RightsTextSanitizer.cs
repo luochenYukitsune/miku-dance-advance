@@ -88,7 +88,9 @@ public static class RightsTextSanitizer
         string cleaned = StripControlAndBidi(raw, preserveLineBreaks: false).Trim();
         if (cleaned.Length == 0) return safeFallback;
 
-        if (FileUriRegex.IsMatch(cleaned))
+        bool? fileUri = TryMatch(FileUriRegex, cleaned);
+        if (fileUri is null) return safeFallback;
+        if (fileUri.Value)
         {
             cleaned = ExtractFileUriLeaf(cleaned);
         }
@@ -106,7 +108,7 @@ public static class RightsTextSanitizer
         cleaned = CollapseInlineWhitespace(cleaned);
         if (cleaned.Length == 0 ||
             cleaned is "." or ".." ||
-            BareDriveTokenRegex.IsMatch(cleaned) ||
+            TryMatch(BareDriveTokenRegex, cleaned) is not false ||
             ContainsLocalPathLeak(cleaned))
         {
             return safeFallback;
@@ -124,7 +126,7 @@ public static class RightsTextSanitizer
         string cleaned = CollapseInlineWhitespace(StripControlAndBidi(raw, preserveLineBreaks: false));
         if (cleaned.Length == 0) return safeFallback;
 
-        if (cleaned.IndexOfAny(['\\', '/']) >= 0 || ContainsLocalPathLeak(cleaned))
+        if (HasPathSeparator(cleaned))
         {
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(cleaned));
             return "sha256:" + Convert.ToHexStringLower(hash.AsSpan(0, 8));
@@ -194,19 +196,31 @@ public static class RightsTextSanitizer
     }
 
     /// <summary>Returns true if the text contains any Windows drive path, UNC path, POSIX user/system path,
-    /// or file:// URI pattern (including JSON-escaped backslashes).</summary>
+    /// or file:// URI pattern (including JSON-escaped backslashes), or if matching times out.</summary>
     public static bool ContainsLocalPathLeak(string? text)
     {
-        if (string.IsNullOrEmpty(text)) return false;
-        return FileUriRegex.IsMatch(text) ||
-               UncPathRegex.IsMatch(text) ||
-               WindowsDrivePathRegex.IsMatch(text) ||
-               PosixPathRegex.IsMatch(text);
+        if (string.IsNullOrEmpty(text) || !HasPathSeparator(text)) return false;
+        return TryMatch(FileUriRegex, text) is not false ||
+               TryMatch(UncPathRegex, text) is not false ||
+               TryMatch(WindowsDrivePathRegex, text) is not false ||
+               TryMatch(PosixPathRegex, text) is not false;
     }
 
-    /// <summary>Returns true if the text contains an HTTP/HTTPS URL with embedded userinfo credentials.</summary>
+    /// <summary>Returns true for embedded HTTP/HTTPS userinfo credentials or a match timeout.</summary>
     public static bool ContainsUrlCredentials(string? text)
-        => !string.IsNullOrEmpty(text) && InlineUrlCredentialsRegex.IsMatch(text);
+        => !string.IsNullOrEmpty(text) && TryMatch(InlineUrlCredentialsRegex, text) is not false;
+
+    // All local path patterns require a separator. Keys and fallbacks reject
+    // any separator, so they never need a second, regex-based check.
+    private static bool HasPathSeparator(string value) => value.IndexOfAny(['\\', '/']) >= 0;
+
+    // Only a completed negative match can clear a leak check. A timeout must
+    // also be distinguishable from a confirmed file URI when extracting a leaf.
+    private static bool? TryMatch(Regex pattern, string text)
+    {
+        try { return pattern.IsMatch(text); }
+        catch (RegexMatchTimeoutException) { return null; }
+    }
 
     /// <summary>Final defense-in-depth pass for rendered text/Markdown exports.</summary>
     public static string RedactFinalText(string content, out int redactedCount)
@@ -216,6 +230,20 @@ public static class RightsTextSanitizer
     }
 
     private static string RedactPathsAndCredentials(string text, out int redactedCount)
+    {
+        try
+        {
+            return RedactPathsAndCredentialsCore(text, out redactedCount);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Discard all intermediate output. Count the whole input as one redaction.
+            redactedCount = 1;
+            return RedactedPathToken;
+        }
+    }
+
+    private static string RedactPathsAndCredentialsCore(string text, out int redactedCount)
     {
         int count = 0;
 
@@ -401,7 +429,7 @@ public static class RightsTextSanitizer
     {
         if (string.IsNullOrWhiteSpace(fallback)) return defaultValue;
         string cleaned = CollapseInlineWhitespace(StripControlAndBidi(fallback, preserveLineBreaks: false));
-        if (cleaned.Length == 0 || cleaned.IndexOfAny(['\\', '/']) >= 0 || ContainsLocalPathLeak(cleaned))
+        if (cleaned.Length == 0 || HasPathSeparator(cleaned))
         {
             return defaultValue;
         }
