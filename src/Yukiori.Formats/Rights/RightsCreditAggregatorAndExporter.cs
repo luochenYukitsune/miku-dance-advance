@@ -187,6 +187,11 @@ public static class RightsCreditAggregator
             userNote = cleanNote.Length > 0 ? cleanNote : null;
         }
 
+        // A private annotation makes no assertion about the extracted credit or terms.
+        if (ov.UserNote is not null && ov.DisplayName is null && ov.Authors is null && ov.SourceUrls is null
+            && ov.LicenseSummary is null && ov.Terms is null && ov.TermOverrides is not { Count: > 0 })
+            return record with { UserNote = userNote, RedactedPathCount = redactedCount };
+
         var notices = RightsRuleAnalyzer.BuildTermNotices(effectiveTerms);
         notices.Add(new AssetRightsNotice(
             RightsNoticeCodes.ManualOverrideApplied,
@@ -207,7 +212,10 @@ public static class RightsCreditAggregator
             Authors = authors,
             SourceUrls = urls,
             LicenseSummary = licenseSummary,
-            Origin = RightsExtractionOrigin.ManualOverride,
+            // Restriction reminders use the archived origin. Editing an author, URL or
+            // summary must not assert that the user confirmed inherited usage terms.
+            Origin = ov.Terms is not null || ov.TermOverrides is { Count: > 0 }
+                ? RightsExtractionOrigin.ManualOverride : record.Origin,
             Confidence = ov.ReviewedByUser ? RightsConfidence.UserConfirmed : RightsConfidence.High,
             ReviewedByUser = ov.ReviewedByUser,
             Terms = effectiveTerms,

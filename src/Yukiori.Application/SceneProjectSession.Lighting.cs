@@ -19,7 +19,7 @@ public sealed partial class SceneProjectSession
 
     // Model deletion leaves its lights at the displayed world transform. Keeping a dangling
     // bone ID, or interpreting local coordinates as world coordinates, would silently move them.
-    private void DetachLightsFromRemovedParents(SceneProjectEdit edit)
+    internal void DetachLightsFromRemovedParents(SceneProjectEdit edit)
     {
         var remaining = edit.Composition.Objects.Select(item => item.Id).ToHashSet();
         var removed = edit.Lighting.Lights.Select(light => light.Parent).OfType<Yukiori.Core.SceneLightParent>()

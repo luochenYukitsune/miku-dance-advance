@@ -1,0 +1,842 @@
+// Copyright (c) 2026 luochen Yukitsune.
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Yukiori.Application.Rights;
+using Yukiori.Formats;
+using Yukiori.Formats.Rights;
+using Xunit;
+
+namespace Yukiori.Application.Tests;
+
+public sealed partial class PmaProjectStoreTests
+{
+    [Fact]
+    public void ShareExclusionRemovesPayloadWithoutChangingPrivateState()
+    {
+        using var project = Fixture(out _, out _);
+        byte[] bytes = [0x46, 0x52, 0, 0xff];
+        var media = SceneMediaAsset.FromBytes(bytes, "music.wav");
+        project.Edit(edit => edit.Media.Add(new(Guid.NewGuid(), SceneMediaKind.Audio, media, 0, true)), Token);
+        string copy = Path.Combine(directory, "public.pma");
+        string key = "sha256:" + media.Sha256;
+        var review = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        var plan = review.PlanShare([key]);
+        Assert.Equal(key, Assert.Single(plan.MissingAssetManifest).AssetKey);
+        PmaSharePackageExporter.SaveSharePackage(copy, project, review, [key], cancellationToken: Token);
+        Assert.Single(project.Media);
+        using var zip = ZipFile.OpenRead(copy);
+        Assert.Null(zip.GetEntry("blobs/" + Convert.ToHexStringLower(SHA256.HashData(bytes))));
+    }
+
+    [Fact]
+    public void ShareRevisionRoundTripsAndOnlyRetainedAssetsReachTheArchive()
+    {
+        using var project = Fixture(out var model, out var restricted);
+        File.WriteAllText(Path.Combine(directory, "readme.txt"), "Author: AutoAuthor\n再配布禁止\n", System.Text.Encoding.UTF8);
+        var second = Directory.CreateDirectory(Path.Combine(directory, "second"));
+        string other = Path.Combine(second.FullName, "actor.pmx");
+        var keep = Copy(model, "other model");
+        File.WriteAllBytes(other, PmxWriter.ToBytes(keep));
+        File.WriteAllBytes(Path.Combine(second.FullName, "texture.png"), [9, 8, 7]);
+        var actorMotion = SceneMotionAsset.FromMotion(new() { BoneKeyframes = [new() { BoneName = "root", Frame = 10 }] });
+        var camera = SceneMotionAsset.FromMotion(new() { CameraKeyframes = [new() { Distance = -30, ViewAngle = 35 }] });
+        var sound = SceneMediaAsset.FromBytes([0x41, 0x4c, 0x50, 0x48, 0x41], "audio.wav");
+        Guid retained = Guid.Empty;
+        project.Edit(edit =>
+        {
+            retained = edit.Composition.Add("角色", other, ModelRole.Character, Rest(keep)).Id;
+            edit.Motions.Add(new(retained, keep, actorMotion.Motion, PhysicsEnabled: false, Asset: actorMotion));
+            edit.OutsideParents.Add(new(retained, 0, restricted, 0, System.Numerics.Matrix4x4.Identity));
+            edit.Composition.Select(restricted);
+            edit.SceneMotion = camera;
+            edit.Media.Add(new(Guid.NewGuid(), SceneMediaKind.Audio, sound, 0, true));
+        }, Token);
+        var initial = SceneProjectRightsInspector.Inspect(project, scanCompanionReadmes: true, cancellationToken: Token);
+        string key = initial.ModelKeys[restricted];
+        Assert.NotEqual(key, initial.ModelKeys[retained]);
+        var auto = Assert.Single(initial.Records, record => record.AssetKey == key);
+        Assert.Contains("AutoAuthor", auto.Authors);
+        Assert.Equal(TermPolicyState.Prohibited, auto.Terms.Redistribution);
+        var review = initial.Revise(
+            new AssetRightsOverride(key, "Original", ["Corrected"],
+                ["https://example.org/model", "file:///private/sample"], "No redistribution", UserNote: "private-note"),
+            new AssetRightsOverride(initial.ModelKeys[retained], Authors: ["SecondAuthor"]));
+        var exclusions = new[] { key, "sha256:" + camera.Sha256, "sha256:" + sound.Sha256 };
+        var plan = review.PlanShare(exclusions);
+        Assert.Contains(plan.Assessments, item => item.AssetKey == key && item.RiskLevel == ShareRiskLevel.Restricted);
+        Assert.Contains(plan.Assessments, item => item.AssetKey == initial.ModelKeys[retained] && item.RiskLevel == ShareRiskLevel.NeedsReview);
+        string complete = Path.Combine(directory, "private.pma"), share = Path.Combine(directory, "share.pma");
+        var original = PmaSharePackageExporter.SavePrivateCopy(complete, project, review, cancellationToken: Token);
+        Assert.Empty(original.Plan.MissingAssetManifest);
+        var before = File.ReadAllBytes(complete);
+        using (var loaded = Reopen(complete))
+        {
+            var session = loaded.Session;
+            var restored = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+            var correction = Assert.Single(restored.Records, item => item.AssetKey == key);
+            Assert.Equal("Corrected", Assert.Single(correction.Authors));
+            Assert.Equal("private-note", correction.UserNote);
+            Assert.Equal("https://example.org/model", Assert.Single(correction.SourceUrls));
+            var state = (session.CurrentFrame, session.CanUndo, session.CanRedo);
+            var result = PmaSharePackageExporter.SaveSharePackage(share, session, restored, exclusions,
+                new(CreditTextFormat.Markdown, CreditLanguage.En), Token);
+            Assert.Equal(state, (session.CurrentFrame, session.CanUndo, session.CanRedo));
+            Assert.Equal(2, session.Objects.Count);
+            Assert.Single(session.OutsideParents);
+            Assert.Single(session.Media);
+            Assert.NotNull(session.CaptureAuthoredContent().SceneMotion);
+            Assert.Contains("Corrected", result.CreditSheet.Content);
+            Assert.DoesNotContain("private-note", result.ArchiveJson.Content);
+            Assert.DoesNotContain("file://", result.CreditSheet.Content);
+            Assert.False(RightsTextSanitizer.ContainsLocalPathLeak(result.ArchiveJson.Content));
+            Assert.Equal(4, result.Plan.MissingAssetManifest.Count);
+            var version = Assert.Single(loaded.Models, m => m.ObjectId == restricted);
+            using var zip = ZipFile.OpenRead(share);
+            using var manifest = JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open());
+            Assert.Equal(retained, Assert.Single(manifest.RootElement.GetProperty("models").EnumerateArray())
+                .GetProperty("objectId").GetGuid());
+            Assert.DoesNotContain("private-note", manifest.RootElement.GetRawText());
+            Assert.DoesNotContain(directory, manifest.RootElement.GetRawText());
+            var denied = new HashSet<string> { sound.Sha256, camera.Sha256,
+                project.CaptureAuthoredContent().Motions.Single(m => m.ObjectId == restricted).Asset!.Sha256,
+                Convert.ToHexStringLower(SHA256.HashData(new byte[] { 1, 2, 3, 4 })) };
+            foreach (var name in new[] { version.OriginalSourcePath, version.OriginalModelPath, version.EditedModelPath })
+                denied.Add(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(loaded.CacheDirectory, name)))));
+            Assert.All(denied, hash => Assert.Null(zip.GetEntry("blobs/" + hash)));
+            Assert.NotNull(zip.GetEntry("blobs/" + actorMotion.Sha256));
+        }
+        Assert.Equal(before, File.ReadAllBytes(complete));
+        File.Move(complete, complete + ".away");
+        File.Delete(other);
+        File.Delete(project.Objects[0].SourcePath);
+        using var reopened = Reopen(share);
+        Assert.Equal(retained, Assert.Single(reopened.Session.Objects).Id);
+        Assert.Empty(reopened.Session.OutsideParents);
+        Assert.Empty(reopened.Session.Media);
+        Assert.Null(reopened.Session.CaptureAuthoredContent().SceneMotion);
+        Assert.Equal(actorMotion.Sha256, Assert.Single(reopened.Session.CaptureAuthoredContent().Motions).Asset!.Sha256);
+        var reopenedReview = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        var keptCredit = Assert.Single(reopenedReview.Records, r => r.AssetKey == reopenedReview.ModelKeys[retained]);
+        Assert.Equal("SecondAuthor", Assert.Single(keptCredit.Authors));
+        var archive = PmaAssetRightsExtension.Read(reopened)!;
+        var missing = archive.SharePackagePlan!.MissingAssetManifest;
+        var expected = exclusions.Append("sha256:" + project.CaptureAuthoredContent().Motions
+            .Single(m => m.ObjectId == restricted).Asset!.Sha256);
+        Assert.Equal(expected.Order(), missing.Select(m => m.AssetKey).Order());
+        Assert.Equal("Corrected", Assert.Single(Assert.Single(missing, m => m.AssetKey == key).Authors));
+    }
+
+    [Fact]
+    public void ShareRejectsUnknownStaleEmptyCancelledAndOccupiedRequests()
+    {
+        using var session = Fixture(out _, out var id);
+        var review = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        string copy = Path.Combine(directory, "public.pma");
+        void Publish(string[] keys, CancellationToken token) =>
+            PmaSharePackageExporter.SaveSharePackage(copy, session, review, keys, cancellationToken: token);
+        Assert.Throws<ArgumentException>(() => Publish(["missing"], Token));
+        Assert.Throws<InvalidOperationException>(() => Publish([review.ModelKeys[id]], Token));
+        Assert.ThrowsAny<OperationCanceledException>(() => Publish([], new(true)));
+        Assert.False(File.Exists(copy));
+        File.WriteAllBytes(copy, [23, 4]);
+        Assert.ThrowsAny<IOException>(() => Publish([], Token));
+        session.Edit(edit => edit.Media.Add(new(Guid.NewGuid(), SceneMediaKind.Audio,
+            SceneMediaAsset.FromBytes([1], "m.wav"), 0, true)), Token);
+        Assert.Throws<InvalidOperationException>(() => Publish([], Token));
+        Assert.Equal(new byte[] { 23, 4 }, File.ReadAllBytes(copy));
+        Assert.True(session.Undo(Token));
+        Assert.Empty(session.Media);
+    }
+
+    [Fact]
+    public void ShareKeepsSharedMotionAndDetachesLightFromRemovedActor()
+    {
+        using var session = Fixture(out var pmx, out var first);
+        var sameMotion = Assert.Single(session.CaptureAuthoredContent().Motions);
+        var other = Copy(pmx, "retained");
+        string source = Path.Combine(directory, "second.pmx");
+        File.WriteAllBytes(source, PmxWriter.ToBytes(other));
+        Guid keep = Guid.Empty;
+        session.Edit(edit =>
+        {
+            keep = edit.Composition.Add("second", source, ModelRole.Character, Rest(other)).Id;
+            edit.Motions.Add(sameMotion with { ObjectId = keep, Model = other });
+            edit.Lighting.Update(edit.Lighting.Lights[0] with
+            {
+                Parent = new(first),
+                Receivers = new(Yukiori.Core.SceneLightReceiverMode.Include, [first, keep])
+            });
+        }, Token);
+        var review = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        string copy = Path.Combine(directory, "lights.pma");
+        var result = PmaSharePackageExporter.SaveSharePackage(copy, session, review, [review.ModelKeys[first]],
+            cancellationToken: Token);
+        Assert.Single(result.Plan.MissingAssetManifest);
+        Assert.Equal(first, session.Lighting.Lights[0].Parent!.ObjectId);
+        using var loaded = Reopen(copy);
+        Assert.Equal(keep, Assert.Single(loaded.Session.Objects).Id);
+        Assert.Equal(sameMotion.Asset!.Sha256, Assert.Single(loaded.Session.CaptureAuthoredContent().Motions).Asset!.Sha256);
+        var light = loaded.Session.Lighting.Lights[0];
+        Assert.Null(light.Parent);
+        Assert.Equal(keep, Assert.Single(light.Receivers!.ObjectIds));
+    }
+
+    [Fact]
+    public void ShareRefusesExcludedBytesAlsoRequiredByRetainedTexture()
+    {
+        using var session = Fixture(out _, out _);
+        var media = SceneMediaAsset.FromBytes([1, 2, 3, 4], "same.png");
+        session.Edit(edit => edit.Media.Add(new(Guid.NewGuid(), SceneMediaKind.BackgroundImage, media, 0, true)), Token);
+        var review = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        string copy = Path.Combine(directory, "conflict.pma");
+        Assert.Throws<InvalidDataException>(() => PmaSharePackageExporter.SaveSharePackage(
+            copy, session, review, ["sha256:" + media.Sha256], cancellationToken: Token));
+        Assert.Empty(Directory.GetFiles(directory, "*.pma"));
+        Assert.Single(session.Media);
+    }
+
+    [Fact]
+    public void ShareSameModelInstancesAreExcludedTogetherAndFutureRightsRemainOpaque()
+    {
+        using var session = Fixture(out var pmx, out var first);
+        string source = session.Objects[0].SourcePath;
+        session.Edit(edit => edit.Composition.Add("duplicate", source, ModelRole.Character, Rest(pmx)), Token);
+        var review = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        Assert.Equal(2, review.ModelKeys.Count);
+        Assert.Single(review.ModelKeys.Values.Distinct());
+        string copy = Path.Combine(directory, "two.pma");
+        Assert.Throws<InvalidOperationException>(() => PmaSharePackageExporter.SaveSharePackage(
+            copy, session, review, [review.ModelKeys[first]], cancellationToken: Token));
+        Assert.False(File.Exists(copy));
+
+        var future = JsonSerializer.SerializeToElement(new { schemaVersion = 7, opaque = "retain" });
+        PmaProjectStore.Save(copy, session, new()
+        {
+            OptionalExtensions = new Dictionary<string, JsonElement> { [PmaAssetRightsExtension.ExtensionName] = future }
+        }, Token);
+        using var loaded = Reopen(copy);
+        Assert.Throws<NotSupportedException>(() => SceneProjectRightsInspector.Inspect(loaded.Session, cancellationToken: Token));
+        string next = Path.Combine(directory, "again.pma");
+        PmaProjectStore.Save(next, loaded.Session, cancellationToken: Token);
+        using var reopened = Reopen(next);
+        Assert.Equal(future.GetRawText(), reopened.OptionalExtensions[PmaAssetRightsExtension.ExtensionName].GetRawText());
+    }
+
+    [Fact]
+    public void ShareReplacementRejectsStaleReviewAndDoesNotTransferCredit()
+    {
+        using var project = Fixture(out var model, out var id);
+        var first = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string key = first.ModelKeys[id];
+        var reviewed = first.Revise(new AssetRightsOverride(key, Authors: ["Alpha"],
+            SourceUrls: ["https://example.org/alpha"], Terms: new(TermPolicyState.Prohibited), UserNote: "private"));
+        string original = Path.Combine(directory, "original.pma");
+        PmaSharePackageExporter.SavePrivateCopy(original, project, reviewed, cancellationToken: Token);
+        byte[] before = File.ReadAllBytes(original);
+        using var loaded = Reopen(original);
+        var session = loaded.Session;
+        var old = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        Assert.Equal("Alpha", Assert.Single(old.Records.Single(r => r.AssetKey == key).Authors));
+
+        string source = Path.Combine(directory, "replacement.pmx");
+        byte[] bytes = PmxWriter.ToBytes(Copy(model, "Author: Bravo"));
+        File.WriteAllBytes(source, bytes);
+        var replacement = session.PrepareModelReplacement(id, source, LoadModel(source, Token), Token);
+        session.ApplyModelReplacement(replacement, cancellationToken: Token);
+        string path = Path.Combine(directory, "fresh.pma");
+        Assert.Throws<InvalidOperationException>(() => PmaSharePackageExporter.SaveSharePackage(
+            path, session, old, [], cancellationToken: Token));
+        Assert.Throws<InvalidOperationException>(() => PmaSharePackageExporter.SavePrivateCopy(
+            path, session, old, cancellationToken: Token));
+        Assert.False(File.Exists(path));
+        Assert.Equal(before, File.ReadAllBytes(original));
+
+        var fresh = SceneProjectRightsInspector.Inspect(session, true, Token);
+        string expected = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes));
+        Assert.NotEqual(key, expected);
+        CheckReplacement(fresh);
+        var published = PmaSharePackageExporter.SaveSharePackage(path, session, fresh, [], cancellationToken: Token);
+        Assert.DoesNotContain("Alpha", published.ArchiveJson.Content);
+        using var reopened = Reopen(path);
+        Assert.Equal("Author: Bravo", Assert.Single(reopened.Session.CaptureAuthoredContent().Motions).Model.Comment);
+        CheckReplacement(SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token));
+
+        Assert.True(session.Undo(Token));
+        var restored = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        Assert.Equal(key, restored.ModelKeys[id]);
+        var alpha = Assert.Single(restored.Records, r => r.AssetKey == key);
+        Assert.Equal("Alpha", Assert.Single(alpha.Authors));
+        Assert.Equal("https://example.org/alpha", Assert.Single(alpha.SourceUrls));
+        Assert.True(alpha.ReviewedByUser);
+        Assert.Equal(TermPolicyState.Prohibited, alpha.Terms.Redistribution);
+        Assert.Equal("private", alpha.UserNote);
+        Assert.Equal(before, File.ReadAllBytes(original));
+
+        void CheckReplacement(ProjectRightsInspection inspection)
+        {
+            Assert.Equal(expected, inspection.ModelKeys[id]);
+            var current = Assert.Single(inspection.Records, r => r.AssetKey == expected);
+            Assert.DoesNotContain("Alpha", current.Authors);
+            Assert.Empty(current.SourceUrls);
+            Assert.False(current.ReviewedByUser);
+            Assert.True(current.Terms.AreAllUnknown);
+            Assert.Null(current.UserNote);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShareReplacementSurvivesPrivateResaveWithoutBorrowingTheBackupCredit(bool reviseReplacement)
+    {
+        using var project = Fixture(out var model, out var id);
+        var review = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string key = review.ModelKeys[id];
+        string original = Path.Combine(directory, "original.pma");
+        var alpha = review.Revise(new AssetRightsOverride(key, Authors: ["Alpha"],
+            SourceUrls: ["https://example.org/alpha"], Terms: new(TermPolicyState.Prohibited)));
+        PmaSharePackageExporter.SavePrivateCopy(original, project, alpha, cancellationToken: Token);
+        using var loaded = Reopen(original);
+        string source = Path.Combine(directory, "replacement.pmx");
+        File.WriteAllBytes(source, PmxWriter.ToBytes(Copy(model, "replacement")));
+        var session = loaded.Session;
+        session.ApplyModelReplacement(session.PrepareModelReplacement(id, source, LoadModel(source, Token), Token),
+            cancellationToken: Token);
+        string next = Path.Combine(directory, "next.pma");
+        if (reviseReplacement)
+        {
+            var fresh = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+            var bravo = fresh.Revise(new AssetRightsOverride(fresh.ModelKeys[id], Authors: ["Bravo"]));
+            PmaSharePackageExporter.SavePrivateCopy(next, session, bravo, cancellationToken: Token);
+        }
+        else
+        {
+            PmaProjectStore.Save(next, session, cancellationToken: Token);
+        }
+
+        using var reopened = Reopen(next);
+        var current = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        var record = Assert.Single(current.Records, r => r.AssetKey == current.ModelKeys[id]);
+        Assert.DoesNotContain("Alpha", record.Authors);
+        Assert.Empty(record.SourceUrls);
+        Assert.True(record.Terms.AreAllUnknown);
+        Assert.Equal(reviseReplacement, record.ReviewedByUser);
+        if (reviseReplacement) Assert.Equal("Bravo", Assert.Single(record.Authors));
+        Assert.NotEqual(key, record.AssetKey);
+        var backup = Assert.Single(reopened.Models).OriginalSourcePath;
+        Assert.Equal(File.ReadAllBytes(project.Objects[0].SourcePath),
+            File.ReadAllBytes(Path.Combine(reopened.CacheDirectory, backup)));
+    }
+
+    [Fact]
+    public void ShareRetainedAliasCannotRepublishAnExcludedModel()
+    {
+        using var project = Fixture(out _, out var id);
+        var first = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string original = Path.Combine(directory, "original.pma");
+        PmaSharePackageExporter.SavePrivateCopy(original, project, first, cancellationToken: Token);
+        byte[] before = File.ReadAllBytes(original);
+        using var loaded = Reopen(original);
+        var session = loaded.Session;
+        string path = Assert.Single(session.Objects).SourcePath;
+        var asset = LoadModel(path, Token);
+        var motion = Assert.Single(session.CaptureAuthoredContent().Motions);
+        session.Edit(edit =>
+        {
+            var added = edit.Composition.Add("second", path, ModelRole.Character, asset.Source);
+            edit.Motions.Add(motion with { ObjectId = added.Id, Model = asset.Model });
+        }, Token);
+        var review = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        string target = Path.Combine(directory, "share.pma");
+        string key = first.ModelKeys[id];
+        Assert.Throws<InvalidOperationException>(() => PmaSharePackageExporter.SaveSharePackage(
+            target, session, review, [key], cancellationToken: Token));
+        Assert.False(File.Exists(target));
+        Assert.Equal(2, review.ModelKeys.Count);
+        Assert.All(review.ModelKeys.Values, actual => Assert.Equal(key, actual));
+        PmaSharePackageExporter.SaveSharePackage(target, session, review, [], cancellationToken: Token);
+        using var reopened = Reopen(target);
+        Assert.Equal(2, reopened.Session.Objects.Count);
+        Assert.Equal(before, File.ReadAllBytes(original));
+    }
+
+    [Fact]
+    public void ShareDeniesPortableModelUnderAnUnrelatedMediaKeyButKeepsSharedTextureAndMotion()
+    {
+        using var project = Fixture(out var model, out var id);
+        var other = Copy(model, "independent");
+        string source = Path.Combine(directory, "other.pmx");
+        File.WriteAllBytes(source, PmxWriter.ToBytes(other));
+        var motion = Assert.Single(project.CaptureAuthoredContent().Motions);
+        Guid keep = Guid.Empty;
+        project.Edit(edit =>
+        {
+            keep = edit.Composition.Add("other", source, ModelRole.Character, Rest(other)).Id;
+            edit.Motions.Add(motion with { ObjectId = keep, Model = other });
+        }, Token);
+        string original = Path.Combine(directory, "original.pma");
+        PmaProjectStore.Save(original, project, cancellationToken: Token);
+        using var loaded = Reopen(original);
+        var session = loaded.Session;
+        var portable = File.ReadAllBytes(session.Objects.Single(o => o.Id == id).SourcePath);
+        var alias = SceneMediaAsset.FromBytes(portable, "alias.wav");
+        session.Edit(edit => edit.Media.Add(new(Guid.NewGuid(), SceneMediaKind.Audio, alias, 0, true)), Token);
+        var review = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        string key = review.ModelKeys[id];
+        Assert.NotEqual("sha256:" + alias.Sha256, key);
+        string path = Path.Combine(directory, "share.pma");
+        Assert.Throws<InvalidDataException>(() => PmaSharePackageExporter.SaveSharePackage(
+            path, session, review, [key], cancellationToken: Token));
+        Assert.False(File.Exists(path));
+        Assert.Equal(original, Assert.Single(Directory.GetFiles(directory, "*.pma")));
+
+        var result = PmaSharePackageExporter.SaveSharePackage(path, session, review, [key, "sha256:" + alias.Sha256],
+            cancellationToken: Token);
+        Assert.Equal(2, result.Plan.MissingAssetManifest.Count);
+        using var zip = ZipFile.OpenRead(path);
+        Assert.Null(zip.GetEntry("blobs/" + alias.Sha256));
+        Assert.NotNull(zip.GetEntry("blobs/" + Convert.ToHexStringLower(SHA256.HashData(new byte[] { 1, 2, 3, 4 }))));
+        using var reopened = Reopen(path);
+        Assert.Equal(keep, Assert.Single(reopened.Session.Objects).Id);
+        Assert.Equal(motion.Asset!.Sha256, Assert.Single(reopened.Session.CaptureAuthoredContent().Motions).Asset!.Sha256);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShareDuplicatePortableInstanceKeepsOneReviewedOriginalAcrossSaves(bool privateCopy)
+    {
+        using var project = Fixture(out var pmx, out var first);
+        var initial = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string key = initial.ModelKeys[first];
+        var corrected = initial.Revise(new AssetRightsOverride(key, Authors: ["Alpha"],
+            SourceUrls: ["https://example.org/alpha"], Terms: new(TermPolicyState.Prohibited)));
+        string original = Path.Combine(directory, "original.pma");
+        PmaSharePackageExporter.SavePrivateCopy(original, project, corrected, cancellationToken: Token);
+        byte[] before = File.ReadAllBytes(original);
+        using var loaded = Reopen(original);
+        var session = loaded.Session;
+        var old = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        var motion = Assert.Single(session.CaptureAuthoredContent().Motions);
+        string path = Assert.Single(session.Objects).SourcePath;
+        var copy = LoadModel(path, Token);
+        var independent = Copy(pmx, "independent");
+        string other = Path.Combine(directory, "other.pmx");
+        File.WriteAllBytes(other, PmxWriter.ToBytes(independent));
+        Guid duplicate = Guid.Empty, keep = Guid.Empty;
+        session.Edit(edit =>
+        {
+            duplicate = edit.Composition.Add("duplicate", path, ModelRole.Character, copy.Source).Id;
+            edit.Motions.Add(motion with { ObjectId = duplicate, Model = copy.Model });
+            keep = edit.Composition.Add("keep", other, ModelRole.Character, Rest(independent)).Id;
+            edit.Motions.Add(motion with { ObjectId = keep, Model = independent });
+        }, Token);
+        string next = Path.Combine(directory, "next.pma");
+        Assert.Throws<InvalidOperationException>(() => PmaSharePackageExporter.SavePrivateCopy(
+            next, session, old, cancellationToken: Token));
+        Assert.False(File.Exists(next));
+        var review = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        Assert.Equal(key, review.ModelKeys[duplicate]);
+        if (privateCopy)
+            PmaSharePackageExporter.SavePrivateCopy(next, session, review, cancellationToken: Token);
+        else
+            PmaProjectStore.Save(next, session, cancellationToken: Token);
+
+        using var reopened = Reopen(next);
+        var current = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        Assert.Equal(key, current.ModelKeys[first]);
+        Assert.Equal(key, current.ModelKeys[duplicate]);
+        Assert.NotEqual(key, current.ModelKeys[keep]);
+        var alpha = Assert.Single(current.Records, r => r.AssetKey == key);
+        Assert.Equal("Alpha", Assert.Single(alpha.Authors));
+        Assert.Equal("https://example.org/alpha", Assert.Single(alpha.SourceUrls));
+        Assert.Equal(TermPolicyState.Prohibited, alpha.Terms.Redistribution);
+        var joint = current.Revise(new AssetRightsOverride(key, Authors: ["Corrected"]));
+        string again = Path.Combine(directory, "reviewed.pma");
+        PmaSharePackageExporter.SavePrivateCopy(again, reopened.Session, joint, cancellationToken: Token);
+        using var reviewed = Reopen(again);
+        var final = SceneProjectRightsInspector.Inspect(reviewed.Session, cancellationToken: Token);
+        Assert.Equal(2, final.ModelKeys.Values.Count(value => value == key));
+        Assert.Equal("Corrected", Assert.Single(final.Records.Single(r => r.AssetKey == key).Authors));
+
+        string target = Path.Combine(directory, "shared.pma");
+        var result = PmaSharePackageExporter.SaveSharePackage(target, reviewed.Session, final, [key], cancellationToken: Token);
+        Assert.Equal(key, Assert.Single(result.Plan.MissingAssetManifest).AssetKey);
+        using var shared = Reopen(target);
+        Assert.Equal(keep, Assert.Single(shared.Session.Objects).Id);
+        Assert.Equal(motion.Asset!.Sha256, Assert.Single(shared.Session.CaptureAuthoredContent().Motions).Asset!.Sha256);
+        using var zip = ZipFile.OpenRead(target);
+        Assert.Null(zip.GetEntry("blobs/" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))));
+        Assert.Equal(before, File.ReadAllBytes(original));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ShareReplacementKeepsBackupAndActiveCopiesSeparate(bool replaceFirst, bool independentCredit)
+    {
+        using var project = Fixture(out var pmx, out var first);
+        var initial = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string raw = initial.ModelKeys[first];
+        var corrected = initial.Revise(new AssetRightsOverride(raw, Authors: ["Alpha"],
+            SourceUrls: ["https://example.org/alpha"], Terms: new(TermPolicyState.Prohibited), UserNote: "private"));
+        string original = Path.Combine(directory, "original.pma");
+        PmaSharePackageExporter.SavePrivateCopy(original, project, corrected, cancellationToken: Token);
+        byte[] before = File.ReadAllBytes(original);
+        string source = Path.Combine(directory, "replacement.pmx");
+        File.WriteAllBytes(source, PmxWriter.ToBytes(Copy(pmx, "Author: Bravo")));
+        string seed = original;
+        string portable;
+        using (var loaded = Reopen(original))
+        {
+            portable = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(
+                Assert.Single(loaded.Session.Objects).SourcePath)));
+            Assert.NotEqual(raw, portable);
+            if (independentCredit)
+            {
+                var archive = PmaAssetRightsExtension.Read(loaded)!;
+                var separate = archive.Assets.Single(a => a.AssetKey == raw) with
+                {
+                    AssetKey = portable, Authors = ["Separate"], UserNote = "other"
+                };
+                var supplied = archive with
+                {
+                    Assets = [.. archive.Assets, separate],
+                    Summary = new(archive.Assets.Count + 1, 2, 1, 2)
+                };
+                seed = Path.Combine(directory, "separate.pma");
+                PmaProjectStore.Save(seed, loaded.Session, new()
+                {
+                    OptionalExtensions = new Dictionary<string, JsonElement>
+                    {
+                        [PmaAssetRightsExtension.ExtensionName] = JsonSerializer.Deserialize<JsonElement>(
+                            RightsExportFormatter.SerializeArchiveJson(supplied).Content)
+                    }
+                }, Token);
+            }
+        }
+
+        PmaSaveSnapshot snapshot;
+        using (var opened = Reopen(seed))
+        {
+            var session = opened.Session;
+            var motion = Assert.Single(session.CaptureAuthoredContent().Motions);
+            string path = Assert.Single(session.Objects).SourcePath;
+            var model = LoadModel(path, Token);
+            void Replace() => session.ApplyModelReplacement(
+                session.PrepareModelReplacement(first, source, LoadModel(source, Token), Token), cancellationToken: Token);
+            if (replaceFirst) Replace();
+            session.Edit(edit =>
+            {
+                foreach (string name in new[] { "copy1", "copy2" })
+                {
+                    var copy = edit.Composition.Add(name, path, ModelRole.Character, model.Source);
+                    edit.Motions.Add(motion with { ObjectId = copy.Id, Model = model.Model });
+                }
+            }, Token);
+            if (!replaceFirst) Replace();
+            snapshot = PmaProjectStore.CaptureSnapshot(session, cancellationToken: Token);
+            Assert.True(session.Undo(Token));
+            if (replaceFirst) Assert.True(session.Undo(Token));
+            Assert.Equal(raw, SceneProjectRightsInspector.Inspect(session, cancellationToken: Token).ModelKeys[first]);
+        }
+        string next = Path.Combine(directory, "next.pma");
+        using (snapshot) snapshot.SaveNewCopy(next, Token);
+        using var reopened = Reopen(next);
+        var backup = reopened.Models.Single(m => m.ObjectId == first);
+        Assert.Equal(File.ReadAllBytes(project.Objects[0].SourcePath),
+            File.ReadAllBytes(Path.Combine(reopened.CacheDirectory, backup.OriginalSourcePath)));
+        var records = PmaAssetRightsExtension.Read(reopened)!;
+        Assert.Equal("Alpha", Assert.Single(records.Assets.Single(a => a.AssetKey == raw).Authors));
+        Assert.Equal(new RightsArchiveSummary(3, 2, 1, 2), records.Summary);
+        string again = Path.Combine(directory, "again.pma");
+        PmaProjectStore.Save(again, reopened.Session, cancellationToken: Token);
+        using var resaved = Reopen(again);
+        const string extension = PmaAssetRightsExtension.ExtensionName;
+        Assert.Equal(reopened.OptionalExtensions[extension].GetRawText(), resaved.OptionalExtensions[extension].GetRawText());
+        var review = SceneProjectRightsInspector.Inspect(resaved.Session, cancellationToken: Token);
+        Assert.Equal(2, review.ModelKeys.Values.Count(k => k == portable));
+        var active = Assert.Single(review.Records, r => r.AssetKey == portable);
+        Assert.Equal(independentCredit ? "Separate" : "Alpha", Assert.Single(active.Authors));
+        Assert.Equal(independentCredit ? "other" : "private", active.UserNote);
+        Assert.Equal(TermPolicyState.Prohibited, active.Terms.Redistribution);
+        Assert.True(active.ReviewedByUser);
+        var bravo = Assert.Single(review.Records, r => r.AssetKey == review.ModelKeys[first]);
+        Assert.Equal("Bravo", Assert.Single(bravo.Authors));
+        Assert.Empty(bravo.SourceUrls);
+        Assert.False(bravo.ReviewedByUser);
+        Assert.True(bravo.Terms.AreAllUnknown);
+
+        string share = Path.Combine(directory, "share.pma");
+        var result = PmaSharePackageExporter.SaveSharePackage(share, resaved.Session, review, [portable], cancellationToken: Token);
+        Assert.Equal(portable, Assert.Single(result.Plan.MissingAssetManifest).AssetKey);
+        using var shared = Reopen(share);
+        Assert.Equal(first, Assert.Single(shared.Session.Objects).Id);
+        Assert.Equal("Author: Bravo", Assert.Single(shared.Session.CaptureAuthoredContent().Motions).Model.Comment);
+        using var zip = ZipFile.OpenRead(share);
+        Assert.Null(zip.GetEntry("blobs/" + raw["sha256:".Length..]));
+        Assert.Null(zip.GetEntry("blobs/" + portable["sha256:".Length..]));
+        Assert.Equal(before, File.ReadAllBytes(original));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShareDuplicateKeepsCreditWhenOnlyPortableCopyRemains(bool privateCopy)
+    {
+        using var project = Fixture(out _, out var first);
+        var initial = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        var review = initial.Revise(new AssetRightsOverride(initial.ModelKeys[first], Authors: ["Alpha"],
+            SourceUrls: ["https://example.org/alpha"], Terms: new(TermPolicyState.Prohibited), UserNote: "private-note"));
+        string path = Path.Combine(directory, "original.pma");
+        PmaSharePackageExporter.SavePrivateCopy(path, project, review, cancellationToken: Token);
+        byte[] before = File.ReadAllBytes(path);
+        using var opened = Reopen(path);
+        var session = opened.Session;
+        string source = Assert.Single(session.Objects).SourcePath;
+        KeepCopy(session, first, source);
+        var current = SceneProjectRightsInspector.Inspect(session, cancellationToken: Token);
+        string next = Path.Combine(directory, "solo.pma");
+        if (privateCopy)
+            PmaSharePackageExporter.SavePrivateCopy(next, session, current, cancellationToken: Token);
+        else
+            PmaProjectStore.Save(next, session, cancellationToken: Token);
+        using var reopened = Reopen(next);
+        var restored = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        string key = Assert.Single(restored.ModelKeys).Value;
+        Assert.Equal("sha256:" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(source))), key);
+        Assert.NotEqual(initial.ModelKeys[first], key);
+        var record = restored.Records.Single(r => r.AssetKey == key);
+        Assert.Equal("Alpha", Assert.Single(record.Authors));
+        Assert.Equal("https://example.org/alpha", Assert.Single(record.SourceUrls));
+        Assert.Equal("private-note", record.UserNote);
+        Assert.True(record.ReviewedByUser);
+        Assert.Equal(TermPolicyState.Prohibited, record.Terms.Redistribution);
+        Assert.Equal(before, File.ReadAllBytes(path));
+        Assert.Equal(initial.ModelKeys[first], Assert.Single(SceneProjectRightsInspector
+            .Inspect(session, cancellationToken: Token).ModelKeys).Value);
+
+        string share = Path.Combine(directory, "share.pma");
+        var result = PmaSharePackageExporter.SaveSharePackage(share, reopened.Session, restored, [], cancellationToken: Token);
+        Assert.DoesNotContain("private-note", result.ArchiveJson.Content);
+        using var shared = Reopen(share);
+        var published = SceneProjectRightsInspector.Inspect(shared.Session, cancellationToken: Token);
+        var credit = Assert.Single(published.Records, r => r.AssetKey == key);
+        Assert.Equal("Alpha", Assert.Single(credit.Authors));
+        Assert.Equal("https://example.org/alpha", Assert.Single(credit.SourceUrls));
+        Assert.True(credit.ReviewedByUser);
+        Assert.Equal(record.Terms, credit.Terms);
+        Assert.Null(credit.UserNote);
+    }
+
+    [Fact]
+    public void ShareOrdinarySaveRespectsExplicitArchiveSelectionAndFutureVersions()
+    {
+        using var project = Fixture(out _, out var first);
+        var initial = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string original = Path.Combine(directory, "original.pma");
+        var review = initial.Revise(new AssetRightsOverride(initial.ModelKeys[first], Authors: ["Alpha"]));
+        PmaSharePackageExporter.SavePrivateCopy(original, project, review, cancellationToken: Token);
+        using var opened = Reopen(original);
+        const string name = PmaAssetRightsExtension.ExtensionName;
+        var session = opened.Session;
+        KeepCopy(session, first, Assert.Single(session.Objects).SourcePath);
+
+        var supplied = new Dictionary<string, JsonElement> { [name] = opened.OptionalExtensions[name] };
+        using var snapshot = PmaProjectStore.CaptureSnapshot(session, new() { OptionalExtensions = supplied }, Token);
+        supplied.Clear();
+        string copy = Path.Combine(directory, "explicit.pma");
+        snapshot.SaveNewCopy(copy, Token);
+        using var explicitCopy = Reopen(copy);
+        Assert.Equal(opened.OptionalExtensions[name].GetRawText(), explicitCopy.OptionalExtensions[name].GetRawText());
+
+        string removed = Path.Combine(directory, "removed.pma");
+        PmaProjectStore.Save(removed, session, new() { RemovedOptionalExtensions = new HashSet<string> { name } }, Token);
+        using var without = Reopen(removed);
+        Assert.False(without.OptionalExtensions.ContainsKey(name));
+
+        var future = JsonSerializer.SerializeToElement(new { schemaVersion = 7, opaque = "future" });
+        string later = Path.Combine(directory, "later.pma");
+        PmaProjectStore.Save(later, project, new()
+        {
+            OptionalExtensions = new Dictionary<string, JsonElement> { [name] = future }
+        }, Token);
+        using var newer = Reopen(later);
+        KeepCopy(newer.Session, first, Assert.Single(newer.Session.Objects).SourcePath);
+        string resaved = Path.Combine(directory, "preserved.pma");
+        PmaProjectStore.Save(resaved, newer.Session, cancellationToken: Token);
+        using var preserved = Reopen(resaved);
+        Assert.Equal(future.GetRawText(), preserved.OptionalExtensions[name].GetRawText());
+        Assert.Throws<NotSupportedException>(() => SceneProjectRightsInspector.Inspect(preserved.Session, cancellationToken: Token));
+    }
+
+    [Fact]
+    public void ShareOrdinarySaveDoesNotInferAliasFromAnIndependentFileWithMatchingBytes()
+    {
+        using var project = Fixture(out _, out var first);
+        var initial = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        var review = initial.Revise(new AssetRightsOverride(initial.ModelKeys[first], Authors: ["Alpha"]));
+        string original = Path.Combine(directory, "original.pma");
+        PmaSharePackageExporter.SavePrivateCopy(original, project, review, cancellationToken: Token);
+        using var opened = Reopen(original);
+        string other = Path.Combine(directory, "independent.pmx");
+        File.Copy(Assert.Single(opened.Session.Objects).SourcePath, other);
+        File.Copy(Path.Combine(directory, "texture.png"), Path.Combine(directory, "0.png"));
+        KeepCopy(opened.Session, first, other);
+        string path = Path.Combine(directory, "saved.pma");
+        PmaProjectStore.Save(path, opened.Session, cancellationToken: Token);
+        using var reopened = Reopen(path);
+        var current = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        var record = current.Records.Single(r => r.AssetKey == Assert.Single(current.ModelKeys).Value);
+        Assert.DoesNotContain("Alpha", record.Authors);
+        Assert.False(record.ReviewedByUser);
+        const string name = PmaAssetRightsExtension.ExtensionName;
+        Assert.Equal(opened.OptionalExtensions[name].GetRawText(), reopened.OptionalExtensions[name].GetRawText());
+    }
+
+    private static void KeepCopy(SceneProjectSession session, Guid first, string source)
+    {
+        var motion = Assert.Single(session.CaptureAuthoredContent().Motions);
+        var model = LoadModel(source, Token);
+        session.Edit(edit =>
+        {
+            var copy = edit.Composition.Add("second", source, ModelRole.Character, model.Source);
+            edit.Motions.Add(motion with { ObjectId = copy.Id, Model = model.Model });
+            edit.RemoveObject(first);
+        }, Token);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShareDuplicateRejectsDifferentOriginalsOrIndependentPortableCredits(bool portable)
+    {
+        using var project = Fixture(out var model, out var id);
+        string path;
+        if (portable)
+        {
+            string first = Path.Combine(directory, "first.pma");
+            PmaProjectStore.Save(first, project, cancellationToken: Token);
+            using var loaded = Reopen(first);
+            path = Path.Combine(directory, "portable.pmx");
+            File.Copy(Assert.Single(loaded.Session.Objects).SourcePath, path);
+            File.Copy(Path.Combine(directory, "texture.png"), Path.Combine(directory, "0.png"));
+        }
+        else
+        {
+            path = Path.Combine(directory, "independent.pmx");
+            File.Copy(Path.Combine(directory, "texture.png"), Path.Combine(directory, "second.png"));
+            File.WriteAllBytes(path, PmxWriter.ToBytes(Copy(model, model.Comment, ["second.png"])));
+        }
+        var second = LoadModel(path, Token);
+        Guid other = Guid.Empty;
+        project.Edit(edit => other = edit.Composition.Add("other", path, ModelRole.Character, second.Source).Id, Token);
+        var review = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        Assert.NotEqual(review.ModelKeys[id], review.ModelKeys[other]);
+        string target = Path.Combine(directory, "distinct.pma");
+        if (portable)
+        {
+            var separate = review.Revise(new AssetRightsOverride(review.ModelKeys[id], Authors: ["Alpha"]),
+                new AssetRightsOverride(review.ModelKeys[other], Authors: ["Bravo"]));
+            PmaSharePackageExporter.SavePrivateCopy(target, project, separate, cancellationToken: Token);
+        }
+        else
+        {
+            PmaProjectStore.Save(target, project, cancellationToken: Token);
+        }
+        byte[] before = File.ReadAllBytes(target);
+        using var reopened = Reopen(target);
+        Assert.Single(reopened.Models.Select(v => v.EditedModelPath).Distinct());
+        Assert.Throws<InvalidDataException>(() =>
+            SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token));
+        Assert.Equal(before, File.ReadAllBytes(target));
+    }
+
+    [Fact]
+    public void ShareAuthorRevisionDoesNotConfirmInferredTermsAcrossArchives()
+    {
+        using var project = Fixture(out _, out var id);
+        File.WriteAllText(Path.Combine(directory, "readme.txt"), "Author: Auto\n再配布禁止\n", System.Text.Encoding.UTF8);
+        var review = SceneProjectRightsInspector.Inspect(project, true, Token);
+        string key = review.ModelKeys[id];
+        var author = review.Revise(new AssetRightsOverride(key, Authors: ["AuthorOnly"]));
+        string original = Path.Combine(directory, "author.pma");
+        var result = PmaSharePackageExporter.SavePrivateCopy(original, project, author, cancellationToken: Token);
+        CheckReminder(result);
+        using var loaded = Reopen(original);
+        var current = SceneProjectRightsInspector.Inspect(loaded.Session, cancellationToken: Token);
+        var record = Assert.Single(current.Records, r => r.AssetKey == key);
+        Assert.Equal("AuthorOnly", Assert.Single(record.Authors));
+        Assert.True(record.ReviewedByUser);
+        Assert.Equal(TermPolicyState.Prohibited, record.Terms.Redistribution);
+        string target = Path.Combine(directory, "public.pma");
+        CheckReminder(PmaSharePackageExporter.SaveSharePackage(target, loaded.Session, current, [], cancellationToken: Token));
+        using var reopened = Reopen(target);
+        var shared = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        var confirmed = shared.Revise(new AssetRightsOverride(shared.ModelKeys[id],
+            TermOverrides: new Dictionary<UsageTermDimension, TermPolicyState>
+            {
+                [UsageTermDimension.Redistribution] = TermPolicyState.Prohibited
+            }));
+        var explicitTerms = PmaSharePackageExporter.SaveSharePackage(Path.Combine(directory, "explicit.pma"),
+            reopened.Session, confirmed, [], cancellationToken: Token);
+        Assert.Contains("人工修订确认", explicitTerms.CreditSheet.Content);
+        Assert.Contains("禁止再配布", explicitTerms.CreditSheet.Content);
+
+        static void CheckReminder(PmaRightsExport export)
+        {
+            Assert.Contains("AuthorOnly", export.CreditSheet.Content);
+            Assert.Contains("禁止再配布", export.CreditSheet.Content);
+            Assert.Contains("伴随 Readme", export.CreditSheet.Content);
+            Assert.DoesNotContain("人工修订确认", export.CreditSheet.Content);
+        }
+    }
+
+    [Fact]
+    public void SharePrivateNotePreservesInferredRestrictionUntilExplicitReview()
+    {
+        using var project = Fixture(out _, out var id);
+        File.WriteAllText(Path.Combine(directory, "readme.txt"), "Author: Auto\n再配布禁止\n", System.Text.Encoding.UTF8);
+        var initial = SceneProjectRightsInspector.Inspect(project, true, Token);
+        string key = initial.ModelKeys[id];
+        var note = initial.Revise(new AssetRightsOverride(key, UserNote: "private-note"));
+        string original = Path.Combine(directory, "private.pma");
+        PmaSharePackageExporter.SavePrivateCopy(original, project, note, cancellationToken: Token);
+        using var loaded = Reopen(original);
+        var restored = SceneProjectRightsInspector.Inspect(loaded.Session, cancellationToken: Token);
+        var record = Assert.Single(restored.Records, r => r.AssetKey == key);
+        Assert.Equal("private-note", record.UserNote);
+        Assert.Equal(RightsExtractionOrigin.CompanionReadme, record.Origin);
+        Assert.False(record.ReviewedByUser);
+        Assert.Equal(TermPolicyState.Prohibited, record.Terms.Redistribution);
+        string path = Path.Combine(directory, "note.pma");
+        var output = PmaSharePackageExporter.SaveSharePackage(path, loaded.Session, restored, [], cancellationToken: Token);
+        Assert.Contains("伴随 Readme", output.CreditSheet.Content);
+        Assert.DoesNotContain("人工修订确认", output.CreditSheet.Content);
+        Assert.DoesNotContain("private-note", output.ArchiveJson.Content);
+        using var reopened = Reopen(path);
+        var publicReview = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        var saved = publicReview.Records.Single(r => r.AssetKey == publicReview.ModelKeys[id]);
+        Assert.Equal(record.Origin, saved.Origin);
+        Assert.Equal(record.Terms, saved.Terms);
+        Assert.False(saved.ReviewedByUser);
+        Assert.Null(saved.UserNote);
+
+        var manual = restored.Revise(new AssetRightsOverride(key, Terms: new(TermPolicyState.Prohibited)));
+        var confirmed = PmaSharePackageExporter.SaveSharePackage(Path.Combine(directory, "confirmed.pma"),
+            loaded.Session, manual, [], cancellationToken: Token);
+        Assert.Contains("人工修订确认", confirmed.CreditSheet.Content);
+        Assert.Contains("禁止再配布", confirmed.CreditSheet.Content);
+        Assert.DoesNotContain("private-note", confirmed.CreditSheet.Content);
+    }
+
+    private PmaLoadedProject Reopen(string path) =>
+        PmaProjectStore.Load(path, Path.Combine(directory, "cache"), LoadModel, new NoPhysics(), cancellationToken: Token);
+}

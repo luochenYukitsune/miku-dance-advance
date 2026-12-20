@@ -106,12 +106,13 @@ public static partial class PmaProjectStore
                     removedExtensions.Add(extKey);
                 }
             }
+            var suppliedExtensions = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             var frozenOptions = options with
             {
                 ModelOverrides = modelOverrides,
                 ContentSelection = selection,
                 ValidationOptions = options.ValidationOptions with { ContentSelection = options.ValidationOptions.ContentSelection?.Copy() },
-                OptionalExtensions = new Dictionary<string, JsonElement>(),
+                OptionalExtensions = suppliedExtensions,
                 RemovedOptionalExtensions = removedExtensions,
                 AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>(),
                 RemovedAdditionalResources = removedResources,
@@ -129,7 +130,11 @@ public static partial class PmaProjectStore
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ValidateExtensionName(pair.Key);
-                if (selection?.ExcludesExtension(pair.Key) != true) extensions[pair.Key] = pair.Value.Clone();
+                if (selection?.ExcludesExtension(pair.Key) != true)
+                {
+                    suppliedExtensions[pair.Key] = pair.Value.Clone();
+                    extensions[pair.Key] = suppliedExtensions[pair.Key];
+                }
             }
             frozenOptions = frozenOptions.BindResourceExtensions(extensions);
             if (extensions.TryGetValue(SceneRenderingStyles.ExtensionName, out var selectedStyles))
@@ -213,7 +218,8 @@ public static partial class PmaProjectStore
                 Format = PackageFormat(captured.Kind), Version = Version, MinimumReaderVersion = Version, Producer = "Mmd.Modern",
                 ProjectId = captured.ProjectId, ProjectPath = "project.mmdscene",
                 ProjectSchema = schema,
-                Files = files.ToArray(), Models = models, RequiredExtensions = [], OptionalExtensions = captured.Extensions,
+                Files = files.ToArray(), Models = models, RequiredExtensions = [],
+                OptionalExtensions = Rights.PmaAssetRightsExtension.ForSave(captured, models, files),
             };
             ValidateProjectReferences(stage, manifest, options.ValidationOptions);
             WriteArchive(temporary, manifest, sources, options.ValidationOptions, captured.Kind, cancellationToken);
