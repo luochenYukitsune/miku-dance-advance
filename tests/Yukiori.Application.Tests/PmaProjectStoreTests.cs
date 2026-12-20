@@ -150,6 +150,81 @@ public sealed class PmaProjectStoreTests : IDisposable
         CheckVersions(reopened, prior, raw, "edited");
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ExtensionRetainsVerifiedBundleByManifestUntilRemoved(bool classic, bool asKey)
+    {
+        const string extension = "org.example.archive";
+        string package = SaveDistinctVersions(classic, out var id, out var raw);
+        using var loaded = OpenPackage(package);
+        var prior = Assert.Single(loaded.Models);
+        string prefix = prior.EditedModelPath[..(prior.EditedModelPath.LastIndexOf('/') + 1)];
+        string manifest = prefix + "manifest.json";
+        byte[] expected = File.ReadAllBytes(Path.Combine(loaded.CacheDirectory, manifest));
+        var pin = asKey ? JsonSerializer.SerializeToElement(new Dictionary<string, int> { [manifest] = 11 })
+            : JsonSerializer.SerializeToElement(new { bundle = manifest });
+        PmxModel next;
+        using (var input = File.OpenRead(loaded.Session.Objects[0].SourcePath))
+            next = Copy(PmxReader.Read(input), "next");
+        var options = new PmaSaveOptions
+        {
+            ModelOverrides = new Dictionary<Guid, PmxModel> { [id] = next },
+            OptionalExtensions = new Dictionary<string, JsonElement> { [extension] = pin }
+        };
+
+        using var winner = OpenPackage(package);
+        winner.Session.Edit(edit => edit.Settings = edit.Settings with { Width = 1280 }, Token);
+        SavePackage(package, winner.Session);
+        byte[] committed = File.ReadAllBytes(package);
+        Assert.Throws<SaveConcurrencyException>(() => SavePackage(package, loaded.Session, options));
+        string copy = Path.Combine(directory, "retry" + Path.GetExtension(package));
+        SavePackage(copy, loaded.Session, options);
+        Assert.Equal(committed, File.ReadAllBytes(package));
+
+        using var retained = OpenPackage(copy);
+        Assert.True(JsonElement.DeepEquals(pin, retained.OptionalExtensions[extension]));
+        Assert.Equal(expected, File.ReadAllBytes(Path.Combine(retained.CacheDirectory, manifest)));
+        CheckVersions(retained, prior, raw, "edited");
+        CheckVersions(retained, Assert.Single(retained.Models), raw, "next");
+
+        SavePackage(copy, retained.Session, new() { RemovedOptionalExtensions = new HashSet<string> { extension } });
+        using var released = OpenPackage(copy);
+        Assert.False(released.OptionalExtensions.ContainsKey(extension));
+        Assert.False(Directory.Exists(Path.Combine(released.CacheDirectory, prefix)));
+        CheckVersions(released, Assert.Single(released.Models), raw, "next");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ContentAddressedExtensionSidecarWithoutPortableSchemaRemainsOpaque(bool classic)
+    {
+        string package = SaveDistinctVersions(classic, out _, out _);
+        byte[] payload = """{"vendor":"opaque"}"""u8.ToArray();
+        string hash = Convert.ToHexStringLower(SHA256.HashData(payload));
+        string path = $"assets/models/{hash}/manifest.json";
+        using (var zip = ZipFile.Open(package, ZipArchiveMode.Update))
+        {
+            var entry = zip.GetEntry("manifest.json")!;
+            JsonNode root;
+            using (var input = entry.Open()) root = JsonNode.Parse(input)!;
+            root["files"]!.AsArray().Add(new JsonObject { ["path"] = path, ["length"] = payload.Length, ["sha256"] = hash });
+            root["optionalExtensions"]!["org.example.vendor"] = new JsonObject { ["file"] = path };
+            using (var blob = zip.CreateEntry("blobs/" + hash).Open()) blob.Write(payload);
+            entry.Delete();
+            using var output = zip.CreateEntry("manifest.json").Open();
+            output.Write(Encoding.UTF8.GetBytes(root.ToJsonString()));
+        }
+
+        using (var loaded = OpenPackage(package)) SavePackage(package, loaded.Session);
+        using var reopened = OpenPackage(package);
+        Assert.Equal(path, reopened.OptionalExtensions["org.example.vendor"].GetProperty("file").GetString());
+        Assert.Equal(payload, File.ReadAllBytes(Path.Combine(reopened.CacheDirectory, path)));
+    }
+
     private static void CheckVersions(PmaLoadedProject loaded, PmaModelVersion version, byte[] raw, string editedComment)
     {
         Assert.Equal(raw, File.ReadAllBytes(Path.Combine(loaded.CacheDirectory, version.OriginalSourcePath)));

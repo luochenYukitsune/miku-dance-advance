@@ -448,7 +448,8 @@ public static partial class PmaProjectStore
             }
             if (options.ModelPrefetch is { } prefetch) NotifyModelPrefetch(prefetch, Path.Combine(stage, manifest.ProjectPath), stage, cancellationToken);
             session = SceneProjectSession.LoadPma(Path.Combine(stage, manifest.ProjectPath), effectiveLoader, physics,
-                new(PortableModelAssets.Limits.FromPma(options), inventory.RegisterModelFile), cancellationToken, accessoryPersistence);
+                new(PortableModelAssets.Limits.FromPma(options), inventory.RegisterPortableFile), cancellationToken, accessoryPersistence);
+            RegisterExtensionBundles(stage, manifest, options, inventory, cancellationToken);
             if (options.ModelAssetTransform is not null && transformed != expectedModels.Length)
                 throw new InvalidDataException("PMA model loader did not visit every validated instance.");
             session.PmaRetention = retained;
@@ -701,10 +702,10 @@ public static partial class PmaProjectStore
             // manifest identifies a separate portable original. Legacy loose files can use
             // the same directory convention with an unrelated manifest.json sidecar.
             if (PortableModelAssets.BundleHash(path) is { } hash
-                && files.TryGetValue($"assets/models/{hash}/manifest.json", out var index) && index.Sha256 == hash)
+                && files.TryGetValue(PortableModelAssets.ManifestPath(hash), out var index) && index.Sha256 == hash)
             {
                 PortableModelAssets.Verify(stage, [hash], [path], token,
-                    PortableModelAssets.Limits.FromPma(limits), inventory.RegisterModelFile);
+                    PortableModelAssets.Limits.FromPma(limits), inventory.RegisterPortableFile);
                 ValidateModelDependencies(stage, path, files, limits, inventory);
                 continue;
             }

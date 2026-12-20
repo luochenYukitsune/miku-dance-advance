@@ -19,6 +19,17 @@ public static partial class PmaProjectStore
         // casing on disk. Owner and extension identities remain exact logical paths.
         public Dictionary<string, HashSet<string>> ModelsByFile { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        // Only a verified portable manifest can pin all members. A reference to
+        // an individual texture or an unrelated sidecar pins just that file.
+        public Dictionary<string, string> VerifiedModelByManifest { get; } = new(StringComparer.Ordinal);
+
+        public void RegisterPortableFile(string model, string path)
+        {
+            RegisterModelFile(model, path);
+            if (path.EndsWith("/manifest.json", StringComparison.Ordinal))
+                VerifiedModelByManifest[path] = model;
+        }
+
         // Only an original that survives the final model and extension selection can prevent publication.
         public Dictionary<string, (string Reference, string Texture)> LocalTextureNames { get; } = new(StringComparer.Ordinal);
 
@@ -29,6 +40,39 @@ public static partial class PmaProjectStore
             if (!ModelsByFile.TryGetValue(path, out var owners))
                 ModelsByFile.Add(path, owners = new(StringComparer.Ordinal));
             owners.Add(model);
+        }
+    }
+
+    // A pinned bundle may no longer be an actor's original or edited version
+    // on the next open. Rebuild its ownership so removing the extension releases it.
+    private static void RegisterExtensionBundles(string stage, Manifest manifest, PmaLoadOptions limits,
+        LoadedFiles inventory, CancellationToken token)
+    {
+        if (manifest.OptionalExtensions.Count == 0) return;
+        HashSet<string>? referenced = null;
+        foreach (var file in inventory.All)
+        {
+            token.ThrowIfCancellationRequested();
+            if (file.Length > PortableModelAssets.MaxManifestBytes
+                || !file.Path.EndsWith("/manifest.json", StringComparison.Ordinal)
+                || inventory.VerifiedModelByManifest.ContainsKey(file.Path)
+                || file.Path != PortableModelAssets.ManifestPath(file.Sha256)) continue;
+            if (referenced is null)
+            {
+                referenced = new(StringComparer.Ordinal);
+                foreach (var value in manifest.OptionalExtensions.Values) CollectNames(value, referenced);
+            }
+            if (!referenced.Contains(file.Path)) continue;
+            try
+            {
+                PortableModelAssets.Verify(stage, [file.Sha256], [], token,
+                    PortableModelAssets.Limits.FromPma(limits), inventory.RegisterPortableFile);
+            }
+            catch (JsonException)
+            {
+                // An optional extension can own a different manifest schema. Verify
+                // registers nothing until the entire bundle passes. Keep opaque bytes.
+            }
         }
     }
 
@@ -83,6 +127,8 @@ public static partial class PmaProjectStore
         // path, only a retained model or extension pins that model's dependencies.
         var rawSources = models.Select(model => model.OriginalSourcePath).ToHashSet(StringComparer.Ordinal);
         var referenced = ReferencedPaths(models, captured, output, token);
+        foreach (var (index, model) in retained.Files.VerifiedModelByManifest)
+            if (referenced.Contains(index)) referenced.Add(model);
         foreach (var (model, local) in retained.Files.LocalTextureNames)
             if (referenced.Contains(model))
                 throw new PmaTextureAliasException(model, local.Reference, local.Texture);

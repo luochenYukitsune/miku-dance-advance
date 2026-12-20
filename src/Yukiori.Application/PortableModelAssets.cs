@@ -32,7 +32,7 @@ internal static class PortableModelAssets
     internal const int MaxFileBytes = 256 * 1024 * 1024;
     internal const long MaxTotalBytes = 512L * 1024 * 1024;
     private const int MaxFiles = 100_000;
-    private const int MaxManifestBytes = 16 * 1024 * 1024;
+    internal const int MaxManifestBytes = 16 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -342,12 +342,13 @@ internal static class PortableModelAssets
             if (registerModelFile is not null)
             {
                 string model = Relative(hash, manifest.Model);
-                registerModelFile(model, Relative(hash, "manifest.json"));
+                registerModelFile(model, ManifestPath(hash));
                 foreach (var file in manifest.Files) registerModelFile(model, Relative(hash, file.Name));
             }
         }
     }
 
+    internal static string ManifestPath(string hash) => Relative(hash, "manifest.json");
     private static string Relative(string hash, string name) => $"assets/models/{hash}/{name}";
     private static bool IsHash(string? value) => AssetContentFingerprint.IsValidSha256Hex(value);
     private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
