@@ -38,6 +38,62 @@ public static class PmaAssetRightsExtension
         }).ToArray();
     }
 
+    // Rebind only an inherited, understood archive. The staged inventory proves what
+    // will survive the save, even if the same detached snapshot is saved more than once.
+    internal static Dictionary<string, JsonElement> ForSave(PmaSaveData captured, PmaModelVersion[] models,
+        IReadOnlyList<PmaProjectStore.FileData> files)
+    {
+        var extensions = captured.Extensions;
+        if (captured.Kind != PmaPackageKind.Modern || captured.Project.Retained is not { } retained
+            || !extensions.TryGetValue(ExtensionName, out var value)
+            || captured.Options.OptionalExtensions.ContainsKey(ExtensionName)) return extensions;
+
+        var paths = captured.Project.Composition.Objects.ToDictionary(o => o.Id, o => Path.GetFullPath(o.SourcePath));
+        if (retained.Models.All(m => paths.ContainsKey(m.ObjectId))) return extensions;
+
+        RightsArchiveDocument archive;
+        Dictionary<string, ModelCredit> previous;
+        var entries = new Dictionary<string, RightsArchiveAssetEntry>(StringComparer.Ordinal);
+        try
+        {
+            archive = Parse(value);
+            if (archive.SharePackagePlan is { ExcludedAssetKeys.Count: > 0 } or { MissingAssetManifest.Count: > 0 })
+                return extensions;
+            foreach (var entry in archive.Assets)
+                if (!entries.TryAdd(entry.AssetKey, entry)) return extensions;
+            previous = SceneProjectRightsInspector.RetainedModels(retained, entries);
+        }
+        catch (Exception error) when (error is InvalidDataException or NotSupportedException or JsonException)
+        {
+            // Ordinary saves preserve opaque or ambiguous data. Explicit inspection diagnoses it.
+            return extensions;
+        }
+
+        var staged = SceneProjectRightsInspector.Versions(models, files).ToLookup(pair => pair.Credit.Key);
+        var changes = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var group in staged)
+        {
+            // A portable instance becomes a new raw backup only after the original is gone.
+            // Require the exact extracted path, identical staged bytes and a single attribution.
+            string path = paths[group.First().Version.ObjectId];
+            if (!previous.TryGetValue(path, out var original) || staged.Contains(original.Key)
+                || entries.ContainsKey(group.Key) || !entries.TryGetValue(original.Key, out var entry)
+                || entry.AssetKind is not (RightsAssetKind.Model or RightsAssetKind.Stage or RightsAssetKind.Accessory)
+                || original.Source != group.Key || group.Any(pair =>
+                    !AssetPathSafety.PathComparer.Equals(paths[pair.Version.ObjectId], path)
+                    || pair.Credit.Portable != group.Key || pair.Credit.Source != group.Key))
+                continue;
+            if (!changes.TryAdd(original.Key, group.Key)) return extensions;
+        }
+        if (changes.Count == 0) return extensions;
+        var assets = archive.Assets.Select(entry => changes.TryGetValue(entry.AssetKey, out string? key)
+            ? entry with { AssetKey = key } : entry).ToArray();
+        return new Dictionary<string, JsonElement>(extensions, StringComparer.Ordinal)
+        {
+            [ExtensionName] = Encode(RightsExportFormatter.SerializeArchiveJson(archive with { Assets = assets }))
+        };
+    }
+
     private static RightsArchiveDocument Parse(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("schemaVersion", out var version)

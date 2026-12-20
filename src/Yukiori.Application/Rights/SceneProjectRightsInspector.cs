@@ -157,7 +157,7 @@ public static class SceneProjectRightsInspector
 
     // Replacement preserves object IDs. Only a verified extracted source binds an instance
     // (including a newly added duplicate) to the original credit and its portable versions.
-    private static Dictionary<string, ModelCredit> RetainedModels(PmaRetainedState? retained,
+    internal static Dictionary<string, ModelCredit> RetainedModels(PmaRetainedState? retained,
         IReadOnlyDictionary<string, RightsArchiveAssetEntry>? entries)
     {
         var result = new Dictionary<string, ModelCredit>(AssetPathSafety.PathComparer);
@@ -182,9 +182,13 @@ public static class SceneProjectRightsInspector
     }
 
     internal static IEnumerable<(PmaModelVersion Version, ModelCredit Credit)> Versions(PmaRetainedState retained)
+        => Versions(retained.Models, retained.Files.All);
+
+    internal static IEnumerable<(PmaModelVersion Version, ModelCredit Credit)> Versions(
+        IEnumerable<PmaModelVersion> models, IEnumerable<PmaProjectStore.FileData> files)
     {
-        var keys = retained.Files.All.ToDictionary(f => f.Path, f => Key(f.Sha256), StringComparer.Ordinal);
-        foreach (var version in retained.Models)
+        var keys = files.ToDictionary(f => f.Path, f => Key(f.Sha256), StringComparer.Ordinal);
+        foreach (var version in models)
             yield return (version, new(keys[version.OriginalSourcePath], keys[version.EditedModelPath],
                 keys[version.OriginalModelPath]));
     }
