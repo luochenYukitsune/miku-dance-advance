@@ -961,12 +961,32 @@ public static class AssetMetadataExtractor
             return asset;
 
         string directory = Path.GetDirectoryName(asset.FullPath)!;
-        var dependencies = asset.Dependencies.Select(dep =>
-            RebindDependency(dep, asset.Kind, rootDirectory, directory, limits)).ToArray();
+        var vault = asset.StorageMode == AssetStorageMode.ManagedVault ? new ManagedAssetVault(rootDirectory, limits) : null;
+        var dependencies = asset.Dependencies.Select(dep => vault is null
+            ? RebindDependency(dep, asset.Kind, rootDirectory, directory, limits)
+            : RebindVaultDependency(dep, vault)).ToArray();
         if (dependencies.SequenceEqual(asset.Dependencies) && dependencies.SequenceEqual(asset.Metadata.Dependencies))
             return asset;
 
         return asset with { Dependencies = dependencies, Metadata = asset.Metadata with { Dependencies = dependencies } };
+    }
+
+    private static AssetDependencyRecord RebindVaultDependency(AssetDependencyRecord dependency, ManagedAssetVault vault)
+    {
+        // The source-relative key belongs to the project. Only the blob address moves.
+        if (dependency.Status is not (AssetDependencyStatus.Resolved or AssetDependencyStatus.Missing) ||
+            dependency.ExpectedDigest is not { } digest)
+            return dependency;
+
+        string extension = Path.GetExtension(dependency.ResolvedFullPath ?? dependency.RawReference);
+        string blob = vault.GetBlobRelativePath(digest, extension);
+        var resolved = ResolveFileDependency(blob, dependency.Kind, vault.VaultDirectory, vault.VaultDirectory, vault.Limits);
+        return dependency with
+        {
+            ResolvedFullPath = resolved.ResolvedFullPath,
+            Status = resolved.Status,
+            Diagnostic = resolved.Diagnostic
+        };
     }
 
     private static AssetDependencyRecord RebindDependency(

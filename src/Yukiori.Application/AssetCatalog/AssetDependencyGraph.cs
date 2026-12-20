@@ -327,7 +327,7 @@ public sealed class AssetDependencyGraph
             RootId = root.RootId,
             RelativePath = AssetCatalogFileSystem.NormalizeRelativePath(Path.GetRelativePath(root.RootPath, path)),
             FullPath = path,
-            FileName = Path.GetFileName(path),
+            FileName = asset.StorageMode == AssetStorageMode.ManagedVault ? asset.FileName : Path.GetFileName(path),
             LastWriteTimeUtc = writeUtc,
             Availability = AssetAvailabilityStatus.Available,
             UpdatedAtUtc = nowUtc

@@ -167,6 +167,99 @@ public sealed class LocalAssetCatalogEngineTests
         }
     }
 
+    [Theory]
+    [InlineData("intact")]
+    [InlineData("missing")]
+    [InlineData("substituted")]
+    [InlineData("reparse")]
+    public void ManagedVaultMoveKeepsLogicalTextureKeyAndVerifiesOnlyMovedBlob(string scenario)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TempCatalogWorkspace("vault-move");
+        string oldCatalog = ws.CreateSubDirectory("catalog");
+        string newCatalog = ws.SubPath("moved");
+        string source = ws.CreateSubDirectory("source");
+        string model = Path.Combine(source, "a.pmx");
+        File.WriteAllBytes(model, AssetCatalogTestFixtures.CreateMinimalPmxBytes(textures: ["tex.png"]));
+        File.WriteAllBytes(Path.Combine(source, "tex.png"), [1]);
+
+        var original = new LocalAssetCatalogEngine(oldCatalog);
+        var imported = original.ImportToManagedVault(model, cancellationToken: ct);
+        string id = imported.Asset.AssetId;
+        var texture = Assert.Single(imported.ImportedDependencies);
+        Assert.NotNull(texture.ExpectedDigest);
+        string oldBlob = Assert.IsType<string>(texture.ResolvedFullPath);
+        original.RegisterProjectActorUsage("p", "Project", "actor", "Actor", id, cancellationToken: ct);
+        Assert.True(Assert.Single(original.VerifyProjectReferences("p", ct)).IsHealthy);
+
+        Directory.Move(oldCatalog, newCatalog);
+        string newBlob = Path.Combine(newCatalog, Path.GetRelativePath(oldCatalog, oldBlob));
+        string newModel = Path.Combine(newCatalog, Path.GetRelativePath(oldCatalog, imported.StoredBlobPath));
+        Assert.True(File.Exists(newBlob));
+        if (scenario == "missing")
+            File.Delete(newBlob);
+        if (scenario == "substituted")
+            File.WriteAllBytes(newBlob, [2]);
+        if (scenario != "intact")
+        {
+            // Neither a previous copy nor a source-style sibling may mask a bad vault blob.
+            Directory.CreateDirectory(Path.GetDirectoryName(oldBlob)!);
+            File.WriteAllBytes(oldBlob, [1]);
+            File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(newModel)!, "tex.png"), [1]);
+        }
+
+        var limits = scenario == "reparse"
+            ? AssetCatalogTestFixtures.CreateLimitsWithSimulatedReparsePoints(newBlob)
+            : AssetCatalogLimits.Default;
+        var moved = new LocalAssetCatalogEngine(newCatalog, limits);
+        Assert.Contains(id, moved.MigrateDirectory(oldCatalog, newCatalog, ct).RelocatedAssetIds);
+        var reopened = new LocalAssetCatalogEngine(newCatalog, limits);
+        var snapshot = reopened.LoadSnapshot();
+        var asset = Assert.Single(snapshot.Assets);
+        var dep = Assert.Single(asset.Dependencies);
+        Assert.Equal(AssetStorageMode.ManagedVault, asset.StorageMode);
+        Assert.Equal(newModel, asset.FullPath);
+        Assert.Equal(imported.Asset.RelativePath, asset.RelativePath);
+        var project = Assert.Single(reopened.VerifyProjectReferences("p", ct));
+        Assert.Equal(scenario == "intact", project.IsHealthy);
+        Assert.Equal(scenario == "intact", reopened.VerifyAsset(id, ct).IsHealthy);
+        Assert.Equal("tex.png", dep.RawReference);
+        Assert.Equal("tex.png", dep.NormalizedRelativePath);
+        Assert.Equal(texture.ExpectedDigest, dep.ExpectedDigest);
+        Assert.Equal(dep, Assert.Single(asset.Metadata.Dependencies));
+        Assert.Equal(texture.ExpectedDigest, Assert.Single(snapshot.ProjectReferences).ExpectedDependencyDigests!["tex.png"]);
+        if (scenario == "reparse")
+        {
+            Assert.Equal(AssetDependencyStatus.SecurityRejected, dep.Status);
+            Assert.Null(dep.ResolvedFullPath);
+            Assert.True(project.IsSecurityRejected);
+            return;
+        }
+        Assert.Equal(newBlob, dep.ResolvedFullPath);
+        Assert.Equal(scenario == "missing" ? AssetDependencyStatus.Missing : AssetDependencyStatus.Resolved, dep.Status);
+        var result = Assert.Single(project.DependencyResults).Result;
+        Assert.NotNull(result);
+        Assert.Equal(newBlob, result.ResolvedPath);
+        Assert.Equal("a.pmx", asset.FileName);
+        Assert.Equal(scenario switch
+        {
+            "missing" => AssetChangeState.Missing,
+            "substituted" => AssetChangeState.SubstitutedMismatch,
+            _ => AssetChangeState.Unchanged
+        }, result.State);
+
+        if (scenario == "intact")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(oldBlob)!);
+            File.WriteAllBytes(oldBlob, [2]);
+            Assert.True(Assert.Single(reopened.VerifyProjectReferences("p", ct)).IsHealthy);
+            File.WriteAllBytes(oldBlob, [1]);
+            File.WriteAllBytes(newBlob, [2]);
+            Assert.False(Assert.Single(reopened.VerifyProjectReferences("p", ct)).IsHealthy);
+            Assert.False(reopened.VerifyAsset(id, ct).IsHealthy);
+        }
+    }
+
     [Fact]
     public void CatalogGuardRollbackCannotDeleteAnotherImport()
     {

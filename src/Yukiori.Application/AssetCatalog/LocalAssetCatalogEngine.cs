@@ -831,7 +831,8 @@ public sealed class LocalAssetCatalogEngine
                     if (root is not null && AssetCatalogFileSystem.IsPathWithinRoot(root.RootPath, depPath))
                         depBaseDir = root.RootPath;
                 }
-                else if (rootsById.TryGetValue(asset.RootId, out AssetCatalogRootRecord? depRoot))
+                else if (asset.StorageMode == AssetStorageMode.InPlace &&
+                         rootsById.TryGetValue(asset.RootId, out AssetCatalogRootRecord? depRoot))
                 {
                     if (!AssetCatalogFileSystem.TryResolveContainedPath(
                         depRoot.RootPath,
