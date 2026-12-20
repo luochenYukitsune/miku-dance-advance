@@ -12,6 +12,41 @@ namespace Yukiori.Application.Tests.AssetCatalog;
 
 public sealed class LocalAssetCatalogEngineTests
 {
+    [Fact]
+    public void RelocationRejectsConfirmedPlanAfterSameIdRescan()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TempCatalogWorkspace("stale-relocation");
+        string catalog = ws.CreateSubDirectory("catalog");
+        string source = ws.CreateSubDirectory("source");
+        string moved = ws.CreateSubDirectory("moved");
+        string path = Path.Combine(source, "model.pmx");
+        File.WriteAllBytes(path, AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "Old", comment: "first"));
+        var engine = new LocalAssetCatalogEngine(catalog);
+        string rootId = engine.AddLocalRoot(source, cancellationToken: ct).RootId;
+        engine.ScanLocalRoot(rootId, cancellationToken: ct);
+        AssetRecord initial = Assert.Single(engine.LoadSnapshot().Assets);
+        File.Move(path, Path.Combine(moved, "model.pmx"));
+        var plan = engine.PlanAssetRelocation([initial.AssetId], new AssetRelocationScanOptions { SearchRoots = [moved] }, ct);
+        var confirm = AssetRelocationConfirmation.ConfirmProposed(plan.Plan, [plan.StableIdsByAssetId[initial.AssetId]]);
+
+        File.WriteAllBytes(path, AssetCatalogTestFixtures.CreateMinimalPmxBytes(name: "New", comment: "replacement"));
+        engine.ScanLocalRoot(rootId, cancellationToken: ct);
+        var rescanned = engine.LoadSnapshot();
+        AssetRecord replacement = Assert.Single(rescanned.Assets);
+        Assert.Equal(initial.AssetId, replacement.AssetId);
+        Assert.False(initial.Digest.Matches(replacement.Digest));
+        var result = engine.CommitAssetRelocation(plan, confirm, cancellationToken: ct);
+        Assert.False(result.CommitResult.Committed);
+        Assert.Equal(AssetRelocationCommitFailureReason.PlanMismatch, result.CommitResult.FailureReason);
+        Assert.Empty(result.RelocatedAssetIds);
+        var reopened = new LocalAssetCatalogEngine(catalog);
+        var persisted = reopened.LoadSnapshot();
+        Assert.Equal(rescanned.Revision, persisted.Revision);
+        Assert.Equal(path, Assert.Single(persisted.Assets).FullPath);
+        Assert.True(reopened.VerifyAsset(initial.AssetId, ct).IsHealthy);
+    }
+
     // === Group 13: Cross-project multi-actor reuse & missing/drift diagnosis + full persistence round-trip ===
 
     [Fact]

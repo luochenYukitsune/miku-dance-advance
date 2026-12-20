@@ -425,7 +425,10 @@ public sealed record CatalogRelocationPlanResult(
     AssetRelocationPlan Plan,
     IReadOnlyDictionary<StableAssetId, string> AssetIdsByStableId,
     IReadOnlyDictionary<string, StableAssetId> StableIdsByAssetId,
-    IReadOnlyList<string> SearchRoots);
+    IReadOnlyList<string> SearchRoots)
+{
+    internal long CatalogRevision { get; init; } = -1;
+}
 
 /// <summary>Result of committing an explicitly confirmed 4D+4E relocation plan into the local asset catalog snapshot.</summary>
 public sealed record CatalogRelocationCommitResult(

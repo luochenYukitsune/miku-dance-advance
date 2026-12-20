@@ -244,9 +244,12 @@ public sealed class LocalAssetCatalogEngine
     /// </summary>
     public (ExternalAssetManifest Manifest, IReadOnlyDictionary<StableAssetId, string> AssetIdsByStableId, IReadOnlyDictionary<string, StableAssetId> StableIdsByAssetId)
         BuildExternalAssetManifest(IEnumerable<string> assetIds)
+        => BuildExternalAssetManifest(assetIds, LoadSnapshot());
+
+    private static (ExternalAssetManifest Manifest, IReadOnlyDictionary<StableAssetId, string> AssetIdsByStableId, IReadOnlyDictionary<string, StableAssetId> StableIdsByAssetId)
+        BuildExternalAssetManifest(IEnumerable<string> assetIds, AssetCatalogSnapshot current)
     {
         ArgumentNullException.ThrowIfNull(assetIds);
-        AssetCatalogSnapshot current = LoadSnapshot();
         var assetsById = current.Assets.ToDictionary(a => a.AssetId, StringComparer.Ordinal);
 
         var bindings = new List<ExternalAssetBinding>();
@@ -295,8 +298,9 @@ public sealed class LocalAssetCatalogEngine
         ArgumentNullException.ThrowIfNull(assetIds);
         ArgumentNullException.ThrowIfNull(scanOptions);
 
+        AssetCatalogSnapshot snapshot = LoadSnapshot();
         (ExternalAssetManifest manifest, IReadOnlyDictionary<StableAssetId, string> assetIdsByStable, IReadOnlyDictionary<string, StableAssetId> stableIdsByAsset) =
-            BuildExternalAssetManifest(assetIds);
+            BuildExternalAssetManifest(assetIds, snapshot);
 
         AssetRelocationPlanner planner = CreateRelocationPlanner();
         AssetRelocationPlan plan = planner.CreatePlan(manifest, scanOptions, baseDirectory: null, cancellationToken);
@@ -315,7 +319,10 @@ public sealed class LocalAssetCatalogEngine
             }
         }
 
-        return new CatalogRelocationPlanResult(plan, assetIdsByStable, stableIdsByAsset, normalizedRoots);
+        return new CatalogRelocationPlanResult(plan, assetIdsByStable, stableIdsByAsset, normalizedRoots)
+        {
+            CatalogRevision = snapshot.Revision
+        };
     }
 
     /// <summary>
@@ -333,6 +340,20 @@ public sealed class LocalAssetCatalogEngine
         ArgumentNullException.ThrowIfNull(confirmation);
 
         AssetCatalogSnapshot current = LoadSnapshot();
+        ExternalAssetManifest original = planResult.Plan.OriginalManifest;
+        var byId = current.Assets.ToDictionary(asset => asset.AssetId, StringComparer.Ordinal);
+        if (current.Revision != planResult.CatalogRevision || original.Bindings.Any(binding =>
+            !planResult.AssetIdsByStableId.TryGetValue(binding.AssetId, out string? id) ||
+            !byId.TryGetValue(id, out AssetRecord? asset) ||
+            ToStableAssetId(id) != binding.AssetId ||
+            !string.Equals(asset.FullPath, binding.SourcePath, AssetCatalogFileSystem.PathComparison) ||
+            !asset.Digest.Matches(binding.ExpectedFingerprint)))
+        {
+            var rejected = new AssetRelocationCommitResult(false, AssetRelocationCommitFailureReason.PlanMismatch,
+                original, [], [], "Catalog revision or asset binding changed. Plan and confirm relocation again.");
+            return new CatalogRelocationCommitResult(rejected, current, []);
+        }
+
         AssetRelocationPlanner planner = CreateRelocationPlanner();
         AssetRelocationCommitOptions effectiveCommitOptions = commitOptions ?? new AssetRelocationCommitOptions
         {
