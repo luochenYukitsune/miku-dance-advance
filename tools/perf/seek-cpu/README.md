@@ -110,7 +110,7 @@ if ($LASTEXITCODE) { throw 'Check failed' }
 
 ## 安静独占对照的准备与核验
 
-`plan` 只生成顺序，`audit` 只读已封存的文件并复用 `report` 的原始行和正确性校验。运行 `& ./tools/perf/seek-cpu/Test-Schedule.ps1` 可用真实 `check` 和合成 ticks 验证两者，无需启动采样。只有本节末尾所述的热进程回跳有计时入口。现有九项命令提供非计时检查，包括打开工程、CPU 导出预演和连续播放。拖动、首个可见画面、实际编码、离屏像素与长跑性能仍需各自的量具和资格核验。
+`plan` 只生成顺序，`audit` 和 `audit-witness` 只读已封存的文件并复用 `report` 的原始行和正确性校验。运行 `& ./tools/perf/seek-cpu/Test-Schedule.ps1` 可用真实 `check` 和合成 ticks 验证计划和两种核验方式，无需启动采样。只有本节末尾所述的热进程回跳有计时入口。现有九项命令提供非计时检查，包括打开工程、CPU 导出预演和连续播放。拖动、首个可见画面、实际编码、离屏像素与长跑性能仍需各自的量具和资格核验。
 
 1. 一次只登记一个单元。A、B 在各自工作树和缓存锁定 Release 构建，量具源码、输入、后端和运行条件相同，只改变一个因素。分别运行 `check`，保留零退出及相同的四路结果，先完成受影响场景的独立正确性验证。固定两版提交、依赖与映像清单，保留散列及实际加载证明。
 2. 在单元说明中冻结主指标、方向、最小实际差距、护栏、作废条件、轮数和现场规则。写明本例的 90→15→16、无图形、共享物理、计时范围、CPU、供电、系统、运行时和预热。只接收 `process-hot`，每槽新进程，槽内按下节热身。进程冷启动和独立预填的磁盘热态须另立单元与量具。未控制的系统或驱动缓存如实标注，不清系统缓存。
@@ -136,15 +136,26 @@ $sequence | ConvertFrom-Json | Select-Object -ExpandProperty slots
 |`thermal`、`reference`|实际冷热态和所用独立参考摘要，须与登记一致|
 |`before`、`after`、`exclusive`、`drained`、`state`|前后观察均为 `quiet`，独占和排空均为布尔真，全槽无异常且证据齐全才记 `clean`|
 
-7. 独立封存回执和摘要。在同口径工具上先核 AA，再沿用原 AA 摘要核全部。摘要必须从外部取得。工具校验记录间的一致性，无法认证现场、见证来源或防止封存前整套伪造。缺证保留未决，有干扰整块作废，产品异常按失败保留。不得补槽、覆盖失败或删除慢帧与 GC。
+7. 从启动端独立保留见证。先在计划之外登记本批唯一的 32 位大写十六进制 `batch`，AA 和后续 ABBA 共用，不得跨批复用。在汇总回执形成前，观察者按实际顺序追加 `aa.witness.jsonl`、`abba.witness.jsonl`（UTF-8 无 BOM）。每个进程恰好两行，示例中尖括号内容用实值替换。
+
+```jsonl
+{"batch":"<批号>","plan":"<计划摘要>","observed":{"index":0,"block":0,"kind":"AA","slotId":"A1","image":"<实际映像摘要>"},"token":"<启动标记>"}
+{"batch":"<批号>","token":"<同一启动标记>","stdout":"<实收原流摘要>","exit":0}
+```
+
+启动时记录计划、实际槽和已核实的实装映像。通过同一启动标记和进程句柄跟踪到退出，按接收的原始字节计算 stdout 的大写 SHA-256，写实际退出整数。先固定这一对，再进入下一槽。不同进程的原流可以逐字相同。观察者在各阶段末独立封存见证原件和整件摘要，禁止从汇总回执或待验目录推回见证。回执另行封存。所有摘要取自外部保管记录。
+
+8. 用 `audit-witness` 先核 AA，再沿用同一批号、计划、AA 回执和 AA 见证摘要核全组。结果的 `report` 复用原报告，外层列出 `batch`、`aa`、`aaWitness`、`abba` 和 `abbaWitness`，仅校准时后两者为 null。缺证、错配、失败或额外事件均不能以部分好块补足。独立记录来源、现场真实性及全套材料封存前共同伪造仍需外部把关。缺证保留未决，有干扰整块作废，产品异常按失败保留。不得补槽、覆盖失败或删除慢帧与 GC。
 
 ```powershell
-dotnet $probe audit $folder $planSha $aaSha
+dotnet $probe audit-witness $folder $planSha $batch $aaSha $aaWitnessSha
 if ($LASTEXITCODE) { throw 'Invalid calibration' }
 # 另行确认校准，完成并封存全部对照块后
-dotnet $probe audit $folder $planSha $aaSha $abbaSha
+dotnet $probe audit-witness $folder $planSha $batch $aaSha $aaWitnessSha $abbaSha $abbaWitnessSha
 if ($LASTEXITCODE) { throw 'Invalid series' }
 ```
+
+旧命令 `audit <folder> <plan-sha256> <aa-sha256> [abba-sha256]` 保留平铺结果，只检查回执与文件一致性。它不能识别回执封存前的原流错配。不得用旧命令替代见证核对，也不能仅凭任一命令成功放行实测。
 
 参数形状错误返回 2，文件、数据或校验失败返回 1，任一失败都不能使用部分输出。成功返回 0，每槽仅取一个进程指标（毫秒），按块列四值、两半差 B1−A1、B2−A2 及其平均 d。AA 单列，不能并入版本差。检查两半方向、首尾漂移和噪声，零分母只报绝对差。一块对照仅查流程，探索建议至少两块。另报各块 d 的中位数和范围、各侧进程中位数和四分位距，按预登记护栏判断。工具不签发性能结论。
 

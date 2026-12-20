@@ -5,7 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 #requires -Version 7.0
-# Exercise only check, plan and audit. No sampler, clock or machine load queries.
+# Exercise only check, plan, audit and audit-witness. No sampler, clock or machine load queries.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $dotnet = if ($env:MDA_DOTNET_EXE) { $env:MDA_DOTNET_EXE } else { (Get-Command dotnet -CommandType Application).Source }
@@ -57,13 +57,18 @@ $header.mode = 'sample'
 $header.samples = 1
 $poses = ($header.checks | Where-Object { $_.route -eq 'single' -and !$_.traced }).rows
 $ticks = @(0, 2, 0, 2, 10, 8, 6, 12, 2, 4, 6, 8)
+$batch = 'F' * 32
+$events = [Collections.Generic.List[object]]::new()
 $entries = foreach ($i in 0..11) {
     $token = ($i + 1).ToString('X32')
+    $events.Add(@{ batch = $batch; plan = $digest; observed = $schedule.slots[$i]; token = $token })
     $timing = @{ stage = 'sample'; seekTicks = 80; stabilizeTicks = $ticks[$i] }
     $rows = $poses[0..($poses.Length - 2)] + @($timing, $poses[-1])
     $sample = @{ i = 0; frequency = 2000; run = @{ route = 'single'; traced = $false; rows = $rows } }
+    $raw = Write-Records "$token.jsonl" @($header, $sample)
+    $events.Add(@{ batch = $batch; token = $token; stdout = $raw; exit = 0 })
     @{ observed = $schedule.slots[$i]; plan = $digest; token = $token; exit = 0
-       raw = Write-Records "$token.jsonl" @($header, $sample)
+       raw = $raw
        thermal = $plan.thermal; reference = $plan.reference; before = 'quiet'; after = 'quiet'
        exclusive = $true; drained = $true; state = 'clean' }
 }
@@ -76,6 +81,66 @@ if ($calibration.phase -cne 'AA' -or $calibration.blocks.Count -ne 1 -or $calibr
     $full.phase -cne 'AA+ABBA' -or $full.blocks.Count -ne 3 -or $full.blocks[1].first -ne -1 -or
     $full.blocks[1].second -ne -3 -or $full.blocks[1].d -ne -2 -or $full.blocks[2].first -ne 1 -or
     $full.blocks[2].second -ne -1 -or $full.blocks[2].d -ne 0) { throw 'Block arithmetic' }
+
+# Freeze the simulated observer's stream independently of subsequent receipt mix-ups.
+Invoke-Case 'missing-witness' 1 @('audit-witness', $dir, $digest, $batch, $aa, $aa)
+$wa = Write-Records 'aa.witness.jsonl' $events[0..7]
+$wb = Write-Records 'abba.witness.jsonl' $events[8..23]
+$strict = @('audit-witness', $dir, $digest, $batch, $aa, $wa)
+$series = $strict + @($abba, $wb)
+$one = Invoke-Case 'witness-aa' 0 $strict
+$both = Invoke-Case 'witness-series' 0 $series
+if ($one.report.phase -cne 'AA' -or $one.aaWitness -cne $wa -or $null -ne $one.abbaWitness -or
+    $both.batch -cne $batch -or $both.aa -cne $aa -or $both.aaWitness -cne $wa -or
+    $both.abba -cne $abba -or $both.abbaWitness -cne $wb -or
+    ($both.report | ConvertTo-Json -Depth 10) -cne ($full | ConvertTo-Json -Depth 10) -or
+    $entries[0].raw -cne $entries[2].raw) { throw 'Witness report or identical-byte control' }
+
+Invoke-Case 'incomplete-arguments' 2 ($strict + $abba)
+Invoke-Case 'wrong-batch' 1 @('audit-witness', $dir, $digest, ('E' * 32), $aa, $wa)
+Invoke-Case 'wrong-witness-seal' 1 ($strict + @($abba, $abba))
+
+# Each receipt has its actual hash. The original witness must catch all three changes.
+function Test-Reassignment($name, $from, $to, [switch]$MoveToken) {
+    $changed = $entries[4..11] | ForEach-Object { $_.Clone() }
+    foreach ($i in 0..($from.Count - 1)) {
+        $source = $entries[$from[$i]]
+        $dest = $changed[$to[$i] - 4]
+        if ($MoveToken) { $dest.token = $source.token }
+        else { Copy-Item "$dir/$($source.token).saved" "$dir/$($dest.token).jsonl" }
+        $dest.raw = $source.raw
+    }
+    $seal = Write-Records 'abba.jsonl' $changed
+    Invoke-Case $name 1 ($strict + @($seal, $wb))
+}
+foreach ($i in 0,4,5) { Copy-Item "$dir/$($entries[$i].token).jsonl" "$dir/$($entries[$i].token).saved" }
+Test-Reassignment 'swap-pairs' @(4,5) @(5,4) -MoveToken
+Test-Reassignment 'swap-files' @(4,5) @(5,4)
+Copy-Item "$dir/$($entries[4].token).saved" "$dir/$($entries[4].token).jsonl"
+Test-Reassignment 'reuse-aa-file' @(0) @(5)
+foreach ($i in 4,5) { Copy-Item "$dir/$($entries[$i].token).saved" "$dir/$($entries[$i].token).jsonl" }
+$null = Write-Records 'abba.jsonl' $entries[4..11]
+
+function Test-Events($name, $rows) {
+    $seal = Write-Records 'abba.witness.jsonl' $rows
+    Invoke-Case $name 1 ($strict + @($abba, $seal))
+}
+Test-Events 'missing-exit' $events[8..22]
+Test-Events 'extra-pair' $events[8..23 + 22..23]
+Test-Events 'duplicate-pair' $events[8..21 + 20..21]
+Test-Events 'reordered' $events[10..11 + 8..9 + 12..23]
+$wrongImage = $schedule.slots[11].PSObject.Copy()
+$wrongImage.image = $plan.b
+foreach ($key in 'batch','plan','observed','token','stdout','exit') {
+    $bad = $events[8..23]
+    $pos = if ($key -in 'plan','observed') { 14 } else { 15 }
+    $bad[$pos] = $bad[$pos].Clone()
+    $bad[$pos][$key] = @{ batch = 'E' * 32; plan = $aa; observed = $wrongImage
+                         token = $entries[10].token; stdout = $aa; exit = 7 }[$key]
+    Test-Events "witness-$key" $bad
+}
+$null = Write-Records 'abba.witness.jsonl' $events[8..23]
+$null = Invoke-Case 'restored-series' 0 $series
 
 Invoke-Case 'wrong-plan' 1 @('audit', $dir, $aa, $aa)
 Invoke-Case 'wrong-seal' 1 ($cmd + $aa)

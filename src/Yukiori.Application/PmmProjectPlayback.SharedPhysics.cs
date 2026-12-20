@@ -142,13 +142,34 @@ public sealed partial class PmmProjectPlayback
         bool restart = reset || created;
         var plan = restart ? default : PlaybackStepPlan.Create(pmmSharedAccumulator, elapsed);
         double grid = restart ? frame : pmmSharedSampleFrame;
+        int tick = 0;
+        Dictionary<int, int>? skipped = null;
+
+        // The display may be ahead of the solve grid. Only the time left on the actor's
+        // clock plus the pending fraction can fund the last independent rigid step.
+        bool TryTakeLocalStep(int id)
+        {
+            var actor = entries[id].Controller!;
+            if (actor.SoftBodiesEnabled || frame <= actor.DurationFrames) return true;
+            double localElapsed = LocalElapsed(elapsed, actor.DurationFrames);
+            if (tick <= PlaybackStepPlan.Create(pmmSharedAccumulator, localElapsed).Steps) return true;
+            skipped ??= [];
+            skipped[id] = skipped.GetValueOrDefault(id) + 1;
+            return false;
+        }
+
+        Func<int, bool>? takeStep = !useSharedPhysics && !coupledSoftBodies && !saved ? TryTakeLocalStep : null;
         try
         {
             if (restart)
                 EvaluatePmmSharedBoundary(new(frame, frame, BoundaryAction.Reset), ik, morphs, saved);
             else
                 grid = plan.Execute(grid, frame, PlaybackTiming.ExplicitFrame, entries.Values, static entry => entry.Controller,
-                    clock => EvaluatePmmSharedBoundary(clock, ik, morphs, saved));
+                    clock =>
+                    {
+                        if (clock.Step) tick++;
+                        EvaluatePmmSharedBoundary(clock, ik, morphs, saved, clock.Step ? takeStep : null);
+                    });
             PublishPlayback(frame, saved);
             pmmSharedAccumulator = plan.RemainderSeconds;
             pmmSharedSampleFrame = grid;
@@ -156,9 +177,9 @@ public sealed partial class PmmProjectPlayback
             status.IsFaulted = false;
             status.LastStepCount = plan.Steps;
             status.DiscardedSeconds = restart ? 0 : status.DiscardedSeconds + plan.DiscardedSeconds;
-            foreach (var independent in pmmIndependentStatuses.Values)
+            foreach (var (id, independent) in pmmIndependentStatuses)
             {
-                independent.LastStepCount = status.LastStepCount;
+                independent.LastStepCount = status.LastStepCount - (skipped?.GetValueOrDefault(id) ?? 0);
                 independent.DiscardedSeconds = status.DiscardedSeconds;
                 independent.IsFaulted = false;
             }
@@ -186,10 +207,11 @@ public sealed partial class PmmProjectPlayback
         return outside;
     }
 
-    private void EvaluatePmmSharedBoundary(BoundaryClock clock, bool ik, bool morphs, bool saved)
+    private void EvaluatePmmSharedBoundary(BoundaryClock clock, bool ik, bool morphs, bool saved,
+        Func<int, bool>? takeLocalStep = null)
     {
         double frame = clock.Frame;
-        bool reset = clock.Reset, step = clock.Step;
+        bool reset = clock.Reset;
         bool Frozen(CharacterAnimationController actor) => !saved && clock.CanFreeze(actor);
         uint integer = (uint)Math.Floor(frame);
         var bindings = entries.ToDictionary(pair => pair.Key, pair => ParentsAt(pair.Value.Source.Source, integer, saved));
@@ -216,7 +238,7 @@ public sealed partial class PmmProjectPlayback
             }
         }
         var pending = new List<PendingPmmActor>();
-        var pendingById = new Dictionary<int, (CharacterAnimationController.SharedPreparedPhysicsSample Pose, SharedPhysicsActorSample Input)>();
+        var pendingById = new Dictionary<int, PendingPmmActor>();
         var softOnlyById = new Dictionary<int, (CharacterAnimationController.SharedPreparedPhysicsSample Pose, bool Frozen)>();
         var phase1Outside = new Dictionary<int, Dictionary<int, Matrix4x4>>();
         var nonPhysicalAttached = new Dictionary<int, (double Local, bool SampleFrozen)>();
@@ -263,10 +285,16 @@ public sealed partial class PmmProjectPlayback
                 var preparation = projectCoupled
                     ? controller.ProjectCoupledParent(ik, morphs, disabled, outside, windows)
                     : controller.BeginWorldSample(local, ik, morphs, disabled, frozen, outside, trackWindowChanged);
+                // Complete the terminal pose without integrating a partial tick. Already frozen
+                // actors keep the usual kinematic step so moving attachments still propagate.
+                var actorClock = !frozen && takeLocalStep?.Invoke(id) == false
+                    ? clock with { Action = BoundaryAction.Reflect, StoppedThrough = controller.DurationFrames }
+                    : clock;
                 var input = preparation.CreateActorSample(SharedActorId(id), disabled,
-                    applyImpulses: step, displayOnly: clock.IsDisplayOnly(frozen, controller.DurationFrames));
-                pending.Add(new(id, preparation, input));
-                pendingById[id] = (preparation, input);
+                    applyImpulses: actorClock.Step, displayOnly: actorClock.IsDisplayOnly(frozen, controller.DurationFrames));
+                var actor = new PendingPmmActor(id, preparation, input, actorClock);
+                pending.Add(actor);
+                pendingById[id] = actor;
                 var world = PmmWorld(id);
                 if (!world.ContainsActor(input.ActorId))
                     world.AddActor(input.ActorId, PmxCharacterPhysicsAdapter.Convert(entry.Source.Model).Definition, Matrix4x4.Identity, input.BeforePhysicsBoneWorlds);
@@ -293,8 +321,8 @@ public sealed partial class PmmProjectPlayback
                 if (pendingById.TryGetValue(id, out var item))
                 {
                     entry.Frame = PmmSharedLocalFrame(entry, item.Pose.Complete(results[item.Input.ActorId],
-                        PmmSoftRigidWorlds(id), clock.SoftElapsed(item.Input.Frozen), afterOutside));
-                    if (clock.Reset || clock.Step) controller.CommitSharedSolve();
+                        PmmSoftRigidWorlds(id), item.Clock.SoftElapsed(item.Input.Frozen), afterOutside));
+                    if (item.Clock.Reset || item.Clock.Step) controller.CommitSharedSolve();
                     if (!saved && !item.Input.Frozen)
                         controller.AnchorStoppedActor(PmmWorld(id), item.Input.ActorId);
                     if (afterOutside is not null) updatedInPhase3.Add(id);
@@ -324,7 +352,7 @@ public sealed partial class PmmProjectPlayback
     }
 
     private readonly record struct PendingPmmActor(int Id, CharacterAnimationController.SharedPreparedPhysicsSample Pose,
-        SharedPhysicsActorSample Input);
+        SharedPhysicsActorSample Input, BoundaryClock Clock);
 
     private Dictionary<Guid, Matrix4x4[]> ResolvePmmWorlds(List<PendingPmmActor> pending, BoundaryClock clock, bool saved)
     {
@@ -340,10 +368,9 @@ public sealed partial class PmmProjectPlayback
         var results = new Dictionary<Guid, Matrix4x4[]>();
         // A group's samples can only reach its own world. Noise is sampled once for the scene,
         // not once per actor; separate worlds therefore receive the identical acceleration.
-        (SharedCharacterPhysicsSession World, SharedPhysicsActorSample[] Samples)[] batches = useSharedPhysics
-            ? [(World: pmmSharedWorld!, Samples: pending.Select(item => item.Input).ToArray())]
-            : pending.GroupBy(item => PmmWorld(item.Id))
-                .Select(group => (World: group.Key, Samples: group.Select(item => item.Input).ToArray())).ToArray();
+        (SharedCharacterPhysicsSession World, SharedPhysicsActorSample[] Samples, BoundaryClock Clock)[] batches = useSharedPhysics
+            ? [(pmmSharedWorld!, pending.Select(item => item.Input).ToArray(), clock)]
+            : pending.Select(item => (PmmWorld(item.Id), new[] { item.Input }, item.Clock)).ToArray();
         foreach (var batch in batches)
         {
             var world = batch.World; var samples = batch.Samples;
@@ -362,7 +389,7 @@ public sealed partial class PmmProjectPlayback
                 var pins = clock.Reset ? controller.PrepareCoupledTargets(item.Pose) : targets![i];
                 controller.PublishCoupledTargets(pins, item.Input.Frozen, clock.Step || clock.Reset);
             }
-            foreach (var result in clock.Resolve(world, samples, gravity)) results.Add(result.Key, result.Value);
+            foreach (var result in batch.Clock.Resolve(world, samples, gravity)) results.Add(result.Key, result.Value);
         }
         return results;
     }

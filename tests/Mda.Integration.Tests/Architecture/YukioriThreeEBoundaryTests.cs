@@ -372,7 +372,6 @@ public sealed class YukioriThreeEBoundaryTests
         ("PmmProjectPlayback.cs", "PmmProjectImportPlan"),
         ("PmmProjectPlayback.cs", "PreparedPmmModel"),
         ("PmmProjectPlayback.cs", "ScenePmmControlState"),
-        ("SceneAnimationSession.PmmControls.cs", "ScenePmmControlSample"),
         ("SceneAnimationSession.PmmControls.cs", "ScenePmmControlState")
     ];
 
