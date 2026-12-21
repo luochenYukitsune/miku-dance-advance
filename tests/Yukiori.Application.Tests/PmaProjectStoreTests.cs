@@ -1025,6 +1025,15 @@ public sealed partial class PmaProjectStoreTests : IDisposable
         Materials = m.Materials, Bones = m.Bones, Morphs = m.Morphs, DisplayFrames = m.DisplayFrames, RigidBodies = m.RigidBodies, Joints = m.Joints, SoftBodies = m.SoftBodies };
     private static OriginalFrameScene Rest(PmxModel model) => new(PmxOriginalStyleAdapter.FromRestPose(model).Scene, PmxOriginalOutlineAdapter.FromRestPose(model),
         new(Vector4.One, Matrix4x4.Identity, new(0, 0, -10), 30, 1), materials: PmxOriginalFrameAdapter.FromMaterials(model));
+    private string WritePmd(string name, out PmxModel converted)
+    {
+        var model = new PmdModel("legacy", [new(Vector3.Zero, Vector3.UnitZ, Vector2.Zero, 0, 0, 1),
+            new(Vector3.UnitX, Vector3.UnitZ, Vector2.Zero, 0, 0, 1), new(Vector3.UnitY, Vector3.UnitZ, Vector2.Zero, 0, 0, 1)],
+            [0, 1, 2], [new(Vector4.One, Vector3.Zero, new(.3f), 4, "", 0, 3)], [new("root", -1, Vector3.Zero)], 0);
+        string path = Path.Combine(directory, name); File.WriteAllBytes(path, PmdWriter.ToBytes(model));
+        using var input = File.OpenRead(path); converted = PmdPmxAdapter.Convert(PmdReader.Read(input));
+        return path;
+    }
     private static SceneAnimationModelAsset LoadModel(string path, CancellationToken token)
     { token.ThrowIfCancellationRequested(); using var input = File.OpenRead(path); var model = PmxReader.Read(input); return new(model, Rest(model)); }
     private sealed class NoPhysics : IProjectPhysicsBackendProvider

@@ -6,6 +6,7 @@
 
 using System.IO.Compression;
 using System.Text.Json;
+using Yukiori.Formats;
 using Yukiori.Formats.Rights;
 
 namespace Yukiori.Application.Rights;
@@ -200,8 +201,8 @@ public static class PmaSharePackageExporter
         var plan = review.PlanShare(excludedKeys, credits?.Language ?? CreditLanguage.ZhCn);
         review.RequireCurrent(session, cancellationToken);
         var excluded = plan.ExcludedAssetKeys.ToHashSet(StringComparer.Ordinal);
-        var selected = Project(session, review, excluded);
-        var published = PublishedRecords(review, selected);
+        var (selected, models) = Project(session, review, excluded);
+        var published = PublishedRecords(review, selected, models, cancellationToken);
         plan = SharePackageRightsPlanner.CreatePlan(published, SaveAudienceMode.PublicSharePackage,
             plan.ExcludedAssetKeys, credits?.Language ?? CreditLanguage.ZhCn);
         var result = Render(published, plan, credits);
@@ -214,7 +215,7 @@ public static class PmaSharePackageExporter
 
         // A share has a fresh identity and no retained aliases. SaveNewCopy owns validation,
         // collision handling, cancellation and publication, just as for native recovery copies.
-        using var snapshot = new PmaSaveSnapshot(new(selected, new(), [], extensions,
+        using var snapshot = new PmaSaveSnapshot(new(selected, new() { ModelOverrides = models }, [], extensions,
             Guid.NewGuid(), null, PmaPackageKind.Modern, new()));
         // Deny the model bytes under every reviewed representation, without denying
         // textures or motions independently required by a surviving model.
@@ -239,9 +240,10 @@ public static class PmaSharePackageExporter
     private static IReadOnlyList<AssetRightsRecord> PrivateRecords(SceneProjectSession session,
         ProjectRightsInspection review, CancellationToken token)
     {
-        if (session.PmaRetention is not { } retained) return review.Records;
-        var versions = SceneProjectRightsInspector.Versions(retained)
-            .ToDictionary(pair => pair.Version.ObjectId, pair => pair.Credit);
+        // A first save has no retained version, yet a bound PMD already diverges from its raw file.
+        var versions = session.PmaRetention is { } retained
+            ? SceneProjectRightsInspector.Versions(retained).ToDictionary(pair => pair.Version.ObjectId, pair => pair.Credit)
+            : new Dictionary<Guid, ModelCredit>();
         var originals = review.Models.Where(pair => versions.TryGetValue(pair.Key, out var saved) && saved == pair.Value)
             .Select(pair => pair.Value).ToHashSet();
         var keys = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -251,11 +253,12 @@ public static class PmaSharePackageExporter
             var model = review.Models[item.Id];
             // Use the common credit only if the original will survive this save.
             // A lone newly added copy becomes its own raw backup.
-            string key = model.LiveEdit ?? (originals.Contains(model) ? model.ForArchive().Key : model.Source);
+            string? stored = StoredEdit(item, model, overrides.GetValueOrDefault(item.Id), token);
+            string key = stored ?? (originals.Contains(model) ? model.ForArchive().Key : model.Source);
             if (versions.TryGetValue(item.Id, out var version)
-                && (model.LiveEdit is not null || model.Source != version.Source))
+                && (stored is not null || model.Source != version.Source))
             {
-                string edited = model.LiveEdit ?? SceneProjectRightsInspector.PortableKey(
+                string edited = stored ?? SceneProjectRightsInspector.PortableKey(
                     item, overrides.GetValueOrDefault(item.Id), token);
                 var target = version with { Source = edited };
                 key = target.ForArchive().Key;
@@ -267,13 +270,14 @@ public static class PmaSharePackageExporter
 
     // An opened package points at a portable edited model. In a fresh share that file
     // becomes the original source, so its digest must also identify the retained credit.
-    private static AssetRightsRecord[] PublishedRecords(ProjectRightsInspection review, PmaProjectInputs selected)
+    private static AssetRightsRecord[] PublishedRecords(ProjectRightsInspection review, PmaProjectInputs selected,
+        Dictionary<Guid, PmxModel> models, CancellationToken token)
     {
         var keys = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var item in selected.Composition.Objects)
         {
             var model = review.Models[item.Id];
-            Bind(keys, model.Key, model.LiveEdit ?? model.Source);
+            Bind(keys, model.Key, StoredEdit(item, model, models.GetValueOrDefault(item.Id), token) ?? model.Source);
         }
         return Rebind(review.Records, keys).Select(record => record with
         {
@@ -281,6 +285,16 @@ public static class PmaSharePackageExporter
             SanitizedExcerpts = [],
             AutomaticSnapshot = null
         }).ToArray();
+    }
+
+    // Inspection detects a live edit for PMX sources only. A bound PMD is always stored as the
+    // PMX converted from its binding, so that file identifies its credit when the package reopens.
+    private static string? StoredEdit(EditableSceneObject item, ModelCredit model, PmxModel? bound, CancellationToken token)
+    {
+        if (model.LiveEdit is not null || bound is null
+            || Path.GetExtension(item.SourcePath).Equals(".pmx", StringComparison.OrdinalIgnoreCase))
+            return model.LiveEdit;
+        return SceneProjectRightsInspector.PortableKey(item, bound, token);
     }
 
     private static void Bind(Dictionary<string, string> keys, string previous, string current)
@@ -345,8 +359,8 @@ public static class PmaSharePackageExporter
         => new(plan, RightsExportFormatter.ExportCredits(records, credits, plan),
             RightsExportFormatter.ExportArchiveJson(records, plan, credits?.Language ?? CreditLanguage.ZhCn));
 
-    private static PmaProjectInputs Project(SceneProjectSession session, ProjectRightsInspection review,
-        HashSet<string> excluded)
+    private static (PmaProjectInputs Inputs, Dictionary<Guid, PmxModel> Models) Project(SceneProjectSession session,
+        ProjectRightsInspection review, HashSet<string> excluded)
     {
         var source = session.CapturePmaSaveInputs();
         var animation = source.Animation;
@@ -363,6 +377,9 @@ public static class PmaSharePackageExporter
         };
         foreach (var id in removed) edit.RemoveObject(id);
         if (removed.Length != 0) session.DetachLightsFromRemovedParents(edit);
+        // A binding also carries its actor's in-memory model. Excluding only the motion
+        // must still publish that reviewed model, not the unedited disk source.
+        var models = edit.Motions.ToDictionary(m => m.ObjectId, m => m.Model);
         edit.Motions.RemoveAll(m => excluded.Contains(review.Motions[m.ObjectId]));
         var bound = edit.Motions.Select(m => m.ObjectId).ToHashSet();
         bool Connected(Guid child, Guid parent) => bound.Contains(child) && bound.Contains(parent);
@@ -377,7 +394,7 @@ public static class PmaSharePackageExporter
             edit.Motions[i] = motion with { Detachment = trimmed.IsEmpty ? null : trimmed };
         }
 
-        return source with
+        var inputs = source with
         {
             Retained = null,
             ProjectIdentity = null,
@@ -392,5 +409,6 @@ public static class PmaSharePackageExporter
                 SceneMotion = review.SceneMotion is { } key && excluded.Contains(key) ? null : animation.SceneMotion
             }
         };
+        return (inputs, models);
     }
 }

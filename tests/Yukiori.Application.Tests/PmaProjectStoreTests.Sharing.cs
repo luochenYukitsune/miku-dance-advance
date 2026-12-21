@@ -560,6 +560,62 @@ public sealed partial class PmaProjectStoreTests
     }
 
     [Fact]
+    public void ShareExcludedMotionStillPublishesTheReviewedLiveModelEdit()
+    {
+        using var project = Fixture(out var model, out var id);
+        var edited = ChangeModel(model, node => node["Materials"]![0]!["Diffuse"]!["W"] = .25f);
+        project.Edit(edit => edit.Motions[0] = edit.Motions[0] with { Model = edited }, Token);
+        var initial = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string key = initial.ModelKeys[id];
+        string motion = "sha256:" + Assert.Single(project.CaptureAuthoredContent().Motions).Asset!.Sha256;
+        var review = initial.Revise(new AssetRightsOverride(key, Authors: ["Variant"]));
+        string share = Path.Combine(directory, "motionless.pma");
+        var result = PmaSharePackageExporter.SaveSharePackage(share, project, review, [motion], cancellationToken: Token);
+        Assert.Equal(motion, Assert.Single(result.Plan.MissingAssetManifest).AssetKey);
+        Assert.Single(project.CaptureAuthoredContent().Motions);
+
+        // The binding is gone, but the package must still hold the model that was reviewed.
+        using var reopened = Reopen(share);
+        Assert.Empty(reopened.Session.CaptureAuthoredContent().Motions);
+        using (var input = File.OpenRead(Assert.Single(reopened.Session.Objects).SourcePath))
+            Assert.Equal(.25f, PmxReader.Read(input).Materials[0].Diffuse.W);
+        var fresh = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        Assert.Equal(key, fresh.ModelKeys[id]);
+        Assert.Equal("Variant", Assert.Single(Assert.Single(fresh.Records, r => r.AssetKey == key).Authors));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShareFirstSaveBindsBoundPmdCreditToTheConvertedModelThatReopens(bool share)
+    {
+        using var project = Fixture(out _, out _);
+        string source = WritePmd("legacy.pmd", out var converted);
+        Guid id = Guid.Empty;
+        project.Edit(edit =>
+        {
+            id = edit.Composition.Add("legacy", source, ModelRole.Character, Rest(converted)).Id;
+            edit.Motions.Add(edit.Motions[0] with { ObjectId = id, Model = converted });
+        }, Token);
+        var initial = SceneProjectRightsInspector.Inspect(project, cancellationToken: Token);
+        string key = initial.ModelKeys[id];
+        var review = initial.Revise(new AssetRightsOverride(key, Authors: ["Corrected"],
+            Terms: new(TermPolicyState.Prohibited)));
+        string path = Path.Combine(directory, share ? "pmd-share.pma" : "pmd-private.pma");
+        if (share) PmaSharePackageExporter.SaveSharePackage(path, project, review, [], cancellationToken: Token);
+        else PmaSharePackageExporter.SavePrivateCopy(path, project, review, cancellationToken: Token);
+
+        // A bound PMD is stored as its converted PMX, whose digest names the model on reopen.
+        using var reopened = Reopen(path);
+        var fresh = SceneProjectRightsInspector.Inspect(reopened.Session, cancellationToken: Token);
+        string active = fresh.ModelKeys[id];
+        Assert.NotEqual(key, active);
+        var credit = Assert.Single(fresh.Records, r => r.AssetKey == active);
+        Assert.Equal("Corrected", Assert.Single(credit.Authors));
+        Assert.Equal(TermPolicyState.Prohibited, credit.Terms.Redistribution);
+    }
+
+    [Fact]
     public void ShareRefusesExcludedBytesAlsoRequiredByRetainedTexture()
     {
         using var session = Fixture(out _, out _);
