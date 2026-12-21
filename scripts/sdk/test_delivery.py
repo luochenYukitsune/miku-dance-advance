@@ -72,18 +72,11 @@ def expected_files(parts):
     return files
 
 
-def package_version(name, versions):
-    if versions is not None:
-        require(name in versions, f"missing package version for {name}")
-        return versions[name]
-    return "3.0.0" if name == CONTRACT else "1.0.0"
-
-
 def create_project(root, references, content="", versions=None, *, project_name="Host",
                    output_type="Exe", license_bytes=HOST, program_cs=None, extra_props=""):
     root.mkdir(parents=True)
     items = "".join(
-        f'<PackageReference Include="{name}" Version="[{package_version(name, versions)}]" />'
+        f'<PackageReference Include="{name}" Version="[{verify.package_version(name, versions)}]" />'
         for name in references
     )
     license_item = ""
@@ -137,8 +130,8 @@ def exercise(tool, root, refs, parts, versions=None):
 
     if root.name != "Cpu":
         return
-    anim_ver = package_version("Yukiori.Animation", versions)
-    formats_ver = package_version("Yukiori.Formats", versions)
+    anim_ver = verify.package_version("Yukiori.Animation", versions)
+    formats_ver = verify.package_version("Yukiori.Formats", versions)
     for path in (PMM, SABA):
         for action, directory in (("build", build), ("publish", build / "publish")):
             existing = directory / NOTICES / path
@@ -352,6 +345,8 @@ def exercise_closed_source_game(feed, cache, work, refs, parts, versions=None, k
         expected_assets={"Data/scene.pak": GAME_ASSET},
         allow_pdb=False,
         release_provenance_kit=kit_root,
+        package_feed=feed,
+        expected_yukiori={"Yukiori." + part for part in parts},
     )
 
     empty_feed = work / "ClosedSourceGame-EmptyFeed"
@@ -407,7 +402,7 @@ def main():
         if packages_manifest.exists() or packages_manifest.is_symlink():
             require(packages_manifest.is_file(), "invalid packages.json: not a file")
             require(feed_packages == read(packages_manifest), "feed drift against packages.json")
-        versions = verify.load_package_versions(kit_root, feed_packages=feed_packages)
+        versions = verify.load_package_versions(kit_root, feed_packages=feed_packages, feed_dir=feed)
 
     cases = [("Cpu", [APP], COMPONENTS), ("Direct", ["Yukiori.Formats"], ["Core", "Formats"]),
              ("Multi", [APP, "Yukiori.Physics", "Yukiori.Animation"], COMPONENTS)]
