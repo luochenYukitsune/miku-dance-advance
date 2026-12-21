@@ -11,8 +11,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+from zipfile import ZipFile
 
-from assets import ALLOWED, APP, BEPU, BULLET, CONTRACT, PLUGINS, PLUGIN_LIBRARIES, RENDER, audit, check_notices
+from assets import (
+    ALLOWED, APP, BEPU, BULLET, CONTRACT, PLUGINS, PLUGIN_LIBRARIES, RENDER, SHA40_RE,
+    audit, check_notices, read_nuspec_metadata,
+)
 from offline import Dotnet, digest, read, require, save
 
 KIT = Path(__file__).resolve().parent
@@ -52,7 +56,16 @@ MISSING = {
 }
 
 
-def load_package_versions(kit=KIT, feed_packages=None):
+def check_release_package(path, entry, commit):
+    name = entry["id"]
+    require(path.is_file() and digest(path) == entry["sha256"], f"{name} release package digest mismatch")
+    with ZipFile(path) as archive:
+        meta = read_nuspec_metadata(archive)
+    require(meta["id"] == name and meta["version"] == entry["version"], f"{name} nuspec identity mismatch")
+    require(meta["repositoryCommit"] == commit, f"{name} nuspec repository commit mismatch")
+
+
+def load_package_versions(kit=KIT, feed_packages=None, *, feed_dir=None):
     path = Path(kit) / PROVENANCE
     if not path.exists():
         return None
@@ -68,6 +81,8 @@ def load_package_versions(kit=KIT, feed_packages=None):
     release_version = data.get("version")
     require(isinstance(release_version, str) and bool(SEMVER_RE.match(release_version)),
             f"invalid {PROVENANCE}: invalid release version")
+    commit = data.get("commitSha")
+    require(isinstance(commit, str) and SHA40_RE.fullmatch(commit), f"invalid {PROVENANCE}: invalid commitSha")
     selection = data.get("selection")
     expected_keys = {key for key, _ in SELECTION_PROFILES}
     require(isinstance(selection, dict) and set(selection) == expected_keys
@@ -128,12 +143,23 @@ def load_package_versions(kit=KIT, feed_packages=None):
     require(not extra, f"unexpected package(s) in {PROVENANCE}: {', '.join(extra)}")
     if feed_packages is not None:
         require(provenance_files == feed_packages, f"{PROVENANCE} does not match packages.json")
+        feed = Path(feed_dir) if feed_dir is not None else Path(kit) / "feed"
+        for entry in entries:
+            if entry["kind"] == "yukiori":
+                check_release_package(feed / entry["file"], entry, commit)
     return versions
+
+
+def package_version(name, versions):
+    if versions is not None:
+        require(name in versions, f"missing package version for {name}")
+        return versions[name]
+    return "3.0.0" if name == CONTRACT else "1.0.0"
 
 
 def resolve_direct_references(name, versions=None):
     if versions is None:
-        return {key: "3.0.0" if key == CONTRACT else "1.0.0" for key in ENTRIES[name]}
+        return {key: package_version(key, versions) for key in ENTRIES[name]}
     missing = [key for key in sorted(ALLOWED[name]) if key not in versions]
     require(not missing, f"missing package(s) for {name} in {PROVENANCE}: {', '.join(missing)}")
     return {key: versions[key] for key in ENTRIES[name]}

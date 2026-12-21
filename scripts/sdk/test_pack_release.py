@@ -292,6 +292,7 @@ def make_provenance_data(
     dxc=False,
     plugin=False,
     dep_versions=None,
+    kit=None,
 ):
     deps = {
         "SharpZipLib": "1.4.2",
@@ -325,6 +326,17 @@ def make_provenance_data(
         file_ver = pkg_ver if is_yukiori else pkg_ver.split("+", 1)[0]
         filename = f"{pkg_id}.{file_ver}.nupkg" if is_yukiori else f"{pkg_id.lower()}.{file_ver}.nupkg"
         raw = f"{pkg_id}/{pkg_ver}".encode("utf-8")
+        if kit is not None:
+            path = kit / "feed" / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if is_yukiori:
+                with ZipFile(path, "w") as package:
+                    package.writestr(pkg_id + ".nuspec", make_nuspec(
+                        pkg_id, pkg_ver, DEFAULT_RELEASE_DESCRIPTION, COMMIT_40))
+                    package.writestr(f"lib/net10.0/{pkg_id}.dll", raw)
+                raw = path.read_bytes()
+            else:
+                path.write_bytes(raw)
         sha256 = hashlib.sha256(raw).hexdigest()
         sha512_raw = hashlib.sha512(raw).digest()
         packages.append(dict(
@@ -372,7 +384,7 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
                 kit = base / "kit"
                 stage_sample_kit(kit, plugin=True)
                 provenance, feed_packages = make_provenance_data(
-                    release_version, bepu=True, bullet=True, plugin=True
+                    release_version, bepu=True, bullet=True, plugin=True, kit=kit
                 )
                 (kit / verify.PROVENANCE).write_text(
                     json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
@@ -401,6 +413,94 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
                         xml = csproj.read_text(encoding="utf-8")
                         for pkg_id, pkg_ver in expected_refs.items():
                             self.assertIn(f'<PackageReference Include="{pkg_id}" Version="[{pkg_ver}]" />', xml)
+
+    def test_release_commit_must_match_each_package_even_after_rehash(self):
+        for name, version, commit, diagnostic in (
+            (verify.CONTRACT, "1.2.3", None, "repository commit"),
+            (verify.CONTRACT, "1.2.3", "a" * 40, "repository commit"),
+            (verify.APP, "1.2.3", COMMIT_40, "identity"),
+            (verify.CONTRACT, "1.2.4", COMMIT_40, "identity"),
+        ):
+            with self.subTest(name=name, version=version, commit=commit), TemporaryDirectory() as tmp:
+                kit = Path(tmp)
+                data, hashes = make_provenance_data("1.2.3", plugin=True, kit=kit)
+                entry = next(e for e in data["packages"] if e["id"] == verify.CONTRACT)
+                path = kit / "feed" / entry["file"]
+                with ZipFile(path, "w") as package:
+                    package.writestr(verify.CONTRACT + ".nuspec", make_nuspec(
+                        name, version, DEFAULT_RELEASE_DESCRIPTION, commit))
+                hashes[path.name] = entry["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                (kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, diagnostic):
+                    verify.load_package_versions(kit, feed_packages=hashes)
+
+    def test_conflicting_repository_declarations_are_rejected(self):
+        with TemporaryDirectory() as tmp:
+            kit = Path(tmp)
+            data, hashes = make_provenance_data("1.2.3", kit=kit)
+            entry = next(e for e in data["packages"] if e["id"] == verify.APP)
+            path = kit / "feed" / entry["file"]
+            spec = make_nuspec(verify.APP, "1.2.3", DEFAULT_RELEASE_DESCRIPTION, COMMIT_40)
+            with ZipFile(path, "w") as package:
+                package.writestr(verify.APP + ".nuspec", spec.replace(
+                    b"</metadata>", b'<repository commit="other" /></metadata>'))
+            hashes[path.name] = entry["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            (kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "duplicate <repository>"):
+                verify.load_package_versions(kit, feed_packages=hashes)
+
+    def test_game_images_match_selected_release_packages(self):
+        from test_deployment_isolation import NOTICES_DIR, audit_distribution_tree
+
+        with TemporaryDirectory() as tmp:
+            kit, game = Path(tmp) / "kit", Path(tmp) / "game"
+            data, _ = make_provenance_data("1.2.3", bepu=True, plugin=True, kit=kit)
+            (kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
+            (game / NOTICES_DIR).mkdir(parents=True)
+            declaration = Path("THIRD_PARTY_NOTICES.md")
+            (game / NOTICES_DIR / declaration).write_bytes(b"test")
+            (game / "LICENSE").write_bytes(b"host")
+            selected = {verify.APP, verify.CONTRACT}
+            for name in selected:
+                (game / (name + ".dll")).write_bytes(f"{name}/1.2.3".encode())
+
+            def audit():
+                return audit_distribution_tree(
+                    game, expected_notices={declaration: b"test"}, host_license_bytes=b"host",
+                    release_provenance_kit=kit, expected_yukiori=selected)
+
+            self.assertEqual(audit()["provenanceVersion"], "1.2.3")
+            for name in sorted(selected):
+                image = game / (name + ".dll")
+                original = image.read_bytes()
+                image.write_bytes(b"other build")
+                with self.assertRaisesRegex(RuntimeError, name):
+                    audit()
+                image.unlink()
+                with self.assertRaisesRegex(RuntimeError, name):
+                    audit()
+                image.write_bytes(original)
+            # The ordinary CI kit uses different versions for the application and the contract.
+            local = Path(tmp) / "local"
+            local.mkdir()
+            for name, version in ((verify.APP, "1.0.0"), (verify.CONTRACT, "3.0.0")):
+                with ZipFile(local / f"{name}.{version}.nupkg", "w") as package:
+                    package.writestr(f"lib/net10.0/{name}.dll", (game / (name + ".dll")).read_bytes())
+            result = audit_distribution_tree(
+                game, expected_notices={declaration: b"test"}, host_license_bytes=b"host",
+                package_feed=local, expected_yukiori=selected)
+            self.assertIsNone(result["provenanceVersion"])
+            private_copy = game / "plugins" / "example" / "Yukiori.Plugins.Contracts.dll"
+            private_copy.parent.mkdir(parents=True)
+            private_copy.write_bytes((game / private_copy.name).read_bytes())
+            with self.assertRaisesRegex(RuntimeError, "Yukiori.Plugins.Contracts"):
+                audit_distribution_tree(
+                    game, expected_notices={declaration: b"test"}, host_license_bytes=b"host",
+                    package_feed=local, expected_yukiori=selected)
+            private_copy.unlink()
+            (game / "Yukiori.Physics.Bepu.dll").write_bytes(b"unselected")
+            with self.assertRaisesRegex(RuntimeError, "Yukiori.Physics.Bepu"):
+                audit()
 
     def test_local_mode_without_provenance_falls_back_to_default_versions(self):
         with TemporaryDirectory() as tmp:
@@ -446,6 +546,8 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
                 ("bool-schema", lambda d: d.__setitem__("schemaVersion", True), "unsupported schemaVersion"),
                 ("bad-mode", lambda d: d.__setitem__("mode", "local"), "mode must be release"),
                 ("newline-version", lambda d: d.__setitem__("version", "1.2.3\n"), "invalid release version"),
+                ("missing-commit", lambda d: d.pop("commitSha"), "invalid commitSha"),
+                ("newline-commit", lambda d: d.update(commitSha=COMMIT_40 + "\n"), "invalid commitSha"),
                 ("bad-selection", lambda d: d.__setitem__("selection", {"bepu": False}), "invalid selection"),
                 ("empty-packages", lambda d: d.__setitem__("packages", []), "non-empty list"),
             ):
@@ -496,7 +598,7 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
             # 7. Requesting profile not included in provenance selection (e.g. Plugin when plugin=False)
             cpu_only_kit = base / "cpu-only"
             cpu_only_kit.mkdir()
-            data, feed_packages = make_provenance_data("1.2.3", plugin=False)
+            data, feed_packages = make_provenance_data("1.2.3", plugin=False, kit=cpu_only_kit)
             (cpu_only_kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
             versions = verify.load_package_versions(cpu_only_kit, feed_packages=feed_packages)
             with self.assertRaisesRegex(RuntimeError, "missing package.*Yukiori.Plugins"):
@@ -518,6 +620,7 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
                         "0.9.0-rc.1",
                         dxc=True,
                         dep_versions={"PolySharp": valid_meta},
+                        kit=kit,
                     )
                     (kit / verify.PROVENANCE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
                     versions = verify.load_package_versions(kit, feed_packages=feed_packages)

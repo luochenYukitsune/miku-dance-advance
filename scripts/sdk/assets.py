@@ -7,10 +7,13 @@
 """Assertions against independent allowed packages and the two actual SDK manifests."""
 import hashlib
 from pathlib import Path
+import re
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from offline import digest, read, require
 
+SHA40_RE = re.compile(r"^[0-9a-f]{40}\Z")
 APP = "Yukiori.Application"
 CONTRACT = "Yukiori.Plugins.Contracts"
 RENDER = "Yukiori.Rendering.D3D12"
@@ -33,6 +36,35 @@ NATIVE = {
     RENDER: {"dxc.exe", "dxil.dll", "dxcompiler.dll", "LICENSE-LLVM.txt", "LICENSE-MIT.txt", "LICENSE-MS.txt"},
 }
 TARGET = ".NETCoreApp,Version=v10.0/win-x64"
+
+
+def read_nuspec_metadata(archive):
+    nuspecs = [name for name in archive.namelist() if name.endswith(".nuspec") and "/" not in name]
+    require(len(nuspecs) == 1, f"expected 1 root .nuspec in package, found {len(nuspecs)}")
+    root = ET.fromstring(archive.read(nuspecs[0]))
+    ns = ""
+    if root.tag.startswith("{") and "}" in root.tag:
+        ns = root.tag[:root.tag.index("}") + 1]
+    def unique(parent, tag):
+        matches = parent.findall(ns + tag)
+        require(len(matches) <= 1, f"duplicate <{tag}> in .nuspec")
+        return matches[0] if matches else None
+
+    metadata = unique(root, "metadata")
+    require(metadata is not None, "missing <metadata> in .nuspec")
+
+    def field(tag):
+        node = unique(metadata, tag)
+        return node.text.strip() if node is not None and node.text else ""
+
+    repo_node = unique(metadata, "repository")
+    repo_commit = (repo_node.attrib.get("commit") or "").strip().lower() if repo_node is not None else ""
+    return dict(
+        id=field("id"),
+        version=field("version"),
+        description=field("description"),
+        repositoryCommit=repo_commit,
+    )
 
 
 def library(name):

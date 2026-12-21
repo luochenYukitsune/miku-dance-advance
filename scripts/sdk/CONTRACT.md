@@ -12,6 +12,8 @@
 - **D3D12 包随附 Microsoft DXC 的下游再分发义务**：`Yukiori.Rendering.D3D12` 随包携带 Microsoft DirectX Shader Compiler 目标代码（`dxc.exe`、`dxcompiler.dll`、`dxil.dll`）及原版 `LICENSE-LLVM.txt`、`LICENSE-MIT.txt`、`LICENSE-MS.txt`（仅用于 Windows，且绝不被 MPL-2.0 覆盖）。消费并随自身产品再分发该包中 DXC 的下游宿主必须独立履行 `LICENSE-MS.txt` 第 36–48 行条款：在自身应用中为 DXC 增加实质主要功能、仅限 Windows 平台使用与分发、要求下游分发商及终端用户同意对 DXC 与 Microsoft 提供不低于 `LICENSE-MS.txt` 保护水平的条款、就自身应用的分发或使用承担对 Microsoft 的抗辩赔偿与免责义务（纯由未修改可分发代码单独引起的索赔除外）、不得使用 Microsoft 商标暗示背书或使可分发代码受开源源码披露条款传染，并保留全部微软及供应商声明。
 - 使用干净的输出目录。可向同一目录重复发布相同组合。切换组件或版本时另选空目录，任务不会清理旧通知或未知宿主文件。若禁用构建导入、另行裁剪或重组输出，请重新核对最终文件。**标准 MPL-2.0 §3.2(a) 对应源码告知边界与未放行声明**：自动携带通知仅覆盖许可文本与声明文件，**不含**对应源码交付或公开产品发行授权；凡随产品分发任何 `Yukiori.*.dll` 可执行形式（即使未修改任何源码），下游发行方均须按标准 MPL-2.0 §3.2(a) 在随附文档或“关于”界面中自行明确告知对应版本源码的获取方式（含确切版本或提交标识与仓库位置；若修改了任何 MPL-2.0 源文件，还须按 §3.1 公开对应修改文件源码），且宿主 EULA 不得限制用户对 Yukiori 的 MPL-2.0 权利（§3.2(b)）。当前主线自有代码与文档采用标准 MPL-2.0（不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only 不追溯），各第三方专有与开源条件不变，**正式公开 Release 尚未放行**，本地验证包禁止发布。
 
+在 release 模式下，离线验收会将 `sdk-provenance.json` 的提交号与各 Yukiori 包内的 `.nuspec` 声明逐一核对。闭源游戏样例在普通模式与 release 模式下均核对选用的托管 DLL 与包内原件，包括宿主提供的进程内插件契约。单独交付插件时应按实际随附文件判断，若一并分发契约 DLL，也要提供其对应源码获取说明。上述一致性检查不能证明源码可取得或二进制可由该提交复现。
+
 ## 第一次运行
 
 在可信的本地 kit 目录打开 PowerShell。准备 x64 .NET SDK 10 和 Python 3.10+。选择检出之外的可写父目录，避免上级目录的 `Directory.Build.*`、`Directory.Packages.props` 和 `global.json` 干预。
