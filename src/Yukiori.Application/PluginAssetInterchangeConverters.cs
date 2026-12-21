@@ -295,6 +295,21 @@ public static class PluginAssetInterchangeConverters
         return NeutralMeshConversionCore.StagePackageToDirectory(result.Package, directory);
     }
 
+    /// <summary>Review a completed conversion before writing any of its files. Rejection cancels the import.</summary>
+    public static async Task<string> StageReviewedMeshAsync(
+        NeutralMeshConversionResult conversion, string directory,
+        Func<ConversionDiagnosticReport, Task<bool>> confirm, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(conversion);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentNullException.ThrowIfNull(confirm);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (conversion.Diagnostics.RequiresPreWriteNotice && !await confirm(conversion.Diagnostics))
+            throw new OperationCanceledException(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return NeutralMeshConversionCore.StagePackageToDirectory(conversion.Package, directory);
+    }
+
     public static (VmdMotion? ActorMotion, VmdMotion? SceneMotion) ConvertMotionToVmd(
         NeutralImportedMotion motion, string actorModelName)
     {

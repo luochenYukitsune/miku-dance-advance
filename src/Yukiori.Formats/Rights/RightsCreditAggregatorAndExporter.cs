@@ -187,6 +187,11 @@ public static class RightsCreditAggregator
             userNote = cleanNote.Length > 0 ? cleanNote : null;
         }
 
+        // A private annotation makes no assertion about the extracted credit or terms.
+        if (ov.UserNote is not null && ov.DisplayName is null && ov.Authors is null && ov.SourceUrls is null
+            && ov.LicenseSummary is null && ov.Terms is null && ov.TermOverrides is not { Count: > 0 })
+            return record with { UserNote = userNote, RedactedPathCount = redactedCount };
+
         var notices = RightsRuleAnalyzer.BuildTermNotices(effectiveTerms);
         notices.Add(new AssetRightsNotice(
             RightsNoticeCodes.ManualOverrideApplied,
@@ -207,7 +212,10 @@ public static class RightsCreditAggregator
             Authors = authors,
             SourceUrls = urls,
             LicenseSummary = licenseSummary,
-            Origin = RightsExtractionOrigin.ManualOverride,
+            // Restriction reminders use the archived origin. Editing an author, URL or
+            // summary must not assert that the user confirmed inherited usage terms.
+            Origin = ov.Terms is not null || ov.TermOverrides is { Count: > 0 }
+                ? RightsExtractionOrigin.ManualOverride : record.Origin,
             Confidence = ov.ReviewedByUser ? RightsConfidence.UserConfirmed : RightsConfidence.High,
             ReviewedByUser = ov.ReviewedByUser,
             Terms = effectiveTerms,
@@ -489,6 +497,7 @@ public static class RightsExportFormatter
         string OriginEmbeddedComment,
         string OriginCompanionReadme,
         string OriginManualOverride,
+        string OriginManualUnreviewed,
         string OriginUnknown,
         IReadOnlyDictionary<RightsAssetKind, string> KindLabels,
         IReadOnlyDictionary<UsageTermDimension, string> ProhibitedLabels,
@@ -514,6 +523,7 @@ public static class RightsExportFormatter
                 OriginEmbeddedComment: "来源: 内嵌注释启发式线索，建议人工复核",
                 OriginCompanionReadme: "来源: 伴随 Readme 启发式线索，建议人工复核",
                 OriginManualOverride: "来源: 人工修订确认",
+                OriginManualUnreviewed: "来源: 人工修订，尚未核对",
                 OriginUnknown: "来源: 未检出明确说明",
                 KindLabels: new Dictionary<RightsAssetKind, string>
                 {
@@ -566,6 +576,7 @@ public static class RightsExportFormatter
                 OriginEmbeddedComment: "Origin: Embedded comment heuristic, manual review recommended",
                 OriginCompanionReadme: "Origin: Companion Readme heuristic, manual review recommended",
                 OriginManualOverride: "Origin: Manual user override",
+                OriginManualUnreviewed: "Origin: Manual edit, not reviewed",
                 OriginUnknown: "Origin: No explicit statement detected",
                 KindLabels: new Dictionary<RightsAssetKind, string>
                 {
@@ -618,6 +629,7 @@ public static class RightsExportFormatter
                 OriginEmbeddedComment: "出典: 埋め込みコメントからの参考抽出（手動確認推奨）",
                 OriginCompanionReadme: "出典: 付属 Readme からの参考抽出（手動確認推奨）",
                 OriginManualOverride: "出典: ユーザー手動編集",
+                OriginManualUnreviewed: "出典: 手動編集（未確認）",
                 OriginUnknown: "出典: 明確な記載なし",
                 KindLabels: new Dictionary<RightsAssetKind, string>
                 {
@@ -1238,7 +1250,7 @@ public static class RightsExportFormatter
 
             if (tags.Count > 0)
             {
-                lines.Add($"[{string.Join(" / ", tags)}] {name} ({FormatOriginLabel(record.Origin, pack)})");
+                lines.Add($"[{string.Join(" / ", tags)}] {name} ({FormatOriginLabel(record, pack)})");
             }
             else if (record.Terms.AreAllUnknown)
             {
@@ -1249,12 +1261,12 @@ public static class RightsExportFormatter
         return lines;
     }
 
-    private static string FormatOriginLabel(RightsExtractionOrigin origin, LanguagePack pack) => origin switch
+    private static string FormatOriginLabel(AssetRightsRecord record, LanguagePack pack) => record.Origin switch
     {
         RightsExtractionOrigin.StructuredSpec => pack.OriginStructuredSpec,
         RightsExtractionOrigin.EmbeddedComment => pack.OriginEmbeddedComment,
         RightsExtractionOrigin.CompanionReadme => pack.OriginCompanionReadme,
-        RightsExtractionOrigin.ManualOverride => pack.OriginManualOverride,
+        RightsExtractionOrigin.ManualOverride => record.ReviewedByUser ? pack.OriginManualOverride : pack.OriginManualUnreviewed,
         _ => pack.OriginUnknown,
     };
 

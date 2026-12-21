@@ -31,8 +31,10 @@ internal static class PortableModelAssets
 {
     internal const int MaxFileBytes = 256 * 1024 * 1024;
     internal const long MaxTotalBytes = 512L * 1024 * 1024;
+    private const string PmxName = "model.pmx";
+    private const string PmdName = "model.pmd";
     private const int MaxFiles = 100_000;
-    private const int MaxManifestBytes = 16 * 1024 * 1024;
+    internal const int MaxManifestBytes = 16 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -75,11 +77,12 @@ internal static class PortableModelAssets
             if (!skipped.Contains(line)) skipped.Add(line);
             System.Diagnostics.Trace.TraceWarning(line);
         }
-        internal void Publish(string parent, CancellationToken token)
+        internal void Publish(string parent, CancellationToken token, IReadOnlySet<string>? selectedHashes = null)
         {
             foreach (var (hash, bundle) in Bundles)
             {
                 token.ThrowIfCancellationRequested();
+                if (selectedHashes is not null && !selectedHashes.Contains(hash)) continue;
                 string directory = Path.Combine(parent, "assets", "models", hash);
                 RejectRedirects(directory);
                 Directory.CreateDirectory(directory);
@@ -123,7 +126,7 @@ internal static class PortableModelAssets
                 if (!loaded.TryGetValue(cacheKey, out var result))
                 {
                     Bundle bundle = PrepareBundle(path, token, capture, limits, replacement);
-                    string hash = Hash(bundle.Manifest), name = replacement is null ? "model" + Path.GetExtension(path).ToLowerInvariant() : "model.pmx";
+                    string hash = Hash(bundle.Manifest), name = replacement is null ? "model" + Path.GetExtension(path).ToLowerInvariant() : PmxName;
                     if (!capture.Bundles.ContainsKey(hash))
                     {
                         foreach (var resource in bundle.Files.Values) AddBudget(ref total, resource.Length, limits.TotalBytes);
@@ -216,7 +219,7 @@ internal static class PortableModelAssets
                 DisplayFrames = model.DisplayFrames, RigidBodies = model.RigidBodies,
                 Joints = model.Joints, SoftBodies = model.SoftBodies,
             };
-            modelName = "model.pmx";
+            modelName = PmxName;
             string temporary = capture.ModelTemporary();
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 PmxWriter.Write(output, copy, new PmxWriteOptions { MaxOutputBytes = limits.FileBytes });
@@ -262,7 +265,7 @@ internal static class PortableModelAssets
                 return Copy(name);
             }).ToArray();
             bool changedToons = !toons.SequenceEqual(model.ToonTextures);
-            modelName = "model.pmd"; modelResource = Resource.FromBytes(PmdWriter.ToBytes(model with { Materials = materials, ToonTextures = toons,
+            modelName = PmdName; modelResource = Resource.FromBytes(PmdWriter.ToBytes(model with { Materials = materials, ToonTextures = toons,
                 HasAnimationTail = model.HasAnimationTail || changedToons,
                 HasToonExtension = model.HasToonExtension || changedToons,
                 BoneDisplayFrames = !model.HasAnimationTail && changedToons ? [new("センター", [])] : model.BoneDisplayFrames }));
@@ -284,6 +287,13 @@ internal static class PortableModelAssets
         return new(manifestBytes, files);
     }
 
+    internal static string? BundleHash(string source)
+    {
+        string[] parts = source.Split('/');
+        return parts.Length == 4 && parts[0] == "assets" && parts[1] == "models"
+            && IsHash(parts[2]) && parts[3] is (PmxName or PmdName) ? parts[2] : null;
+    }
+
     internal static void ValidateMetadata(string[]? hashes, IEnumerable<string> sources)
     {
         if (hashes is null) return;
@@ -293,11 +303,9 @@ internal static class PortableModelAssets
         var used = new HashSet<string>(StringComparer.Ordinal);
         foreach (string source in sources)
         {
-            string[] parts = source.Split('/');
-            if (parts.Length != 4 || parts[0] != "assets" || parts[1] != "models" || !hashes.Contains(parts[2], StringComparer.Ordinal)
-                || parts[3] is not ("model.pmx" or "model.pmd"))
+            if (BundleHash(source) is not { } hash || !hashes.Contains(hash, StringComparer.Ordinal))
                 throw new JsonException("Portable objects must use a canonical bundled PMX/PMD path.");
-            used.Add(parts[2]);
+            used.Add(hash);
         }
         if (used.Count != hashes.Length) throw new JsonException("Portable model metadata contains an unused bundle.");
     }
@@ -310,38 +318,75 @@ internal static class PortableModelAssets
         long total = 0;
         foreach (string hash in hashes)
         {
-            string directory = Path.Combine(parent, "assets", "models", hash);
-            byte[] bytes = Read(Path.Combine(directory, "manifest.json"), MaxManifestBytes, token);
-            if (Hash(bytes) != hash) throw new InvalidDataException("Portable manifest does not match its bundle SHA256.");
-            var manifest = JsonSerializer.Deserialize<Manifest>(bytes, JsonOptions) ?? throw new JsonException("Missing portable model manifest.");
-            if (manifest.Version != 1 || manifest.Model is not ("model.pmx" or "model.pmd")
-                || manifest.Files is null || manifest.Files.Length is < 1 or > MaxFiles + 1)
-                throw new JsonException("Unsupported portable model manifest.");
+            var manifest = ReadManifest(parent, hash, token);
             if (sources.Where(source => source.StartsWith($"assets/models/{hash}/", StringComparison.Ordinal))
                 .Any(source => source != Relative(hash, manifest.Model)))
                 throw new JsonException("Portable object model name does not match its manifest.");
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var file in manifest.Files)
-            {
-                if (file is null || string.IsNullOrEmpty(file.Name) || file.Name != Path.GetFileName(file.Name)
-                    || file.Name.Any(c => c != '.' && !char.IsAsciiLetterOrDigit(c)) || file.Name is "." or ".." or "manifest.json"
-                    || !names.Add(file.Name) || !IsHash(file.Sha256) || file.Length < 0 || file.Length > limits.FileBytes)
-                    throw new JsonException("Invalid portable file metadata.");
-                AddBudget(ref total, file.Length, limits.TotalBytes);
-                var content = SnapshotFile(Path.Combine(directory, file.Name), limits.FileBytes, token);
-                if (content.Length != file.Length || content.Sha256 != file.Sha256)
-                    throw new InvalidDataException($"Portable resource '{file.Name}' does not match its saved length/SHA256.");
-            }
-            if (!names.Contains(manifest.Model)) throw new JsonException("Portable manifest does not contain its model.");
-            if (registerModelFile is not null)
-            {
-                string model = Relative(hash, manifest.Model);
-                registerModelFile(model, Relative(hash, "manifest.json"));
-                foreach (var file in manifest.Files) registerModelFile(model, Relative(hash, file.Name));
-            }
+            VerifyMembers(parent, hash, manifest, limits, ref total, registerModelFile, token);
         }
     }
 
+    internal static void VerifyExtensionBundle(string parent, string hash, IReadOnlySet<string> references,
+        Verification verification, CancellationToken token)
+    {
+        bool byManifest = references.Contains(ManifestPath(hash));
+        if (!byManifest && !references.Contains(Relative(hash, PmxName))
+            && !references.Contains(Relative(hash, PmdName))) return;
+
+        Manifest manifest;
+        try { manifest = ReadManifest(parent, hash, token); }
+        catch (JsonException)
+        {
+            // An optional extension may own a different schema. Only its own
+            // validated portable manifest can establish ownership of other files.
+            return;
+        }
+        if (!byManifest && !references.Contains(Relative(hash, manifest.Model))) return;
+
+        long total = 0;
+        VerifyMembers(parent, hash, manifest, verification.Limits, ref total, verification.RegisterModelFile, token);
+    }
+
+    private static Manifest ReadManifest(string parent, string hash, CancellationToken token)
+    {
+        byte[] bytes = Read(Path.Combine(parent, ManifestPath(hash)), MaxManifestBytes, token);
+        if (Hash(bytes) != hash) throw new InvalidDataException("Portable manifest does not match its bundle SHA256.");
+        var manifest = JsonSerializer.Deserialize<Manifest>(bytes, JsonOptions) ?? throw new JsonException("Missing portable model manifest.");
+        if (manifest.Version != 1 || manifest.Model is not (PmxName or PmdName)
+            || manifest.Files is null || manifest.Files.Length is < 1 or > MaxFiles + 1)
+            throw new JsonException("Unsupported portable model manifest.");
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in manifest.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            if (file is null || string.IsNullOrEmpty(file.Name) || file.Name != Path.GetFileName(file.Name)
+                || file.Name.Any(c => c != '.' && !char.IsAsciiLetterOrDigit(c)) || file.Name is "." or ".." or "manifest.json"
+                || !names.Add(file.Name) || !IsHash(file.Sha256) || file.Length < 0)
+                throw new JsonException("Invalid portable file metadata.");
+        }
+        if (!names.Contains(manifest.Model)) throw new JsonException("Portable manifest does not contain its model.");
+        return manifest;
+    }
+
+    private static void VerifyMembers(string parent, string hash, Manifest manifest, Limits limits, ref long total,
+        Action<string, string>? registerModelFile, CancellationToken token)
+    {
+        string directory = Path.Combine(parent, "assets", "models", hash);
+        foreach (var file in manifest.Files)
+        {
+            if (file.Length > limits.FileBytes) throw new JsonException("Invalid portable file metadata.");
+            AddBudget(ref total, file.Length, limits.TotalBytes);
+            var content = SnapshotFile(Path.Combine(directory, file.Name), limits.FileBytes, token);
+            if (content.Length != file.Length || content.Sha256 != file.Sha256)
+                throw new InvalidDataException($"Portable resource '{file.Name}' does not match its saved length/SHA256.");
+        }
+        if (registerModelFile is null) return;
+        string model = Relative(hash, manifest.Model);
+        registerModelFile(model, ManifestPath(hash));
+        foreach (var file in manifest.Files) registerModelFile(model, Relative(hash, file.Name));
+    }
+
+    internal static string ManifestPath(string hash) => Relative(hash, "manifest.json");
     private static string Relative(string hash, string name) => $"assets/models/{hash}/{name}";
     private static bool IsHash(string? value) => AssetContentFingerprint.IsValidSha256Hex(value);
     private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));

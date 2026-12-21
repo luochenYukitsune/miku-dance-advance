@@ -4,7 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Text.Json.Nodes;
 using Yukiori.Formats;
 using Yukiori.Physics;
 
@@ -54,20 +53,27 @@ public sealed partial class SceneProjectSession
         // stage. Do not create a second implicit cache at the system drive root.
         var limits = PortableModelAssets.Limits.FromPma(options.ValidationOptions) with { TemporaryDirectory = stage };
         bool leaveMissing = options.LeaveMissingModelDependenciesEmpty;
-        SceneAnimationProjectStore.SaveSnapshot(path, input.Composition, input.Lighting, input.Animation,
-            input.Settings, input.Media, new() { PortableLimits = limits, LeaveMissingModelDependenciesEmpty = leaveMissing }, token);
-        var node = JsonNode.Parse(File.ReadAllText(path))!;
-        var layout = node["layout"]!;
-        var originals = layout["objects"]!.AsArray().ToDictionary(o => o!["id"]!.GetValue<Guid>(), o => o!["sourcePath"]!.GetValue<string>());
+
+        // After reopening, the disk source is the last edit. Only a new actor or a
+        // source shared with a retained original needs a second, unedited capture.
+        var retained = input.Retained?.Models.ToDictionary(m => m.ObjectId) ?? [];
+        var originalPaths = retained.Values.Select(m => m.OriginalModelPath).ToHashSet(StringComparer.Ordinal);
+        var candidates = input.Composition.Objects.Where(item => !retained.TryGetValue(item.Id, out var previous)
+            || originalPaths.Contains(previous.EditedModelPath)).ToArray();
+        using var originals = PortableModelAssets.Prepare(candidates, token, limits: limits, leaveMissingDependenciesEmpty: leaveMissing);
+        var reloaded = PmaProjectStore.ReloadedOriginals(input.Retained, originals.Paths, token, leaveMissing);
+        // Stage originals before enumerating edits. Unchanged retained originals
+        // remain available through the validated input inventory.
+        var needed = originals.Paths.Where(pair => !retained.ContainsKey(pair.Key)).Select(pair => pair.Value)
+            .Concat(reloaded.Values).Select(PortableModelAssets.BundleHash).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        originals.Publish(stage, token, needed);
+
         var overrides = input.Animation.Motions.ToDictionary(m => m.ObjectId, m => m.Model);
         foreach (var pair in options.ModelOverrides) overrides[pair.Key] = pair.Value ?? throw new ArgumentException("PMX override cannot be null.");
-        using var portable = PortableModelAssets.Prepare(input.Composition.Objects, token, overrides, limits, leaveMissing);
-        portable.Publish(stage, token);
-        layout["portableModels"] = new JsonArray(portable.Hashes.Select(hash => (JsonNode?)JsonValue.Create(hash)).ToArray());
-        foreach (var item in layout["objects"]!.AsArray()) item!["sourcePath"] = portable.Paths[item["id"]!.GetValue<Guid>()];
-        File.WriteAllText(path, node.ToJsonString());
-        var retained = input.Retained?.Models.ToDictionary(m => m.ObjectId) ?? [];
-        var reloaded = PmaProjectStore.ReloadedOriginals(input.Retained, originals, token, leaveMissing);
+        using var edited = PortableModelAssets.Prepare(input.Composition.Objects, token, overrides, limits, leaveMissing);
+        int schema = SceneAnimationProjectStore.SaveSnapshot(path, input.Composition, input.Lighting, input.Animation,
+            input.Settings, input.Media, new(), token, edited);
+
         var models = new List<PmaModelVersion>();
         foreach (var item in input.Composition.Objects)
         {
@@ -76,16 +82,16 @@ public sealed partial class SceneProjectSession
                 models.Add(previous with
                 {
                     OriginalModelPath = reloaded.GetValueOrDefault(previous.OriginalModelPath, previous.OriginalModelPath),
-                    EditedModelPath = portable.Paths[item.Id]
+                    EditedModelPath = edited.Paths[item.Id]
                 });
             else
             {
                 string original = "sources/" + item.Id.ToString("N") + Path.GetExtension(item.SourcePath).ToLowerInvariant();
                 PmaProjectStore.CopyFile(item.SourcePath, Path.Combine(stage, original), token, limits.FileBytes);
-                models.Add(new(item.Id, original, originals[item.Id], portable.Paths[item.Id]));
+                models.Add(new(item.Id, original, originals.Paths[item.Id], edited.Paths[item.Id]));
             }
         }
-        return (node["version"]!.GetValue<int>(), models.ToArray());
+        return (schema, models.ToArray());
     }
 
     internal static SceneProjectSession LoadPma(string path, Func<string, CancellationToken, SceneAnimationModelAsset> loadModel,

@@ -265,6 +265,8 @@ public sealed class YukioriThreeEBoundaryTests
         "History/ProjectHistoryDiffAndMerge.cs",
         "History/ProjectHistoryStore.cs",
         "MissingModelDependencyException.cs",
+        "Rights/PmaSharePackageExporter.cs",
+        "Rights/SceneProjectRightsInspector.cs",
         "PluginAssetInterchangeConverters.cs",
         "PmmAssetPathResolver.cs",
         "PmmEditedMotionExporter.cs",

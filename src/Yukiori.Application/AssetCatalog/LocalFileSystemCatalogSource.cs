@@ -426,6 +426,21 @@ public sealed class LocalFileSystemCatalogSource : IAssetCatalogSource
                     limits,
                     options.AnsiCodePage);
 
+                // A full re-index of the same model must not replace relocation evidence with
+                // whatever bytes now happen to occupy a dependency path.
+                if (existing is not null && existing.Digest.Matches(digest) &&
+                    existing.Dependencies.Any(d => d.ExpectedDigest.HasValue))
+                {
+                    var expected = existing.Dependencies.Where(d => d.ExpectedDigest.HasValue)
+                        .ToLookup(d => d.RawReference, StringComparer.Ordinal);
+                    metadata = metadata with
+                    {
+                        Dependencies = metadata.Dependencies.Select(d =>
+                            expected[d.RawReference].FirstOrDefault() is { } previous
+                                ? d with { ExpectedDigest = previous.ExpectedDigest } : d).ToArray()
+                    };
+                }
+
                 AssetAvailabilityStatus status = metadata.ParseSucceeded
                     ? AssetAvailabilityStatus.Available
                     : AssetAvailabilityStatus.Corrupted;
