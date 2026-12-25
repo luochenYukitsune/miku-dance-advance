@@ -1093,7 +1093,7 @@
                     <ListBox.ItemTemplate><DataTemplate x:DataType="local:EditorMaterialPropertiesItem"><TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}" /></DataTemplate></ListBox.ItemTemplate>
                   </ListBox>
                 </StackPanel>
-                <ContentControl Name="ModelEditingDockSlot" />
+                <ContentControl Name="ModelEditingDockSlot"><local:EditorCharacterAssetDock Character="{Binding Browser.SelectedModel}" /></ContentControl>
               </StackPanel>
             </ScrollViewer>
             <!-- Index zero remains reserved for previously saved inspector state. -->

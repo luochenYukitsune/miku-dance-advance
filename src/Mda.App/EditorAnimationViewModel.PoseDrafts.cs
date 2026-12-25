@@ -95,6 +95,20 @@ public sealed partial class EditorAnimationViewModel
         LoadPose();
     }
 
+    // Move only live drafts, including edits made after the history entry. Registration
+    // history can still refer to the old bucket and must keep its original model identity.
+    internal void RebindCharacterDrafts(Guid actor, PmxModel previous, PmxModel next)
+    {
+        foreach (var (key, pending) in actorDrafts)
+        {
+            if (key.Actor != actor || !ReferenceEquals(pending.Model, previous)) continue;
+            var rebound = new ActorDrafts(next, pending.Source);
+            foreach (var (index, pose) in pending.Bones) rebound.Bones.Add(index, pose);
+            foreach (var (index, weight) in pending.Morphs) rebound.Morphs.Add(index, weight);
+            actorDrafts[key] = rebound;
+        }
+    }
+
     internal void SynchronizeDraftActors(IReadOnlyList<SceneActorMotion> actors)
     {
         if (actorDrafts.Count == 0) return;

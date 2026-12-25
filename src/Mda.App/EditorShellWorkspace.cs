@@ -137,6 +137,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         Animation.CanMutateProject = () => !IsBusy && !IsPlaying;
         Animation.IsHostBusy = () => IsBusy;
         Workspace.CapturePoseDrafts = Animation.CaptureNativeDrafts;
+        Workspace.RebindCharacterDrafts = Animation.RebindCharacterDrafts;
         Animation.DraftContentEdited += (_, _) => { if (IsPlaying) StopPlayback(); Workspace.MarkPoseDraftEdited(); OnPropertyChanged(nameof(ProjectTitle)); OnPropertyChanged(nameof(WindowTitle)); };
         Animation.ReportStatus = message => SetOperationStatus(message, () => Animation.Status);
         Animation.PoseDraftChanged += (_, _) =>

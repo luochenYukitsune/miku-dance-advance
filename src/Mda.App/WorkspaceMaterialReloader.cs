@@ -7,6 +7,7 @@
 using Yukiori.Application;
 using Yukiori.Core;
 using Yukiori.Formats;
+using Yukiori.Formats.Pmx.Editing;
 using Yukiori.Plugins.Contracts;
 using Yukiori.ViewOutput;
 using Yukiori.ViewOutput.D3D12;
@@ -65,10 +66,17 @@ internal sealed class WorkspaceMaterialReloader(IWorkspaceMaterialReloadHost hos
     internal Task<EditorMaterialReloadResult> ReloadAllMaterialsAsync(CancellationToken token)
         => ReloadMaterialsCoreAsync(singleObjectId: null, includeAccessories: true, token);
 
+    private sealed record CharacterEdit(PmxMaterialPropertyChange Change, Func<bool> TargetIsCurrent);
+
+    internal Task ApplyCharacterMaterialAsync(Guid objectId, PmxMaterialPropertyChange change,
+        Func<bool> targetIsCurrent, CancellationToken token)
+        => ReloadMaterialsCoreAsync(objectId, includeAccessories: false, token, new(change, targetIsCurrent));
+
     private async Task<EditorMaterialReloadResult> ReloadMaterialsCoreAsync(
         Guid? singleObjectId,
         bool includeAccessories,
-        CancellationToken token)
+        CancellationToken token,
+        CharacterEdit? characterEdit = null)
     {
         host.ThrowIfDisposed();
         token.ThrowIfCancellationRequested();
@@ -115,16 +123,19 @@ internal sealed class WorkspaceMaterialReloader(IWorkspaceMaterialReloadHost hos
                         obj.SourcePath);
 
                 var actorModel = authoredMotions[obj.Id];
-                var diskModel = host.ReadModel(obj.SourcePath, maxBytes, token);
-                ValidateModelTopologyCompatible(obj.Name, actorModel, diskModel);
-                var effectiveModel = MergeReloadedMaterials(actorModel, diskModel);
+                var effectiveModel = PrepareModel(obj, actorModel, characterEdit, maxBytes, token);
 
                 string fullPath = Path.GetFullPath(obj.SourcePath);
                 string root = Path.GetDirectoryName(fullPath)!;
                 EditorAssetPrefetch.PrefetchTextures(textureCache, effectiveModel, root, token);
-                var adapted = PmxOriginalStyleAdapter.FromRestPose(
-                    effectiveModel,
-                    relative => EditorAssetPrefetch.LoadTexture(textureCache, root, relative, token),
+                SceneTexture? LoadTexture(string relative)
+                {
+                    var texture = EditorAssetPrefetch.LoadTexture(textureCache, root, relative, token);
+                    if (texture is null && characterEdit is not null)
+                        throw new FileNotFoundException(EditorLocalization.Format("Mda.Text.CharEdit.Missing", relative));
+                    return texture;
+                }
+                var adapted = PmxOriginalStyleAdapter.FromRestPose(effectiveModel, LoadTexture,
                     profile: obj.Source.Surface.Profile);
 
                 var before = obj.Source.Surface.Snapshot;
@@ -306,7 +317,7 @@ internal sealed class WorkspaceMaterialReloader(IWorkspaceMaterialReloadHost hos
         }, token);
 
         if (host.BeforeMaterialReloadCommitHook is { } beforeCommitHook)
-            await beforeCommitHook().ConfigureAwait(false);
+            await beforeCommitHook();
 
         await host.WaitEditGateAsync(token);
         try
@@ -314,15 +325,29 @@ internal sealed class WorkspaceMaterialReloader(IWorkspaceMaterialReloadHost hos
             token.ThrowIfCancellationRequested();
             if (host.IsDisposed
                 || !ReferenceEquals(host.Session, session)
-                || !ReferenceEquals(host.ProjectMetadata, beforeMetadata))
+                || characterEdit is not null && !characterEdit.TargetIsCurrent())
             {
                 throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
             }
 
+            var commitMetadata = host.ProjectMetadata;
+            if (!ReferenceEquals(commitMetadata, beforeMetadata))
+            {
+                // A concurrent in-place edit can rebind another actor while retaining all Classic inputs.
+                if (classicState is null || commitMetadata is not EditorClassicDocumentState current
+                    || !ReferenceEquals(current.PreparedProject, classicState.PreparedProject)
+                    || !ReferenceEquals(current.Effects, classicState.Effects)
+                    || !ReferenceEquals(current.Toons, classicState.Toons)
+                    || !ReferenceEquals(current.AccessoryAssets, classicState.AccessoryAssets))
+                    throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Materials.ReloadStale"));
+                classicState = current;
+            }
+            var currentModels = session.CaptureAuthoredContent().Motions.ToDictionary(m => m.ObjectId, m => m.Model);
             foreach (var item in preparedModels)
             {
                 var currentObj = session.Objects.SingleOrDefault(o => o.Id == item.ObjectId);
                 if (currentObj is null
+                    || !ReferenceEquals(currentModels.GetValueOrDefault(item.ObjectId), item.OriginalModel)
                     || !ReferenceEquals(currentObj.Source, item.PreviousSource)
                     || !Equals(host.MaterialBindings.GetValueOrDefault(item.ObjectId), initialMappings.GetValueOrDefault(item.ObjectId))
                     || (classicEngine is null
@@ -349,7 +374,7 @@ internal sealed class WorkspaceMaterialReloader(IWorkspaceMaterialReloadHost hos
             // Capture full workspace mappings right before committing so concurrent reloads on other
             // models do not lose their updated profiles if this edit is later undone.
             var commitBeforeMappings = host.SnapshotMappings();
-            var candidateMetadata = beforeMetadata;
+            var candidateMetadata = commitMetadata;
             session.Edit(edit =>
             {
                 foreach (var item in preparedModels)
@@ -384,7 +409,7 @@ internal sealed class WorkspaceMaterialReloader(IWorkspaceMaterialReloadHost hos
                 preparedModels,
                 reloadedAccessoryIds,
                 commitBeforeMappings,
-                beforeMetadata,
+                commitMetadata,
                 candidateMetadata,
                 singleObjectId);
         }
@@ -398,6 +423,18 @@ internal sealed class WorkspaceMaterialReloader(IWorkspaceMaterialReloadHost hos
             preparedModels.Count,
             reloadedAccessoryCount,
             singleObjectId.HasValue ? targets[0].Name : null);
+    }
+
+    private PmxModel PrepareModel(EditableSceneObject obj, PmxModel actorModel, CharacterEdit? edit,
+        long maxBytes, CancellationToken token)
+    {
+        // Panel edits start from the live PMX so other unsaved edits survive.
+        if (edit is not null)
+            return new PmxMaterialEditPatch { MaterialChanges = [edit.Change] }.Apply(actorModel);
+
+        var diskModel = host.ReadModel(obj.SourcePath, maxBytes, token);
+        ValidateModelTopologyCompatible(obj.Name, actorModel, diskModel);
+        return MergeReloadedMaterials(actorModel, diskModel);
     }
 
     internal static SceneTexture[] CombineAuthoredAndSuffixTextures(

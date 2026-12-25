@@ -1372,7 +1372,7 @@ public sealed class EditorMaterialReloadTests : IAsyncDisposable
         };
     }
 
-    private static PmxModel TwoMaterialModel(IReadOnlyList<string> textures, int mat0Tex, int mat1Tex, int mat0Sphere)
+    internal static PmxModel TwoMaterialModel(IReadOnlyList<string> textures, int mat0Tex, int mat1Tex, int mat0Sphere)
     {
         var single = ModelWithDiffuseAndToon(Vector4.One, 1.0f);
         return new()
