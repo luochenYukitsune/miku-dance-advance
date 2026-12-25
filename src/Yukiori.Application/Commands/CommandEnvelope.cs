@@ -212,6 +212,12 @@ public sealed class CommandScopeSet : IEquatable<CommandScopeSet>
 /// </summary>
 public sealed class CommandEnvelope
 {
+    // Host-only guard. It is never a wire field or a permission supplied by a client.
+    internal Action<string?, bool, bool>? EffectGuard { get; init; }
+
+    /// <summary>Check the actual effect, once the workspace owner has resolved the edit or history entry.</summary>
+    public void AuthorizeEffect(string? commandName, bool sensitive = false, bool targetBound = true) =>
+        EffectGuard?.Invoke(commandName, sensitive, targetBound);
     public CommandProtocolVersion ProtocolVersion { get; }
     public string CommandId { get; }
     public string CommandName { get; }

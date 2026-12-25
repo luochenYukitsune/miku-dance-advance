@@ -146,6 +146,9 @@ internal abstract class WorkspaceHistoryEntry
     }
 
     internal long EntryId { get; }
+    internal string? CommandName { get; set; }
+    internal bool ReplacedKey { get; set; }
+    internal bool RegisteredKey { get; set; }
     internal string? UndoDescription { get; }
 
     private protected virtual bool PreservePoseDrafts => false;
@@ -535,8 +538,9 @@ internal sealed class WorkspaceHistoryLedger
     internal int UndoCount => undo.Count;
     internal int RedoCount => redo.Count;
     internal long Version => version;
-    internal long TopUndoEntryId => undo.TryPeek(out var entry) ? entry.EntryId : 0;
-    internal long TopRedoEntryId => redo.TryPeek(out var entry) ? entry.EntryId : 0;
+    internal WorkspaceHistoryEntry? Peek(bool undoing) => (undoing ? undo : redo).TryPeek(out var entry) ? entry : null;
+    internal long TopUndoEntryId => Peek(true)?.EntryId ?? 0;
+    internal long TopRedoEntryId => Peek(false)?.EntryId ?? 0;
 
     internal void Record(WorkspaceHistoryEntry entry)
     {

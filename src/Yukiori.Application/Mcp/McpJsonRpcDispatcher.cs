@@ -337,6 +337,62 @@ public sealed class McpJsonRpcDispatcher
         });
     }
 
+    private static readonly CommandError NeedsEffectConfirmation =
+        new(CommandErrorCode.Unauthorized, "The resolved edit requires confirmation.");
+
+    private void AuthorizeEffect(McpSession session, McpToolDescriptor requested,
+        string? command, bool sensitive, bool bound, bool confirmed)
+    {
+        if (!bound)
+            throw new CommandRejectedException(new CommandError(CommandErrorCode.InvalidPayload,
+                "Overwriting a key requires an explicit target frame."));
+
+        // A replay must also be permitted as the operation it actually performs.
+        var effect = command == requested.CommandName ? requested :
+            _catalog.ListAll().FirstOrDefault(candidate => candidate.CommandName == command);
+        if (session.State != McpSessionState.Ready || effect is null ||
+            session.AuthorizeTool(requested).Kind == McpAuthorizationDecisionKind.Denied ||
+            (sensitive && session.Policy.MaxRiskLevel < McpToolRiskLevel.Sensitive))
+            throw new UnauthorizedAccessException("The current session cannot perform this edit.");
+        var decision = session.AuthorizeTool(effect);
+        if (decision.Kind == McpAuthorizationDecisionKind.Denied)
+            throw new UnauthorizedAccessException(decision.Reason);
+        if (!confirmed && (sensitive || decision.Kind == McpAuthorizationDecisionKind.RequiresConfirmation))
+            throw new CommandRejectedException(NeedsEffectConfirmation);
+    }
+
+    private string Challenge(JsonRpcId id, McpToolDescriptor tool,
+        McpConfirmationRequestBinding binding, McpToolRiskLevel risk)
+    {
+        if (!_confirmationGate.TryCreateChallenge(binding, out McpConfirmationChallenge? challenge, out McpError? createError))
+            return FormatErrorResponse(id, createError!);
+
+        string challengeData = McpError.BuildJsonObject(writer =>
+        {
+            writer.WriteString("challengeId", challenge!.ChallengeId);
+            writer.WriteString("toolName", challenge.ToolName);
+            writer.WriteString("toolVersion", challenge.ToolVersion.WireFormat);
+            writer.WriteString("riskLevel", risk.ToString());
+            writer.WriteString("argumentsHash", challenge.CanonicalArgumentsHash);
+            if (challenge.DocumentId is not null)
+                writer.WriteString("documentId", challenge.DocumentId);
+            if (challenge.ExpectedRevision.HasValue)
+                writer.WriteNumber("expectedRevision", challenge.ExpectedRevision.Value);
+            writer.WriteString("expiresAtUtc", challenge.ExpiresAtUtc.ToString("O", CultureInfo.InvariantCulture));
+            writer.WriteStartArray("requiredScopes");
+            foreach (string scope in challenge.RequiredScopes.Scopes)
+                writer.WriteStringValue(scope);
+            writer.WriteEndArray();
+        });
+
+        return FormatErrorResponse(
+            id,
+            new McpError(
+                McpErrorCode.ConfirmationRequired,
+                $"Tool '{tool.Name}' requires explicit host confirmation before execution.",
+                challengeData));
+    }
+
     private async Task<string?> HandleToolsCallAsync(
         McpSession session,
         bool hasId,
@@ -458,58 +514,25 @@ public sealed class McpJsonRpcDispatcher
                 "Writes require _meta.commandId, _meta.documentId and _meta.expectedRevision."));
         }
 
-        if (decision.Kind == McpAuthorizationDecisionKind.RequiresConfirmation)
+        var binding = new McpConfirmationRequestBinding(
+            session.SessionId,
+            session.CallerId,
+            tool.Name,
+            tool.Version,
+            argsDigest.Sha256Hex,
+            metadata.DocumentId,
+            metadata.ExpectedRevision,
+            tool.RequiredScopes);
+
+        if (metadata.Confirmation is { } credential)
         {
-            var binding = new McpConfirmationRequestBinding(
-                session.SessionId,
-                session.CallerId,
-                tool.Name,
-                tool.Version,
-                argsDigest.Sha256Hex,
-                metadata.DocumentId,
-                metadata.ExpectedRevision,
-                tool.RequiredScopes);
-
-            if (metadata.Confirmation is null)
-            {
-                if (!_confirmationGate.TryCreateChallenge(binding, out McpConfirmationChallenge? challenge, out McpError? createError))
-                    return FormatErrorResponse(id, createError!);
-
-                string challengeData = McpError.BuildJsonObject(writer =>
-                {
-                    writer.WriteString("challengeId", challenge!.ChallengeId);
-                    writer.WriteString("toolName", challenge.ToolName);
-                    writer.WriteString("toolVersion", challenge.ToolVersion.WireFormat);
-                    writer.WriteString("riskLevel", tool.RiskLevel.ToString());
-                    writer.WriteString("argumentsHash", challenge.CanonicalArgumentsHash);
-                    if (challenge.DocumentId is not null)
-                        writer.WriteString("documentId", challenge.DocumentId);
-                    if (challenge.ExpectedRevision.HasValue)
-                        writer.WriteNumber("expectedRevision", challenge.ExpectedRevision.Value);
-                    writer.WriteString("expiresAtUtc", challenge.ExpiresAtUtc.ToString("O", CultureInfo.InvariantCulture));
-                    writer.WriteStartArray("requiredScopes");
-                    foreach (string scope in challenge.RequiredScopes.Scopes)
-                        writer.WriteStringValue(scope);
-                    writer.WriteEndArray();
-                });
-
-                return FormatErrorResponse(
-                    id,
-                    new McpError(
-                        McpErrorCode.ConfirmationRequired,
-                        $"Tool '{tool.Name}' requires explicit host confirmation before execution.",
-                        challengeData));
-            }
-
             if (!_confirmationGate.TryConsumeApprovedToken(
-                metadata.Confirmation.Value.ChallengeId,
-                metadata.Confirmation.Value.Token,
-                binding,
-                out _,
-                out McpError? confirmationError))
-            {
+                credential.ChallengeId, credential.Token, binding, out _, out McpError? confirmationError))
                 return FormatErrorResponse(id, confirmationError!);
-            }
+        }
+        else if (decision.Kind == McpAuthorizationDecisionKind.RequiresConfirmation)
+        {
+            return Challenge(id, tool, binding, tool.RiskLevel);
         }
 
         if (session.State == McpSessionState.Closed)
@@ -529,7 +552,11 @@ public sealed class McpJsonRpcDispatcher
             documentId: metadata.DocumentId,
             expectedRevision: metadata.ExpectedRevision,
             payloadJson: argsDigest.CanonicalJson,
-            issuedAtUtc: _timeProvider.GetUtcNow());
+            issuedAtUtc: _timeProvider.GetUtcNow())
+        {
+            EffectGuard = (command, sensitive, bound) =>
+                AuthorizeEffect(session, tool, command, sensitive, bound, metadata.Confirmation.HasValue)
+        };
 
         CommandResultEnvelope commandResult;
         try
@@ -545,6 +572,8 @@ public sealed class McpJsonRpcDispatcher
 
         if (!commandResult.Succeeded)
         {
+            if (ReferenceEquals(commandResult.Error, NeedsEffectConfirmation))
+                return Challenge(id, tool, binding, McpToolRiskLevel.Sensitive);
             McpError mapped = McpError.FromCommandError(commandResult.Error!, commandResult.Revision);
             return FormatErrorResponse(id, mapped);
         }
