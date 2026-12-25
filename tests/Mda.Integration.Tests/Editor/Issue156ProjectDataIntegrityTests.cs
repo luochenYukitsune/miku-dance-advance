@@ -529,6 +529,82 @@ public sealed class Issue156ProjectDataIntegrityTests : IAsyncDisposable
         return true;
     }, Token);
 
+    [Fact]
+    public async Task CancelHeaderAfterShadowRegistrationUndoOnAnotherFrameRestoresOnlyOriginalDraft()
+        => await session.Dispatch(async () =>
+    {
+        string dir = CreateTempDir("shadow-undo");
+        var shell = new EditorShellViewModel();
+        shell.Workspace.PackageCacheDirectory = Path.Combine(dir, "cache");
+        var window = new EditorWindow(false, new EditorPreferences { RecoveryDirectory = Path.Combine(dir, "recovery") })
+            { DataContext = shell };
+        SuspendViewport(window);
+        try
+        {
+            void Add(string name)
+            {
+                var model = CreateSimpleModel(name);
+                string path = Path.Combine(dir, name + ".pmx");
+                File.WriteAllBytes(path, PmxWriter.ToBytes(model));
+                var id = shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path), ModelRole.Character);
+                shell.RefreshWorkspace(id);
+            }
+
+            Add("short");
+            string target = Path.Combine(dir, "project.pma");
+            shell.Workspace.Save(target, Token);
+            var saved = File.ReadAllBytes(target);
+            Add("UnencodableLongNameForShadowUndo");
+            Assert.Single(shell.Workspace.GetMotionHeaderRequirements());
+            window.Show();
+            shell.CurrentFrame = 10;
+            var shadow = new VmdSelfShadowPose(2, .015f);
+            shell.SceneInspector.SetSelfShadowDraft(shadow);
+            var save = window.SaveProjectAsync(saveAs: false);
+            var choice = await WaitForOwnedWindowAsync(window);
+            Assert.NotNull(choice);
+            choice.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, EditorLocalization.Text("登记后继续")))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var header = await WaitForOwnedWindowAsync(window);
+            Assert.NotNull(header);
+            Assert.NotEmpty(header.GetVisualDescendants().OfType<TextBox>());
+            header.Close();
+            await save.WaitAsync(TimeSpan.FromSeconds(15), Token);
+            Assert.Equal(saved, File.ReadAllBytes(target));
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(10u, Assert.Single(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!.Motion.SelfShadowKeyframes).Frame);
+
+            shell.CurrentFrame = 20;
+            var later = new VmdSelfShadowPose(1, .03f);
+            shell.SceneInspector.SetSelfShadowDraft(later);
+            Assert.True(shell.Workspace.Undo());
+            Assert.Empty(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion?.Motion.SelfShadowKeyframes ?? []);
+            Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(later, shell.SceneInspector.SelfShadowPose);
+            shell.CurrentFrame = 10;
+            Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(shadow, shell.SceneInspector.SelfShadowPose);
+            shell.CurrentFrame = 20;
+            Assert.True(shell.Workspace.Redo());
+            shell.CurrentFrame = 10;
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(10u, Assert.Single(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!.Motion.SelfShadowKeyframes).Frame);
+            shell.CurrentFrame = 20;
+            Assert.True(shell.Workspace.Undo());
+            Assert.True(shell.Workspace.Redo());
+            shell.CurrentFrame = 10;
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            shell.CurrentFrame = 20;
+            Assert.True(shell.Workspace.Undo());
+            shell.Workspace.New();
+            shell.RefreshWorkspace();
+            shell.CurrentFrame = 10;
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+        }
+        finally { CleanupWindow(window, shell, dir); }
+        return true;
+    }, Token);
+
     // Item 6: Classic dialogs cancel consistently on Esc, window close, and clicking Cancel.
     [Theory]
     [InlineData("esc")]

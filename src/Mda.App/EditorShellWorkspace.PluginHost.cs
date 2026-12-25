@@ -291,7 +291,12 @@ public sealed partial class EditorShellViewModel : IWorkspaceHostBridge
 
             return undoing =>
             {
-                if (CurrentFrame != draftFrame) return;
+                if (CurrentFrame != draftFrame)
+                {
+                    if (clearDraft && beforeHasDraft)
+                        SceneInspector.DeferSelfShadowRestore(draftFrame, undoing ? beforePose : null);
+                    return;
+                }
                 if (undoing)
                 {
                     if (beforeHasDraft) SceneInspector.SetSelfShadowDraft(beforePose);

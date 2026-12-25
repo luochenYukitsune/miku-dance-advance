@@ -26,6 +26,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private PmmLightPose baseLight, lightPose;
     private PmmLightPose? surfaceLight;
     private VmdSelfShadowPose selfShadowPose;
+    private readonly Dictionary<int, VmdSelfShadowPose> deferredShadowRestores = [];
     private VmdMotion motion = new();
     private bool primaryLightTrackActive = true;
     private EditorSceneTimelineTrack cameraTimeline = new(SceneTrackKind.Camera, []);
@@ -398,7 +399,11 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         DraftChanged(); SetStatus("已恢复当前帧的已登记参数");
     }
 
-    public void DiscardAllDrafts() => DiscardSceneDrafts(includeSelfShadowDraft: true);
+    public void DiscardAllDrafts()
+    {
+        deferredShadowRestores.Clear();
+        DiscardSceneDrafts(includeSelfShadowDraft: true);
+    }
 
     internal void DiscardSceneDrafts(bool includeSelfShadowDraft)
     {
@@ -603,8 +608,21 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
         contextRevision++;
         LoadSelfShadow();
     }
+    // Undo may run while another frame owns the inspector. Redo cancels the
+    // deferred restore if the user has not revisited the registered frame yet.
+    internal void DeferSelfShadowRestore(int frame, VmdSelfShadowPose? draft)
+    {
+        if (draft is { } pose) deferredShadowRestores[frame] = pose;
+        else deferredShadowRestores.Remove(frame);
+    }
+
     private void LoadSelfShadow()
     {
+        if (deferredShadowRestores.Remove(CurrentFrame, out var restored))
+        {
+            SetSelfShadowDraft(restored);
+            return;
+        }
         selfShadowPose = tracks.SelfShadowAt(CurrentFrame) ?? new VmdSelfShadowPose(0, 0f);
         selfShadowDraft = false;
         PublishSelfShadow();
