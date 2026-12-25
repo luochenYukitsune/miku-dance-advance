@@ -95,6 +95,8 @@ public static partial class PmaProjectStore
                     if (motionOverrides.TryGetValue(actor.ObjectId, out var overrideAsset))
                     {
                         if (overrideAsset is null) throw new ArgumentException("Motion override cannot be null.");
+                        if (actor.Asset is not null)
+                            throw new InvalidOperationException("Motion overrides are permitted only for actors without a captured motion asset.");
                         replacedMotions[i] = actor with { Motion = overrideAsset.Motion, Asset = overrideAsset, BindingMetadata = null };
                     }
                     else

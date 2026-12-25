@@ -122,7 +122,7 @@ public partial class EditorWindow
                 SceneSelectionIndex = shell.SceneSelectionIndex, HierarchyTab = shell.HierarchyTab,
                 PixelsPerFrame = shell.PixelsPerFrame, FirstVisibleFrame = shell.FirstVisibleFrame,
                 ProjectFrame = shell.Workspace.Session!.CurrentFrame,
-                UnconfirmedMotionHeaders = unconfirmedHeaders,
+                UnconfirmedMotionHeaders = unconfirmedHeaders.IsEmpty ? default : unconfirmedHeaders,
                 NumericInputText = EditorRecoveryNumericInputs.Capture(this),
                 NativeLighting = this.FindControl<EditorLightInspector>("NativeLightInspector")!
                     .CaptureRecoveryState(shell.Workspace.Session.Lighting, shell.InspectorPage, capturedDocument) with
