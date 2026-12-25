@@ -21,6 +21,23 @@ if ($LASTEXITCODE) { throw 'Check failed' }
 
 `check` 不读计时器。每条路径各跑一次原生后端和一次转发计数，成功输出一行 JSON。验证失败返回 1，参数错误返回 2。原生路径的 `calls` 为 null。跟踪路径按创建次序列出各后端的累计调用，关闭时逐个核对只释放一次，且再读刚体会被拒绝。转发器只覆盖这个无软体样本的刚体接口。
 
+## 逐项核对十个非计时场景
+
+上面的 `check` 只验证回跳。下面的命令沿用同一个 `$probe`，为每个场景顺序启动一个新进程，核对退出码、单行 JSON 和入口标识。每个场景内部负责验证姿态、工作量或资源生命周期，具体边界见各节。
+
+```powershell
+$scenarios = 'check','pose','pair','playback','joint','load','open','scrub','export-cpu','long-run'
+foreach ($scenario in $scenarios) {
+    $lines = @(& dotnet $probe $scenario)
+    if ($LASTEXITCODE -ne 0 -or $lines.Count -ne 1) { throw "Failed to run $scenario" }
+    $result = $lines[0] | ConvertFrom-Json -ErrorAction Stop
+    if ($result.mode -cne $scenario) { throw "Unexpected result for $scenario" }
+    $lines[0]
+}
+```
+
+这组命令只做 CPU 正确性回归。若需要原始字节与来源证明，请单独保留标准输出、错误流及进程记录。以下见证入口仅覆盖 `check`。正式基线、同版校准、候选对照和优化由 #158 单独跟进，不能从场景通过数、合成报告或运行日志推断性能收益。
+
 ## 独立记录两次非计时 check
 
 需要逐进程来源时，显式运行 `& ./tools/perf/seek-cpu/Build.ps1 -WithCheckWitness`。它另编独立驱动。本节的 `capture` 只启动固定 `SeekCpu.dll check`，驱动兼作此路径的子进程加载观察器。运行条件为可信的同一 dotnet、原位不变的独占缓存、没有其他启动钩子。每批固定两个顺序槽，前一进程退出、双流读完且核对成功才会启动下一进程。这里不做采样或计时，不能作为 A/A、ABBA 或 `audit-witness` 的输入。
