@@ -975,6 +975,11 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         {
             var edit = RequireExistingEdit();
             uint targetFrame = frame ?? currentIntFrame;
+            // A pose-only replacement must preserve the incoming segment, including earlier edits in this transaction.
+            if (interpolation.IsEmpty &&
+                edit.SceneMotion?.Motion.CameraKeyframes.LastOrDefault(key => key.Frame == targetFrame) is { } previous)
+                interpolation = previous.Interpolation.ToArray();
+
             // VMD camera keyframes have no separate ViewOffset field; fold ViewOffset into LookAt
             // via PmmCameraPose.ToKeyframePose() so the registered keyframe preserves exact camera framing.
             var keyPose = pmmPose.ToKeyframePose();
