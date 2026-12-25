@@ -460,6 +460,12 @@ public partial class EditorWindow
     { if (!LeaveLightContext()) return; if (boneController is not null) { boneController.IsManipulationEnabled = true; boneController.RotateHandle = false; } SynchronizeBoneTools(); }
     private void ToggleBoneRotation(object? sender, RoutedEventArgs args)
     { if (!LeaveLightContext()) return; if (boneController is not null) { boneController.IsManipulationEnabled = true; boneController.RotateHandle = true; } SynchronizeBoneTools(); }
+    private void ToggleBoneSpace(object? sender, RoutedEventArgs args)
+    {
+        if (boneController is not null)
+            boneController.EditingSpace = BoneSpaceToggle.IsChecked == true ? BoneEditingSpace.Global : BoneEditingSpace.Local;
+    }
+
     private void BoneToolsChanged(object? sender, EventArgs args)
     {
         if (Dispatcher.UIThread.CheckAccess()) SynchronizeBoneTools();
@@ -469,6 +475,7 @@ public partial class EditorWindow
     {
         if (boneController is not { } controller) return;
         this.FindControl<ToggleButton>("BoneGuidesToggle")!.IsChecked = controller.ShowBones;
+        BoneSpaceToggle.IsChecked = controller.EditingSpace == BoneEditingSpace.Global;
         this.FindControl<ToggleButton>("BoneSelectMode")!.IsChecked = !controller.IsManipulationEnabled;
         this.FindControl<ToggleButton>("BoneMoveMode")!.IsChecked = controller.IsManipulationEnabled && !controller.RotateHandle;
         this.FindControl<ToggleButton>("BoneRotateMode")!.IsChecked = controller.IsManipulationEnabled && controller.RotateHandle;

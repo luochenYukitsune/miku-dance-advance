@@ -111,6 +111,7 @@ public partial class EditorWindow : Window
             _shell.StyleInspector.RenderingSectionsInvalidated -= OnStyleRenderingSectionsInvalidated;
             _shell.SceneInspector.PropertyChanged -= OnDockSceneTrackChanged;
             _shell.Animation.PropertyChanged -= OnCurveSelectionChanged;
+            _shell.MorphDock.Detach();
             _shell.Workspace.Changed -= OnDockWorkspaceChanged;
             _shell.Workspace.Changed -= OnRecoveryWorkspaceChanged;
             _shell.Workspace.Changed -= OnClassicMappingChanged;
@@ -154,6 +155,8 @@ public partial class EditorWindow : Window
         viewport.SetRenderEngine(shell.Workspace.RenderEngine);
         _mappedRevision = -1; _mappedBindingRevision = -1; _mappedSession = null; _lightParentContextKey = null;
         shell.Animation.ValidateInput = () => !EditorNumericUpDown.HasInvalidInputs(this);
+        shell.MorphDock.Attach(shell, ScheduleElementRefresh);
+        ScheduleElementRefresh();
         shell.SceneInspector.ValidateInput = () => !EditorNumericUpDown.HasInvalidInputs(this);
         this.FindControl<EditorViewportHost>("SceneViewport")!.SnapshotProvider = CaptureEditorSnapshot;
         viewport.PoseInputPending = () => shell.PosePreview.IsPreparingPreview && !shell.PosePreview.HasLatestInputSnapshot;

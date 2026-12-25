@@ -32,6 +32,11 @@ internal sealed partial class EditorClassicDocumentState
         ValidateAccessoryAssets(edit.Accessories);
     }
 
+    // PMX content changed in place. The exact source, material slots and toon images still belong
+    // to this instance. Rebind its model identity without discovering FX next to an extracted PMX.
+    internal EditorClassicDocumentState WithEditedCharacter(SceneProjectEdit edit)
+        => new(edit, PreparedProject, AccessoryAssets, Effects, Toons);
+
     internal EditorClassicDocumentState PrepareMaterialReload(SceneProjectEdit edit,
         EditorClassicToonResources? toonResources, IClassicCompatAccessoryAssets? accessoryAssets,
         CancellationToken token)

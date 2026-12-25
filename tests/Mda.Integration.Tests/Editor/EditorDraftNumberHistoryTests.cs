@@ -38,7 +38,7 @@ public sealed class EditorDraftNumberHistoryTests : IAsyncDisposable
             shell.Browser.SelectedMorphIndex = 0;
             Flush(window);
             Control field = useDock
-                ? window.GetVisualDescendants().OfType<EditorValueSlider>().Single(item => item.DataContext is EditorMorphDockGroup { Selected.Index: 0 })
+                ? window.GetVisualDescendants().OfType<EditorValueSlider>().Single(item => item.DataContext is EditorMorphCategoryGroupViewModel { Selected.Index: 0 })
                 : window.GetVisualDescendants().OfType<EditorNumericUpDown>().Single(item => item.Name == "MorphWeight");
             Assert.False(shell.Animation.SelectedHasDraft);
             Choose(Open(field), Reset);

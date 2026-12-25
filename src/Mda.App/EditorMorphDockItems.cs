@@ -63,7 +63,7 @@ public sealed class EditorMorphSlotViewModel : INotifyPropertyChanged
             _ => "Other"
         };
         registerCommand = new(() => owner.RegisterMorphAsync(entry.Index), () => CanRegister);
-        togglePinCommand = new(() => { owner.TogglePin(entry.Index); return Task.CompletedTask; }, () => true);
+        togglePinCommand = new(() => { owner.TogglePin(entry.Index); return Task.CompletedTask; }, () => IsCurrent);
         zeroWeightCommand = new(() => { Weight = 0m; return Task.CompletedTask; }, () => CanEdit && Weight != 0m);
     }
 
@@ -84,7 +84,7 @@ public sealed class EditorMorphSlotViewModel : INotifyPropertyChanged
         get => weight;
         set
         {
-            if (updating || value == weight) return;
+            if (updating || value == weight || !IsCurrent) return;
             owner.ChangeWeight(Entry.Index, value);
         }
     }
@@ -98,15 +98,16 @@ public sealed class EditorMorphSlotViewModel : INotifyPropertyChanged
         get => isPinned;
         set
         {
-            if (updating || value == isPinned) return;
+            if (updating || value == isPinned || !IsCurrent) return;
             if (value) owner.PinMorph(Entry.Index);
             else owner.UnpinMorph(Entry.Index);
         }
     }
 
     public bool IsSelected => isSelected;
-    public bool CanEdit => canEdit;
-    public bool CanRegister => canRegister;
+    private bool IsCurrent => ReferenceEquals(owner.FindSlot(Index), this);
+    public bool CanEdit => canEdit && IsCurrent;
+    public bool CanRegister => canRegister && IsCurrent;
 
     public ICommand RegisterCommand => registerCommand;
     public ICommand TogglePinCommand => togglePinCommand;
@@ -179,6 +180,8 @@ public sealed class EditorMorphCategoryGroupViewModel(
     public string Label => EditorLocalization.Text("Mda.Text.Layout.Morph." + key);
     public IReadOnlyList<EditorMorphCatalogEntry> Choices { get; private set; } = Array.Empty<EditorMorphCatalogEntry>();
 
+    public EditorMorphSlotViewModel? SelectedSlot => selected is null ? null : owner.FindSlot(selected.Index);
+
     public EditorMorphCatalogEntry? Selected
     {
         get => selected;
@@ -187,6 +190,7 @@ public sealed class EditorMorphCategoryGroupViewModel(
             if (updating || value is null || value == selected || !Choices.Contains(value)) return;
             selected = value;
             Changed();
+            Changed(nameof(SelectedSlot));
             owner.SelectFromGroup(value);
         }
     }
@@ -226,7 +230,12 @@ public sealed class EditorMorphCategoryGroupViewModel(
                 ?? items.FirstOrDefault();
             bool replaced = !ReferenceEquals(Choices, items) && !Choices.SequenceEqual(items);
             if (replaced) { Choices = items; Changed(nameof(Choices)); }
-            if (replaced || next != selected) { selected = next; Changed(nameof(Selected)); }
+            if (newModel || replaced || next != selected)
+            {
+                selected = next;
+                Changed(nameof(Selected));
+                Changed(nameof(SelectedSlot));
+            }
 
             var state = selected is null ? default : getSlotState(selected);
             if (weight != state.Weight) { weight = state.Weight; Changed(nameof(Weight)); }
