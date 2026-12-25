@@ -799,6 +799,50 @@ public sealed class PmxMaterialEditAndExportTests
     }
 
     [Fact]
+    public void MaterialOnlyExportKeepsSharedBindingsAndIgnoresDisabledSphereAndUnusedSlots()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var source = CreateRichSyntheticPmxModel(2.1f, PmxTextEncoding.Utf8,
+            ["base.png", "shared.png", "toon.png", "off.spa", "idle.png"]);
+        var model = new PmxMaterialEditPatch
+        {
+            MaterialChanges =
+            [
+                new() { MaterialIndex = 0, SphereMode = PmxSphereMode.None },
+                new() { MaterialIndex = 2, SphereTextureSlot = PmxTextureSlotChange.UseIndex(3) }
+            ]
+        }.Apply(source);
+        Assert.Equal(1, model.Materials[0].SphereTextureIndex);
+        Assert.Equal(3, model.Materials[2].SphereTextureIndex);
+        string directory = CreateTempDirectory();
+        try
+        {
+            foreach (string name in model.Textures) File.WriteAllBytes(Path.Combine(directory, name), [1, 2]);
+            var options = new PmxCharacterExportOptions
+            {
+                SourceModelDirectory = directory, CopyDependencies = true, FailOnMissingDependencies = true
+            };
+            var all = PmxCharacterAssetExporter.Export(model, Path.Combine(directory, "all", "model.pmx"), options, token);
+            Assert.Equal(5, all.CopiedRelativeTexturePaths.Count);
+            var active = options with { MaterialTexturesOnly = true };
+            File.Delete(Path.Combine(directory, "off.spa"));
+            string output = Path.Combine(directory, "active", "model.pmx");
+            var result = PmxCharacterAssetExporter.Export(model, output, active, token);
+            Assert.Equal(new[] { 0, 1, 2 }, result.DependencyReport.Dependencies.Select(d => d.TextureIndex));
+            Assert.Equal(PmxTextureSlotUsage.Diffuse, result.DependencyReport.Dependencies[1].Usage);
+            Assert.Equal(PmxTextureSlotUsage.SeparateToon, result.DependencyReport.Dependencies[2].Usage);
+            Assert.Equal(3, result.CopiedRelativeTexturePaths.Count);
+            Assert.Equal(new[] { "base.png", "shared.png", "toon.png", "", "" }, PmxReader.Read(output).Textures);
+            Assert.Equal("off.spa", model.Textures[3]);
+            File.Delete(Path.Combine(directory, "toon.png"));
+            string failed = Path.Combine(directory, "missing", "model.pmx");
+            Assert.Throws<InvalidOperationException>(() => PmxCharacterAssetExporter.Export(model, failed, active, token));
+            Assert.False(File.Exists(failed));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void ExportInspectsDependencyTexturesReportsDiagnosticsAndRespectsFailOnMissing()
     {
         string tempRoot = CreateTempDirectory();

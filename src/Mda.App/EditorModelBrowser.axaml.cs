@@ -49,6 +49,16 @@ public partial class EditorModelBrowser : UserControl
         return true;
     }
 
+    private void LocateElement(object? sender, RoutedEventArgs args)
+    {
+        if (DataContext is not EditorModelBrowserViewModel browser) return;
+        var result = browser.LocateSelectedTarget();
+        if (result.Target is not { } target) return;
+        var tree = result.HierarchyTab == 0 ? BoneTree : MorphTree;
+        tree.UpdateLayout();
+        tree.TreeContainerFromItem(target)?.BringIntoView();
+    }
+
     private void BoneSelectionChanged(object? sender, SelectionChangedEventArgs args)
     {
         if (DataContext is EditorModelBrowserViewModel browser && args.AddedItems.Count > 0

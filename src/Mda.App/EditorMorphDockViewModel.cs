@@ -29,8 +29,11 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
     ];
 
     private EditorShellViewModel? shell;
-    private Guid? lastActorId;
-    private PmxModel? lastModel;
+    private Action? requestRefresh;
+    internal readonly record struct EditTarget(Guid? Document, Guid? Actor, PmxModel? Model, int Frame);
+    internal EditTarget DisplayedTarget { get; private set; }
+    private EditTarget CurrentTarget => new(shell?.Workspace.DocumentId, shell?.Browser.SelectedModel?.ObjectId,
+        shell?.Browser.SelectedModel?.PmxModel, shell?.Animation.CurrentFrame ?? 0);
     private VmdMotion? lastMotion;
     private MmdMorphMotionAdapter? sampler;
     private readonly Dictionary<string, int> morphNameToIndex = new(StringComparer.Ordinal);
@@ -85,9 +88,9 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
     public IReadOnlyList<EditorMorphSlotViewModel> MultiSlotItems => multiSlotItems;
     public IReadOnlyList<EditorMorphSlotViewModel> PinnedSlots => pinnedSlots;
 
-    public Guid? ActiveActorId => lastActorId;
+    public Guid? ActiveActorId => DisplayedTarget.Actor;
     public string ActiveModelName => activeModelName;
-    public bool HasActiveModel => lastActorId.HasValue && lastModel is not null;
+    public bool HasActiveModel => ActiveActorId.HasValue && DisplayedTarget.Model is not null;
     public int? EditingMorphIndex => editingMorphIndex;
 
     public string SearchText
@@ -168,16 +171,19 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
     public int NonZeroMorphCount => nonZeroMorphCount;
     public int MorphDraftCount => morphDraftCount;
     public int PinnedMorphCount => pinnedMorphCount;
-    public bool CanRegisterNonZeroMorphs => canRegisterNonZeroMorphs;
-    public bool CanClearMorphDrafts => canClearMorphDrafts;
-    public bool CanZeroNonZeroMorphs => canZeroNonZeroMorphs;
+    public bool CanRegisterNonZeroMorphs => canRegisterNonZeroMorphs && CanEditActiveModel();
+    public bool CanClearMorphDrafts => canClearMorphDrafts && CanEditActiveModel();
+    public bool CanZeroNonZeroMorphs => canZeroNonZeroMorphs && CanEditActiveModel();
 
     public ICommand RegisterNonZeroMorphsCommand => registerNonZeroCommand;
     public ICommand ClearMorphDraftsCommand => clearDraftsCommand;
     public ICommand ZeroNonZeroMorphsCommand => zeroNonZeroCommand;
     public ICommand ToggleMultiSlotExpandedCommand => toggleMultiSlotCommand;
 
-    public void Attach(EditorShellViewModel? value)
+    public void Attach(EditorShellViewModel? value) => Attach(value, null);
+
+    // A window can coalesce a burst of frame, selection and draft notifications on its UI dispatcher.
+    internal void Attach(EditorShellViewModel? value, Action? scheduleRefresh)
     {
         if (disposed) throw new ObjectDisposedException(nameof(EditorMorphDockViewModel));
         if (ReferenceEquals(value, shell)) return;
@@ -190,6 +196,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
             shell.PropertyChanged -= OnShellPropertyChanged;
         }
         shell = value;
+        requestRefresh = scheduleRefresh;
         if (shell is not null)
         {
             shell.Animation.PropertyChanged += OnAnimationPropertyChanged;
@@ -231,13 +238,13 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
 
     public bool IsPinned(int morphIndex)
     {
-        if (lastActorId is not { } actorId || !slotsByIndex.TryGetValue(morphIndex, out var slot)) return false;
+        if (ActiveActorId is not { } actorId || !slotsByIndex.TryGetValue(morphIndex, out var slot)) return false;
         return pinnedByActor.TryGetValue(actorId, out var set) && set.Contains(slot.Name);
     }
 
     public bool PinMorph(int morphIndex)
     {
-        if (lastActorId is not { } actorId || !slotsByIndex.TryGetValue(morphIndex, out var slot)) return false;
+        if (ActiveActorId is not { } actorId || !slotsByIndex.TryGetValue(morphIndex, out var slot)) return false;
         if (!pinnedByActor.TryGetValue(actorId, out var set))
             pinnedByActor.Add(actorId, set = new HashSet<string>(StringComparer.Ordinal));
         if (!set.Add(slot.Name)) return false;
@@ -247,7 +254,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
 
     public bool UnpinMorph(int morphIndex)
     {
-        if (lastActorId is not { } actorId || !slotsByIndex.TryGetValue(morphIndex, out var slot)) return false;
+        if (ActiveActorId is not { } actorId || !slotsByIndex.TryGetValue(morphIndex, out var slot)) return false;
         if (!pinnedByActor.TryGetValue(actorId, out var set) || !set.Remove(slot.Name)) return false;
         Refresh();
         return true;
@@ -257,7 +264,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
 
     public void ClearPins()
     {
-        if (lastActorId is not { } actorId) return;
+        if (ActiveActorId is not { } actorId) return;
         if (!pinnedByActor.TryGetValue(actorId, out var set) || set.Count == 0) return;
         set.Clear();
         Refresh();
@@ -286,7 +293,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
 
     public EditorMorphDraftClearResult ClearMorphDrafts()
     {
-        if (shell is null || !CanClearMorphDrafts || !CanEditActiveModel())
+        if (shell is null || !CanClearMorphDrafts)
             return EditorMorphDraftClearResult.Empty;
         var result = shell.Animation.ClearMorphDrafts(shell.Workspace);
         Refresh();
@@ -333,14 +340,17 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
         {
             var animation = shell?.Animation;
             var selectedModel = shell?.Browser.SelectedModel;
-            var model = selectedModel?.PmxModel;
-            var actorId = selectedModel?.ObjectId;
-            bool changedModel = !ReferenceEquals(lastModel, model) || lastActorId != actorId;
+            var target = CurrentTarget;
+            bool targetChanged = DisplayedTarget != target;
+            bool changedModel = DisplayedTarget.Document != target.Document || ActiveActorId != target.Actor
+                || !ReferenceEquals(DisplayedTarget.Model, target.Model);
+            DisplayedTarget = target;
+            var actorId = target.Actor;
 
+            if (targetChanged) EndEditing();
             if (changedModel)
             {
-                editingMorphIndex = null;
-                RebuildCatalog(actorId, model);
+                RebuildCatalog(target.Model);
                 if (shell is not null && pinnedByActor.Count > 0)
                 {
                     var liveActorIds = new HashSet<Guid>(shell.Browser.Models.Select(item => item.ObjectId));
@@ -350,11 +360,10 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
                 Changed(nameof(ActiveActorId));
                 Changed(nameof(HasActiveModel));
                 Changed(nameof(Catalog));
-                Changed(nameof(EditingMorphIndex));
             }
             UpdateProperty(ref activeModelName, selectedModel?.Name ?? string.Empty, nameof(ActiveModelName));
 
-            var motion = animation?.MorphPanelMotion;
+            var motion = animation?.CurrentEffectiveMotion;
             if (changedModel || !ReferenceEquals(motion, lastMotion))
             {
                 lastMotion = motion;
@@ -363,7 +372,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
                     : new MmdMorphMotionAdapter(morphNameToIndex, motion);
             }
 
-            int frame = animation?.CurrentFrame ?? 0;
+            int frame = target.Frame;
             IReadOnlyDictionary<int, float>? sampled = sampler?.Evaluate(frame);
             var keyedNames = CollectMorphKeyframesAtFrame(motion, (uint)frame);
             var pinnedSet = actorId is { } id && pinnedByActor.TryGetValue(id, out var pins) ? pins : null;
@@ -454,7 +463,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
             bool nextCanClearDrafts = canEditContext && (animation?.CanClearMorphDrafts ?? false);
             bool nextCanZeroBatch = canRegisterContext && (animation?.CanRegisterNonZeroMorphs ?? false);
 
-            bool commandStateChanged = false;
+            bool commandStateChanged = targetChanged;
             commandStateChanged |= UpdateProperty(ref canRegisterNonZeroMorphs, nextCanRegisterBatch, nameof(CanRegisterNonZeroMorphs));
             commandStateChanged |= UpdateProperty(ref canClearMorphDrafts, nextCanClearDrafts, nameof(CanClearMorphDrafts));
             commandStateChanged |= UpdateProperty(ref canZeroNonZeroMorphs, nextCanZeroBatch, nameof(CanZeroNonZeroMorphs));
@@ -475,9 +484,10 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
         => HasActiveModel
             && shell is { IsPlaying: false, IsBusy: false, SceneSelectionIndex: < 0 }
             && shell.Animation is { IsBusy: false, HasActor: true }
-            && shell.Animation.ObjectId == lastActorId
-            && ReferenceEquals(shell.Browser.SelectedModel?.PmxModel, lastModel)
-            && ReferenceEquals(shell.Animation.CurrentModel, lastModel);
+            // The UI coalesces notifications. Never apply an action to a target it has not shown yet.
+            && DisplayedTarget == CurrentTarget
+            && shell.Animation.ObjectId == ActiveActorId
+            && ReferenceEquals(shell.Animation.CurrentModel, DisplayedTarget.Model);
 
     internal bool CanEdit(EditorMorphCatalogEntry? entry)
         => entry is not null && CanEditActiveModel() && shell!.Animation.OwnsMorph(entry.Name);
@@ -529,10 +539,8 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
         return (slot.Weight, slot.HasDraft, slot.HasKeyframeAtCurrentFrame, slot.IsPinned, slot.CanEdit);
     }
 
-    private void RebuildCatalog(Guid? actorId, PmxModel? model)
+    private void RebuildCatalog(PmxModel? model)
     {
-        lastActorId = actorId;
-        lastModel = model;
         morphNameToIndex.Clear();
         slotsByIndex.Clear();
 
@@ -600,8 +608,14 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
         return names;
     }
 
-    private void OnDraftContentEdited(object? sender, EventArgs args) => Refresh();
-    private void OnPoseDraftChanged(object? sender, EventArgs args) => Refresh();
+    private void OnSourceChanged()
+    {
+        if (requestRefresh is null) Refresh();
+        else requestRefresh();
+    }
+
+    private void OnDraftContentEdited(object? sender, EventArgs args) => OnSourceChanged();
+    private void OnPoseDraftChanged(object? sender, EventArgs args) => OnSourceChanged();
 
     private void OnAnimationPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -619,7 +633,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
             or nameof(EditorAnimationViewModel.CanClearMorphDrafts)
             or nameof(EditorAnimationViewModel.CanRegisterNonZeroMorphs)
             or nameof(EditorAnimationViewModel.Tracks))
-            Refresh();
+            OnSourceChanged();
     }
 
     private void OnBrowserPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -627,7 +641,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
         if (args.PropertyName is null
             or nameof(EditorModelBrowserViewModel.SelectedModel)
             or nameof(EditorModelBrowserViewModel.SelectedMorphIndex))
-            Refresh();
+            OnSourceChanged();
     }
 
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -638,7 +652,7 @@ public sealed class EditorMorphDockViewModel : INotifyPropertyChanged, IDisposab
             or nameof(EditorShellViewModel.SceneSelectionIndex)
             or nameof(EditorShellViewModel.IsAnimationInspector)
             or nameof(EditorShellViewModel.CurrentFrame))
-            Refresh();
+            OnSourceChanged();
     }
 
     private void RefreshLocalization()

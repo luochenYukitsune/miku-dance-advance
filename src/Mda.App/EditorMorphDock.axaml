@@ -8,26 +8,105 @@
 
 <UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="using:Mda.App" xmlns:controls="using:Mda.App.Controls"
-             x:Class="Mda.App.EditorMorphDock">
+             x:Class="Mda.App.EditorMorphDock" x:DataType="local:EditorMorphDockViewModel">
+  <UserControl.Styles>
+    <Style Selector="ToggleButton.pin">
+      <Setter Property="Content" Value="☆" />
+    </Style>
+    <Style Selector="ToggleButton.pin:checked">
+      <Setter Property="Content" Value="★" />
+    </Style>
+    <Style Selector="ListBox ListBoxItem">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Button.batch">
+      <Setter Property="MinWidth" Value="28" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Padding" Value="6,0" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+  </UserControl.Styles>
   <Grid RowDefinitions="Auto,*" Margin="8,4" RowSpacing="4">
-    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{DynamicResource Mda.Text.Layout.Morphs}" Classes="group" VerticalAlignment="Center" />
-      <CheckBox Grid.Column="1" Name="NonzeroMorphs" MinHeight="22" Content="{DynamicResource Mda.Text.Layout.Nonzero}" Click="FilterMorphs" />
+    <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="4">
+      <TextBox Name="MorphDockSearchBox" Classes="editorSearch" MinWidth="0" Height="26" MinHeight="24"
+               ToolTip.Tip="{DynamicResource Mda.Text.MorphDock.SearchHint}"
+               Text="{Binding SearchText, Mode=TwoWay}" Watermark="{DynamicResource Mda.Text.MorphDock.SearchWatermark}" />
+      <CheckBox Grid.Column="1" Name="NonzeroMorphs" MinHeight="22" Content="{DynamicResource Mda.Text.Layout.Nonzero}"
+                ToolTip.Tip="{DynamicResource Mda.Text.MorphDock.NonZeroHint}" IsChecked="{Binding NonZeroOnly, Mode=TwoWay}" />
+      <ToggleButton Grid.Column="2" Name="MorphDockPinnedOnly" Classes="guide pin" Padding="4,0"
+                    ToolTip.Tip="{DynamicResource Mda.Text.MorphDock.PinnedOnly}" AutomationProperties.Name="{DynamicResource Mda.Text.MorphDock.PinnedOnly}"
+                    IsChecked="{Binding PinnedOnly, Mode=TwoWay}" />
+      <ToggleButton Grid.Column="3" Name="MorphDockExpandButton" Classes="guide" IsVisible="{Binding !IsNarrowFallback}"
+                    Content="{DynamicResource Mda.Text.MorphDock.List}" IsChecked="{Binding IsMultiSlotExpanded, Mode=TwoWay}" />
+      <Button Grid.Column="4" Name="MorphDockRegisterNonZeroButton" Classes="batch" Command="{Binding RegisterNonZeroMorphsCommand}"
+              ToolTip.Tip="{DynamicResource Mda.Text.MorphDock.RegisterNonZero}" AutomationProperties.Name="{DynamicResource Mda.Text.MorphDock.RegisterNonZero}">
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <PathIcon Data="{StaticResource Phosphor.check-circle}" Width="15" Height="15" />
+          <TextBlock Text="{DynamicResource Mda.Text.MorphDock.RegisterAll}" IsVisible="{Binding !IsNarrowFallback}" />
+          <TextBlock Text="{Binding NonZeroMorphCount}" />
+        </StackPanel>
+      </Button>
+      <Button Grid.Column="5" Name="MorphDockResetNonZeroButton" Classes="batch" Command="{Binding ZeroNonZeroMorphsCommand}"
+              ToolTip.Tip="{DynamicResource Mda.Text.MorphDock.ResetNonZero}" AutomationProperties.Name="{DynamicResource Mda.Text.MorphDock.ResetNonZero}">
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <PathIcon Data="{StaticResource Phosphor.prohibit}" Width="15" Height="15" />
+          <TextBlock Text="{DynamicResource Mda.Text.MorphDock.ZeroAll}" IsVisible="{Binding !IsNarrowFallback}" />
+        </StackPanel>
+      </Button>
+      <Button Grid.Column="6" Name="MorphDockClearDraftsButton" Classes="batch" Command="{Binding ClearMorphDraftsCommand}"
+              ToolTip.Tip="{DynamicResource Mda.Text.MorphDock.ClearDrafts}" AutomationProperties.Name="{DynamicResource Mda.Text.MorphDock.ClearDrafts}">
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <PathIcon Data="{StaticResource Phosphor.arrows-clockwise}" Width="15" Height="15" />
+          <TextBlock Text="{DynamicResource Mda.Text.MorphDock.Discard}" IsVisible="{Binding !IsNarrowFallback}" />
+          <TextBlock Text="{Binding MorphDraftCount}" />
+        </StackPanel>
+      </Button>
     </Grid>
-    <ItemsControl Name="MorphGroups" Grid.Row="1">
+    <ItemsControl Name="MorphDockCategoryGrid" Grid.Row="1" ItemsSource="{Binding Groups}" IsVisible="{Binding !EffectiveMultiSlotExpanded}">
       <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="4" Rows="1" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-      <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:EditorMorphDockGroup">
+      <ItemsControl.ItemTemplate><DataTemplate x:DataType="local:EditorMorphCategoryGroupViewModel">
         <StackPanel Margin="3,0" Spacing="3">
-          <TextBlock Text="{Binding Label}" Classes="caption" />
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="3">
+            <TextBlock Text="{Binding Label}" Classes="caption" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <ToggleButton Grid.Column="3" Name="PinSlotButton" Classes="guide pin" Padding="2,0" MinHeight="18" Height="18"
+                          ToolTip.Tip="{DynamicResource Mda.Text.MorphDock.Pin}" AutomationProperties.Name="{DynamicResource Mda.Text.MorphDock.Pin}"
+                          IsEnabled="{Binding SelectedSlot, Converter={x:Static ObjectConverters.IsNotNull}}" IsChecked="{Binding IsPinned, Mode=OneWay}"
+                          Command="{Binding SelectedSlot.TogglePinCommand}" />
+            <Ellipse Grid.Column="1" Width="7" Height="7" Fill="{DynamicResource MdaWarning}" IsVisible="{Binding HasDraft}"
+                     ToolTip.Tip="{DynamicResource Mda.Text.Browser.BadgeDraft}" />
+            <Rectangle Grid.Column="2" Width="7" Height="7" RenderTransform="rotate(45deg)" Fill="{DynamicResource EditorSelection}"
+                       IsVisible="{Binding HasKeyframeAtCurrentFrame}" ToolTip.Tip="{DynamicResource Mda.Text.Browser.BadgeKeyframe}" />
+          </Grid>
           <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}" MinWidth="0" HorizontalAlignment="Stretch" AutomationProperties.Name="{Binding Label}">
-            <ComboBox.ItemTemplate><DataTemplate x:DataType="local:EditorMorphDockChoice">
-              <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+            <ComboBox.ItemTemplate><DataTemplate x:DataType="local:EditorMorphCatalogEntry">
+              <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayName}" />
             </DataTemplate></ComboBox.ItemTemplate>
           </ComboBox>
           <controls:EditorValueSlider controls:EditorNumberMenu.Draft="MorphWeight" Minimum="0" Maximum="1" SmallChange="0.01" LargeChange="0.1" DefaultValue="0" Step="0.01"
                                       Number="{Binding Weight, Mode=TwoWay}" IsEnabled="{Binding CanEdit}" AutomationProperties.Name="{Binding Label}" />
-          <Button Classes="action" Height="25" MinHeight="24" Content="{DynamicResource Mda.Text.Layout.Register}" ToolTip.Tip="{DynamicResource Mda.Text.3cf1e4dc9adc}" Click="RegisterMorph" IsEnabled="{Binding CanRegister}" HorizontalAlignment="Stretch" />
+          <Button Name="RegisterSlotButton" Classes="action" Height="25" MinHeight="24" Padding="3,0" Content="{DynamicResource Mda.Text.Layout.Register}"
+                  ToolTip.Tip="{DynamicResource Mda.Text.3cf1e4dc9adc}" Command="{Binding SelectedSlot.RegisterCommand}"
+                  IsEnabled="{Binding CanRegister}" HorizontalAlignment="Stretch" />
         </StackPanel>
       </DataTemplate></ItemsControl.ItemTemplate>
     </ItemsControl>
+    <ListBox Grid.Row="1" Name="MorphDockSlots" ItemsSource="{Binding FilteredSlots}" IsVisible="{Binding EffectiveMultiSlotExpanded}"
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.ItemTemplate><DataTemplate x:DataType="local:EditorMorphSlotViewModel">
+        <Grid ColumnDefinitions="Auto,*,2*,68,Auto,Auto" ColumnSpacing="6">
+          <TextBlock Classes="caption" Text="{Binding CategoryLabel}" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="1" Text="{Binding DisplayName}" ToolTip.Tip="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+          <controls:EditorValueSlider Grid.Column="2" controls:EditorNumberMenu.Draft="MorphWeight" Minimum="0" Maximum="1"
+                                      SmallChange="0.01" LargeChange="0.1" DefaultValue="0" Step="0.01" Number="{Binding Weight, Mode=TwoWay}"
+                                      IsEnabled="{Binding CanEdit}" AutomationProperties.Name="{Binding DisplayName}" />
+          <controls:EditorNumericUpDown Grid.Column="3" controls:EditorNumberMenu.Draft="MorphWeight" Classes="editorNumber"
+                                         Value="{Binding Weight, Mode=TwoWay}" Increment="0.05" FormatString="0.00" MenuDefaultValue="0"
+                                         IsEnabled="{Binding CanEdit}" AutomationProperties.Name="{Binding DisplayName}" />
+          <Button Grid.Column="4" Classes="batch" Content="{DynamicResource Mda.Text.Layout.Register}" Command="{Binding RegisterCommand}" />
+          <Button Grid.Column="5" Classes="batch" Content="{DynamicResource Mda.Text.MorphDock.Zero}" Command="{Binding ZeroWeightCommand}" />
+        </Grid>
+      </DataTemplate></ListBox.ItemTemplate>
+    </ListBox>
   </Grid>
 </UserControl>
