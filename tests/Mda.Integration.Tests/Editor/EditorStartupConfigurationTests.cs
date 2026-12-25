@@ -5,7 +5,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Reflection;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Headless;
+using Avalonia.Styling;
+using Avalonia.Threading;
 using Mda.App;
 using Xunit;
 
@@ -37,6 +41,42 @@ public sealed class EditorStartupConfigurationTests : IAsyncDisposable
         Assert.False(Directory.Exists(cache));
         return true;
     }, TestContext.Current.CancellationToken);
+
+    [Fact]
+    public async Task LightThemePreferenceIsAppliedToStartupWindowBeforeFirstShow() => await session.Dispatch(() =>
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "mda-startup-theme-preapply-" + Guid.NewGuid().ToString("N"));
+        var preferences = new EditorPreferences
+        {
+            ThemeIndex = 1,
+            Language = "en",
+            RecoveryDirectory = Path.Combine(directory, "recovery")
+        };
+        var configuration = new EditorStartupConfiguration(preferences, Path.Combine(directory, "cache"));
+        var lifetime = new FakeStartupLifetime();
+        EditorStartupApplication.Start(lifetime, configuration);
+        try
+        {
+            var startup = Assert.IsType<EditorStartupWindow>(lifetime.MainWindow);
+            Assert.Equal(ThemeVariant.Light, startup.RequestedThemeVariant);
+        }
+        finally
+        {
+            lifetime.MainWindow?.Close();
+            Dispatcher.UIThread.RunJobs();
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+        return true;
+    }, TestContext.Current.CancellationToken);
+
+    private sealed class FakeStartupLifetime : IEditorStartupLifetime
+    {
+        public string[]? Args => [];
+        public ShutdownMode ShutdownMode { get; set; } = ShutdownMode.OnLastWindowClose;
+        public Window? MainWindow { get; set; }
+        public event EventHandler<ControlledApplicationLifetimeExitEventArgs>? Exit;
+        public void Shutdown(int exitCode = 0) => Exit?.Invoke(this, new ControlledApplicationLifetimeExitEventArgs(exitCode));
+    }
 
     [Fact]
     public void OrdinaryAppStillHasItsOriginalParameterlessConstructor()
