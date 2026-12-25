@@ -8,6 +8,7 @@
   "axamlFiles": [
     "src/Mda.App/EditorWindow.axaml",
     "src/Mda.App/EditorModelBrowser.axaml",
+    "src/Mda.App/EditorMorphDock.axaml",
     "src/Mda.App/EditorCharacterAssetDock.axaml",
     "src/Mda.App/EditorAnimationInspector.axaml",
     "src/Mda.App/EditorSceneInspector.axaml",

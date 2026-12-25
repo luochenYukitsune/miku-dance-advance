@@ -878,6 +878,13 @@
                             <ToggleButton Name="BoneSelectMode" Classes="guide" Content="{DynamicResource Mda.Text.c11330b85234}" IsChecked="True" Click="SelectBoneSelection" />
                             <ToggleButton Name="BoneMoveMode" Classes="guide" Content="{DynamicResource Mda.Text.fc6bb436b8ca}" Click="SelectBoneMove" IsEnabled="{Binding Animation.CanTranslate}" ToolTip.Tip="{DynamicResource Mda.Text.4dd8ed2692ec}" />
                             <ToggleButton Name="BoneRotateMode" Classes="guide" Content="{DynamicResource Mda.Text.68eb90fa809e}" Click="ToggleBoneRotation" IsEnabled="{Binding Animation.CanRotate}" ToolTip.Tip="{DynamicResource Mda.Text.029793bce021}" />
+                            <ToggleButton Name="BoneSpaceToggle" Classes="guide" Click="ToggleBoneSpace"
+                                          ToolTip.Tip="{DynamicResource Mda.Text.BoneTools.SpaceTooltip}">
+                              <Grid>
+                                <TextBlock Text="{DynamicResource Mda.Text.BoneTools.SpaceWorld}" IsVisible="{Binding #BoneSpaceToggle.IsChecked}" />
+                                <TextBlock Text="{DynamicResource Mda.Text.BoneTools.SpaceLocal}" IsVisible="{Binding !#BoneSpaceToggle.IsChecked}" />
+                              </Grid>
+                            </ToggleButton>
                           </StackPanel>
                         </Border>
                       </StackPanel>
@@ -926,7 +933,7 @@
                   </Border>
                 </Grid>
               </Grid>
-              <local:EditorMorphDock Name="MorphDockPanel" Grid.Column="1" />
+              <local:EditorMorphDock Name="MorphDockPanel" Grid.Column="1" DataContext="{Binding MorphDock}" />
               <Grid Name="StandardSelectionInspector" Grid.Column="2" RowDefinitions="Auto,*" Margin="8,4">
                 <Grid IsVisible="{Binding IsSceneInspector}" ColumnDefinitions="*,Auto,Auto" Margin="0,2">
                   <TextBlock Name="InspectorTitle" Text="{Binding InspectorTitle}" Classes="group" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
