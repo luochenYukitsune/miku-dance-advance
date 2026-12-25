@@ -84,6 +84,7 @@ internal sealed class PluginServiceRegistry : IPluginServiceRegistry, IAsyncDisp
                     PluginCapabilities.WorkspaceSettings
                 ],
                 false),
+            [typeof(IPluginPngExportService)] = ([PluginCapabilities.RequestPng], true),
             [typeof(IEditorUiService)] = ([PluginCapabilities.EditorUi], true),
             [typeof(IPluginEventBus)] = ([PluginCapabilities.EditorEvents], true),
             [typeof(IPluginSettingsStorage)] = ([PluginCapabilities.StorageSettings], true),

@@ -201,13 +201,19 @@ public sealed partial class HostCommandIpcEndToEndTests
     }
 
     [Fact]
-    public async Task ExportHost_PngBytesMatchEditorServiceBatchAndLiveWithoutChangingHistory()
+    public async Task ExportHost_PngBytesMatchEditorServicePluginBatchAndLiveWithoutChangingHistory()
     {
         var frames = new CpuFrames();
         using var workspace = CreateExportWorkspace(frames);
         var history = (workspace.TopUndoEntryId, workspace.TopRedoEntryId, workspace.IsDirty);
         await using var listener = new InMemoryCommandTransportListener();
-        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await using var plugins = EditorPluginService.CreateForDataDirectory(_tempDir, new Version(1, 0), "en");
+        await EnableFramePlugin(plugins, workspace);
+        string pluginPath = Path.Combine(_tempDir, "approved.png");
+        await using var service = HostCommandIpcService.CreateForWorkspace(workspace, listener, new()
+        {
+            ApprovePluginPngAsync = (_, _) => ValueTask.FromResult<PluginPngApproval?>(new(pluginPath, 4, 3))
+        });
         await service.StartAsync(Ct);
         await using var client = new YukioriCommandClient(listener.ConnectClient());
         var hello = await client.ConnectAsync(service.PrimarySessionToken, Ct);
@@ -239,6 +245,13 @@ public sealed partial class HostCommandIpcEndToEndTests
         Assert.Equal(["batch", "live"], events.Events.Select(e => e.CommandId).ToArray());
         Assert.All(events.Events, e => Assert.Equal(("export.run", before), (e.CommandName, e.Revision)));
         Assert.Equal(3, frames.Captures);
+
+        Assert.Equal("Published", (await plugins.RunCommandAsync(PngPluginId, "frame", Ct)).Message);
+        Assert.Equal("Replayed", (await plugins.RunCommandAsync(PngPluginId, "frame", Ct)).Message);
+        Assert.Equal(File.ReadAllBytes(reference), File.ReadAllBytes(pluginPath));
+        var publication = Assert.Single((await client.ReplayEventsSinceAsync(2, cancellationToken: Ct)).Events);
+        Assert.Equal((3L, "export.run", before), (publication.Sequence, publication.CommandName, publication.Revision));
+        Assert.Equal(4, frames.Captures);
         Assert.Equal(history, (workspace.TopUndoEntryId, workspace.TopRedoEntryId, workspace.IsDirty));
     }
 }

@@ -58,6 +58,7 @@ public sealed partial class EditorProjectWorkspace
     internal SkyEnvironmentConfig SkyEnvironment => skyEnvironment;
     internal WorkspacePluginStorageBackend PluginStorageBackend { get; } = new();
     internal Func<Func<Task>, Task>? UiThreadMarshaler { get; set; }
+    internal Commands.PluginPngHost? PluginPngHost { get; set; }
     internal IWorkspaceHostBridge? HostBridge { get; set; }
 
     internal void SetPluginRenderingState(

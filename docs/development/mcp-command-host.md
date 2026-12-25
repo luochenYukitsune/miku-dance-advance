@@ -27,6 +27,10 @@ await peer.RunAsync(cancellationToken);
 - 遇到修订冲突先重新读取状态并由调用方重新决定是否提交。不要把旧操作直接重定向到当前项目。
 - 删除角色、骨骼或表情关键帧、灯光或灯组，新建场景和执行导出均要求单次确认。辅助创作不授予导出权限。宿主须通过受信渠道核对 `error.data.challengeId` 对应的调用者、工具、目标和规范化参数摘要，使用 `peer.Confirmations` 作出批准、拒绝或取消决定。只有获批后，调用方才能在同一会话用原参数和原目标附加 `params._meta.confirmation` 对象，提供 `challengeId` 与 `token`。切勿记录令牌。授权变化、过期或会话关闭后重新申请确认。
 
+写入已有骨骼、表情、IK、镜头、灯光或自阴影键时，宿主根据实际编辑计划追加一次确认。请显式指定帧。若操作隐式依赖当前位置且会覆盖，宿主拒绝该操作。仅修改姿态和登记新键仍按当前创作策略处理。省略镜头插值时保留原键的入段曲线。
+
+MCP 撤销和重做在工作区执行前还会检查实际历史项的权限。撤销新增对象会删除对象，重做删除也会再次删除，均须有对应删除工具权限并重新确认。无法归属到命令的本地历史项留给编辑器处理。历史项变化后请重新查询工程和修订。拒绝或请求确认不会移动栈顶。
+
 在通过 `CreateForWorkspace` 绑定的工作区中，本地编辑、撤销和重做分别产生 `scene.edited`、`scene.undo` 和 `scene.redo` 事件。它们与远程命令共用修订号。读操作、仅保存和空栈撤销不增加修订号。旧命令的重放回执保留原提交时的修订号，即使本地已经撤销该命令。通过最新事件或重新查询判断当前状态。
 
 实际消息序列及事件、撤销的验证见 [MCP 与 IPC 联测](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.Mcp.cs)和[六域读取时序验证](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.ReadCapture.cs)。

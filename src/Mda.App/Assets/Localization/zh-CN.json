@@ -2226,6 +2226,7 @@
   "Mda.Text.Plugins.Capability.IoImporters": "自定义资产导入",
   "Mda.Text.Plugins.Capability.IoExporters": "自定义资产导出",
   "Mda.Text.Plugins.Capability.ExportFrameProcessors": "离线逐帧处理器",
+  "Mda.Text.Plugins.Capability.RequestPng": "请求宿主批准单帧 PNG 导出",
   "Mda.Text.Plugins.Capability.ExportSinks": "离线输出封装器",
   "Mda.Text.Plugins.Capability.EditorEvents": "事件总线订阅",
   "Mda.Text.Plugins.Capability.StorageSettings": "插件全局配置存储",
