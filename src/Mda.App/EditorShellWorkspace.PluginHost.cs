@@ -276,6 +276,23 @@ public sealed partial class EditorShellViewModel : IWorkspaceHostBridge
     Action<bool> IWorkspaceHostBridge.ApplyMainLightDraft(LightSnapshot pose, bool clearDraft)
         => ((IWorkspaceHostBridge)this).PrepareMainLightDraft(pose, clearDraft)();
 
+    Func<Action<bool>> IWorkspaceHostBridge.PrepareClearSelfShadowDrafts()
+    {
+        var keys = SceneInspector.CaptureSelfShadowDrafts();
+        return () =>
+        {
+            Apply(undoing: false);
+            return Apply;
+        };
+
+        void Apply(bool undoing)
+        {
+            foreach (var key in keys)
+                SceneInspector.RestoreRegisteredShadowDraft(checked((int)key.Frame),
+                    undoing ? new VmdSelfShadowPose(key.Mode, key.Distance) : null);
+        }
+    }
+
     Func<Action<bool>> IWorkspaceHostBridge.PrepareSelfShadowDraft(SelfShadowSnapshot pose, bool clearDraft)
     {
         int draftFrame = CurrentFrame;
@@ -294,7 +311,7 @@ public sealed partial class EditorShellViewModel : IWorkspaceHostBridge
                 if (CurrentFrame != draftFrame)
                 {
                     if (clearDraft && beforeHasDraft)
-                        SceneInspector.DeferSelfShadowRestore(draftFrame, undoing ? beforePose : null);
+                        SceneInspector.RestoreRegisteredShadowDraft(draftFrame, undoing ? beforePose : null);
                     return;
                 }
                 if (undoing)

@@ -30,12 +30,14 @@ public partial class EditorWindow
         { await ShowErrorAsync(InvalidOperation("请先修正标出的输入值，再应用设置。")); return false; }
         if ((!shell.Animation.HasAnyDraft || preserveModelDrafts) && !shell.SceneInspector.HasCameraDraft
             && (!shell.SceneInspector.HasLightDraft || preserveLoneLightDraft)
-            && (!includeSelfShadowDraft || !shell.SceneInspector.HasSelfShadowDraft)) return true;
+            && (!includeSelfShadowDraft || !shell.SceneInspector.HasAnySelfShadowDraft)) return true;
         shell.StopPlayback();
         shell.SynchronizePendingScrub();
+        var document = shell.Workspace.DocumentId;
         int answer = await EditorDialogs.ChooseAsync(this, Text("未登记姿态"), Text("当前工程有尚未登记的姿态。"),
             [Text("取消"), Text("放弃草稿"), Text("登记后继续")], primary: 2);
-        if (answer == 0 || targetIsCurrent?.Invoke() == false) return false;
+        if (answer == 0 || !ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document
+            || targetIsCurrent?.Invoke() == false) return false;
         if (answer == 1)
         {
             if (!preserveModelDrafts) shell.Animation.InvalidateDrafts();
@@ -57,8 +59,7 @@ public partial class EditorWindow
             uint frame = (uint)shell.CurrentFrame;
             var camera = shell.SceneInspector.CameraPose.ToKeyframePose();
             var light = shell.SceneInspector.LightPose;
-            var shadow = shell.SceneInspector.SelfShadowPose;
-            bool registerShadow = includeSelfShadowDraft && shell.SceneInspector.HasSelfShadowDraft;
+            var shadows = includeSelfShadowDraft ? shell.SceneInspector.CaptureSelfShadowDrafts() : [];
             long scenePoseRevision = shell.SceneInspector.PoseRevision;
             var records = new VmdMotion
             {
@@ -70,8 +71,7 @@ public partial class EditorWindow
                 }],
                 LightKeyframes = !shell.SceneInspector.HasLightDraft ? [] : [new VmdLightKeyframe
                 { Frame = frame, Color = light.Color, Direction = light.Direction }],
-                SelfShadowKeyframes = !registerShadow ? [] : [new VmdSelfShadowKeyframe
-                { Frame = frame, Mode = shadow.Mode, Distance = shadow.Distance }]
+                SelfShadowKeyframes = shadows
             };
             var sceneEditor = new SceneTrackEditor(sceneMotion);
             var scenePlan = sceneEditor.PrepareRegister(records);
@@ -83,10 +83,10 @@ public partial class EditorWindow
                 || !ReferenceEquals(originalScene, source.CaptureAuthoredContent().SceneMotion)
                 || actors.Any(actor => !ReferenceEquals(actor.Motion, shell.Workspace.Motions.Single(item => item.ObjectId == actor.ObjectId).Motion))) return false;
             var motions = drafts.ToDictionary(draft => draft.ObjectId, draft => draft.CreateMotion(confirmOverwrite: true));
-            bool hasScene = records.CameraKeyframes.Count != 0 || records.LightKeyframes.Count != 0 || registerShadow;
+            bool hasScene = records.CameraKeyframes.Count != 0 || records.LightKeyframes.Count != 0 || shadows.Count != 0;
             if (hasScene) sceneEditor.Apply(scenePlan, confirmOverwrite: true);
             shell.Workspace.CommitDraftMotions(motions, hasScene ? sceneEditor.ExportMotion() : null,
-                frame, shell.SceneInspector.HasCameraDraft ? camera : null, registerShadow);
+                frame, shell.SceneInspector.HasCameraDraft ? camera : null, shadows.Count != 0);
             if (!preserveModelDrafts) shell.Animation.InvalidateDrafts();
             this.FindControl<EditorViewportHost>("SceneViewport")!.SetCameraPose(null);
             return true;
