@@ -71,6 +71,13 @@ internal sealed partial class EditorStartupApplication
         token = cancellation.Token;
         originalShutdownMode = desktop.ShutdownMode;
         startup = new EditorStartupWindow(clock);
+        // Apply theme and language before showing the first startup frame so light-theme users
+        // never see an initial dark frame flash to light after asynchronous preference loading.
+        var initialPreferences = configuration is null
+            ? EditorPreferences.Load()
+            : configuration.Preferences;
+        if (initialPreferences is not null)
+            startup.ApplyPreferences(initialPreferences);
         metrics = new EditorStartupMetricsRecorder(clock, startup.RenderScaling);
         startup.FirstPaintCommitted += OnStartupFirstPaintCommitted;
         startup.ScalingChanged += OnStartupScalingChanged;
