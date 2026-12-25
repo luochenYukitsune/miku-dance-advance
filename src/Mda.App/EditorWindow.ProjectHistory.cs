@@ -75,7 +75,7 @@ public partial class EditorWindow
                         versions.Head!.Value, request.Source!.Value, request.Motion!.Value, token));
                     return;
                 case VersionAction.Record:
-                    if (await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: true)
+                    if (await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: true, includeSelfShadowDraft: true)
                         && await EnsureMotionHeadersAsync()
                         && (!shell.SceneInspector.HasLightDraft || await shell.SceneInspector.TryRegisterLightKeyframeAsync())
                         && workspace.DocumentId == document)

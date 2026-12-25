@@ -34,7 +34,8 @@ public partial class EditorWindow
         {
             int choice = await EditorDialogs.ChooseAsync(this, Text("Mda.Text.Classic.Import.EffectsTitle"),
                 Text("Mda.Text.Classic.Import.EffectsPrompt"),
-                [Text("Mda.Text.Classic.Import.ImplicitEffects"), Text("Mda.Text.Classic.Import.ChooseEmm"), Text("取消")]);
+                [Text("Mda.Text.Classic.Import.ImplicitEffects"), Text("Mda.Text.Classic.Import.ChooseEmm"), Text("取消")],
+                cancel: 2);
             if (choice == 1)
             {
                 using var emmStartFolder = await TryGetStartLocationAsync(
@@ -89,10 +90,13 @@ public partial class EditorWindow
         return committed;
     }
 
-    private async Task<bool> EnsureMotionHeadersAsync()
+    private async Task<bool> EnsureMotionHeadersAsync(Guid? targetObjectId = null)
     {
         if (_shell is not { } shell) return false;
-        foreach (var actor in shell.Workspace.GetMotionHeaderRequirements())
+        var requirements = targetObjectId is { } objectId
+            ? shell.Workspace.GetMotionHeaderRequirements(objectId)
+            : shell.Workspace.GetMotionHeaderRequirements();
+        foreach (var actor in requirements)
         {
             while (true)
             {
@@ -252,7 +256,7 @@ public partial class EditorWindow
     internal async Task<bool> ExportMotionAsync(string? requestedPath = null)
     {
         if (_shell is not { IsBusy: false } shell || shell.Browser.SelectedModel is not { } selected) return false;
-        if (!await CheckPoseDraftsAsync() || !await EnsureMotionHeadersAsync()) return false;
+        if (!await CheckPoseDraftsAsync() || !await EnsureMotionHeadersAsync(selected.ObjectId)) return false;
         string? path = requestedPath;
         if (path is null)
         {
@@ -349,7 +353,7 @@ public partial class EditorWindow
             if (!await EditorDialogs.ConfirmAsync(this, shell.ConvertProjectLabel, Text("Mda.Text.Project.ConversionNewFile"),
                 Text("Mda.Text.Project.ChooseAnotherName"))) return;
         }
-        if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync(preserveModelDrafts: true) || !await EnsureMotionHeadersAsync()) return;
+        if (!CommitPendingInlineLighting() || !await CheckPoseDraftsAsync(preserveModelDrafts: true, includeSelfShadowDraft: true) || !await EnsureMotionHeadersAsync()) return;
         shell.SynchronizePendingScrub();
         await ExecuteAsync(Text("Mda.Text.Project.Converting"), async token =>
         {
@@ -392,7 +396,7 @@ public partial class EditorWindow
 
     internal async Task<bool> SavePmmAsync(string? requestedPath = null)
     {
-        if (_shell is not { IsBusy: false, HasProject: true } shell || !await CheckPoseDraftsAsync()) return false;
+        if (_shell is not { IsBusy: false, HasProject: true } shell || !await CheckPoseDraftsAsync(includeSelfShadowDraft: true)) return false;
         shell.StopPlayback(); shell.CancelPendingScrub(); shell.Workspace.Session!.Seek(shell.CurrentFrame);
         var options = new PmmSessionExportOptions();
         var report = EditorProjectInterchange.InspectPmmExport(shell.Workspace.Session, options);

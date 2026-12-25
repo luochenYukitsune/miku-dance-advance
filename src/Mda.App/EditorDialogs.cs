@@ -207,8 +207,9 @@ internal static class EditorDialogs
 
     /// <param name="primary">推荐操作的序号：品牌绿、回车触发。-1 表示没有推荐项（例如几个并列的用途）。</param>
     /// <param name="danger">会删除内容的操作序号，显示为危险色；-1 表示没有。</param>
-    public static Task<int> ChooseAsync(Window owner, string title, string message, IReadOnlyList<string> choices,
-        int primary = -1, int danger = -1)
+    /// <param name="cancel">按 Esc 或直接关闭窗口时返回的序号，默认为 0。</param>
+    public static async Task<int> ChooseAsync(Window owner, string title, string message, IReadOnlyList<string> choices,
+        int primary = -1, int danger = -1, int cancel = 0)
     {
         var dialog = new Window
         {
@@ -222,7 +223,7 @@ internal static class EditorDialogs
         for (int i = 0; i < choices.Count; i++)
         {
             int result = i;
-            var button = new Button { Content = EditorLocalization.Text(choices[i]), MinWidth = 72, IsCancel = i == 0, IsDefault = i == primary };
+            var button = new Button { Content = EditorLocalization.Text(choices[i]), MinWidth = 72, IsCancel = i == cancel, IsDefault = i == primary };
             if (i == danger) button.Classes.Add("danger");
             button.Click += (_, _) => dialog.Close(result);
             buttons.Children.Add(button);
@@ -232,7 +233,7 @@ internal static class EditorDialogs
             Margin = new Thickness(24), Spacing = 24,
             Children = { new TextBlock { Text = EditorLocalization.Text(message), TextWrapping = TextWrapping.Wrap, LineHeight = 22 }, buttons }
         };
-        return dialog.ShowDialog<int>(owner);
+        return await dialog.ShowDialog<int?>(owner) ?? cancel;
     }
 
     public static Task<string?> PromptAsync(Window owner, string title, string message, string initial = "")

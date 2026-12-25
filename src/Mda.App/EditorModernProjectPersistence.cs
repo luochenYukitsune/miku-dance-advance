@@ -87,6 +87,18 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
             && prepared.ContentSelection?.ExcludesExtension(autoAa) != true)
             extensions.TryAdd(autoAa, JsonSerializer.SerializeToElement(true));
 
+        const string guessRoles = PmaProjectStore.GuessMaterialRolesExtensionName;
+        if (!workspace.GuessMaterialRoles && !removed.Contains(guessRoles)
+            && prepared.ContentSelection?.ExcludesExtension(guessRoles) != true)
+        {
+            extensions[guessRoles] = JsonSerializer.SerializeToElement(false);
+        }
+        else if (workspace.GuessMaterialRoles)
+        {
+            extensions.Remove(guessRoles);
+            removed.Add(guessRoles);
+        }
+
         if (workspace.StyleGlobalParameters.Count > 0)
         {
             var doc = new PmaStyleGlobalParametersDocument(

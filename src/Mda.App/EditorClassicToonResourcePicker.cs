@@ -18,7 +18,8 @@ internal static class EditorClassicToonResourcePicker
         int choice = await EditorDialogs.ChooseAsync(owner, EditorLocalization.Text("Mda.Text.Classic.Resources.Title"),
             EditorLocalization.Text("Mda.Text.Classic.Resources.StartupPrompt"),
             [EditorLocalization.Text("Mda.Text.Classic.Resources.ChooseLocal"),
-                EditorLocalization.Text("Mda.Text.Classic.Resources.PortableOnly"), EditorLocalization.Text("取消")]);
+                EditorLocalization.Text("Mda.Text.Classic.Resources.PortableOnly"), EditorLocalization.Text("取消")],
+            cancel: 2);
         token.ThrowIfCancellationRequested();
         if (choice == 1) return new(true, null);
         if (choice != 0) return new(false, null);

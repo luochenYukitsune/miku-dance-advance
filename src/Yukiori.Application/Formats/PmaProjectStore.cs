@@ -84,6 +84,28 @@ public static partial class PmaProjectStore
                 p => p.Value ?? throw new ArgumentException("PMX override cannot be null."));
             var objectIds = captured.Composition.Objects.Select(o => o.Id).ToHashSet();
             if (modelOverrides.Keys.Any(id => !objectIds.Contains(id))) throw new ArgumentException("PMX override refers to an unknown actor.");
+            if (options.MotionAssetOverrides is { Count: > 0 } motionOverrides)
+            {
+                if (motionOverrides.Keys.Any(id => !objectIds.Contains(id)))
+                    throw new ArgumentException("Motion override refers to an unknown actor.");
+                var replacedMotions = new SceneActorMotion[captured.Animation.Motions.Count];
+                for (int i = 0; i < captured.Animation.Motions.Count; i++)
+                {
+                    var actor = captured.Animation.Motions[i];
+                    if (motionOverrides.TryGetValue(actor.ObjectId, out var overrideAsset))
+                    {
+                        if (overrideAsset is null) throw new ArgumentException("Motion override cannot be null.");
+                        if (actor.Asset is not null)
+                            throw new InvalidOperationException("Motion overrides are permitted only for actors without a captured motion asset.");
+                        replacedMotions[i] = actor with { Motion = overrideAsset.Motion, Asset = overrideAsset, BindingMetadata = null };
+                    }
+                    else
+                    {
+                        replacedMotions[i] = actor;
+                    }
+                }
+                captured = captured with { Animation = captured.Animation with { Motions = replacedMotions } };
+            }
             HashSet<string>? removedResources = null;
             if (options.RemovedAdditionalResources is { Count: > 0 })
             {
@@ -110,6 +132,7 @@ public static partial class PmaProjectStore
             var frozenOptions = options with
             {
                 ModelOverrides = modelOverrides,
+                MotionAssetOverrides = null,
                 ContentSelection = selection,
                 ValidationOptions = options.ValidationOptions with { ContentSelection = options.ValidationOptions.ContentSelection?.Copy() },
                 OptionalExtensions = suppliedExtensions,
