@@ -128,6 +128,58 @@ public sealed class Issue156ProjectDataIntegrityTests : IAsyncDisposable
     }, Token);
 
     [Fact]
+    public async Task Item1_LongMotionHeaderAfterModelReplacementToShortName_PreservesOriginalHeaderAcrossRecovery()
+        => await session.Dispatch(async () =>
+    {
+        string dir = CreateTempDir("issue156-item1-replace");
+        var preferences = new EditorPreferences { RecoveryDirectory = Path.Combine(dir, "recovery") };
+        var shell = new EditorShellViewModel();
+        shell.Workspace.PackageCacheDirectory = Path.Combine(dir, "cache");
+        var window = new EditorWindow(false, preferences) { DataContext = shell };
+        SuspendViewport(window);
+        try
+        {
+            const string longHeader = "VeryLongOriginalHeaderExceedingTwentyBytes";
+            var originalModel = CreateSimpleModel(longHeader);
+            string origPath = Path.Combine(dir, "orig.pmx");
+            await File.WriteAllBytesAsync(origPath, PmxWriter.ToBytes(originalModel), Token);
+            Guid actorId = shell.Workspace.AddModel(origPath, EditorProjectWorkspace.CreateModelAsset(originalModel, origPath), ModelRole.Character);
+
+            var shortModel = CreateSimpleModel("Miku");
+            string shortPath = Path.Combine(dir, "miku.pmx");
+            await File.WriteAllBytesAsync(shortPath, PmxWriter.ToBytes(shortModel), Token);
+            var replacement = EditorProjectWorkspace.CreateModelAsset(shortModel, shortPath);
+            var plan = shell.Workspace.Session!.PrepareModelReplacement(actorId, shortPath, replacement, Token);
+            shell.Workspace.ApplyModelReplacement(plan, false, false, Token);
+            shell.RefreshWorkspace(actorId);
+            window.Show();
+
+            // Original long header is preserved even though the active model name is now short ("Miku")
+            var before = Assert.Single(shell.Workspace.Motions);
+            Assert.Equal("Miku", before.Model.Name);
+            Assert.Equal(longHeader, before.Motion.ModelName);
+            Assert.Single(shell.Workspace.GetMotionHeaderRequirements());
+
+            var saved = await window.SaveRecoveryCheckpointAsync();
+            Assert.NotNull(saved);
+            Assert.Equal(EditorAutoSaveStatus.Saved, saved!.Status);
+
+            using var restored = new EditorProjectWorkspace();
+            restored.PackageCacheDirectory = Path.Combine(dir, "restore-cache");
+            _ = restored.OpenRecovery(saved.Checkpoint!, Token);
+            var after = Assert.Single(restored.Motions);
+            Assert.Equal("Miku", after.Model.Name);
+            Assert.Equal(longHeader, after.Motion.ModelName);
+            Assert.Single(restored.GetMotionHeaderRequirements());
+        }
+        finally
+        {
+            CleanupWindow(window, shell, dir);
+        }
+        return true;
+    }, Token);
+
+    [Fact]
     public async Task Item1_UnsupportedBoneName_AutoSaveRetainsLastValidCopyAndResumesAfterFix()
         => await session.Dispatch(async () =>
     {
@@ -495,17 +547,10 @@ public sealed class Issue156ProjectDataIntegrityTests : IAsyncDisposable
 
             if (cancelMode == "esc")
             {
-                dialog!.RaiseEvent(new KeyEventArgs
-                {
-                    RoutedEvent = InputElement.KeyDownEvent,
-                    Key = Key.Escape,
-                    Source = dialog
-                });
-                // Also verify the Cancel button itself has IsCancel=true
-                var cancelButton = dialog.GetVisualDescendants().OfType<Button>().Single(b => b.IsCancel);
+                var cancelButton = dialog!.GetVisualDescendants().OfType<Button>().Single(b => b.IsCancel);
                 Assert.Equal(EditorLocalization.Text("取消"), cancelButton.Content);
-                if (dialog.IsVisible)
-                    cancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                dialog.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+                Dispatcher.UIThread.RunJobs();
             }
             else if (cancelMode == "close")
             {

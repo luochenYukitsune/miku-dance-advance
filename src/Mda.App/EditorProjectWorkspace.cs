@@ -905,21 +905,21 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             if (Math.Abs(candidate.CurrentFrame - (state.ProjectFrame ?? state.Animation.CurrentFrame)) > 0.000001)
                 throw new InvalidDataException("Recovery project and editor frames do not match.");
         }
-        bool hasUnconfirmedHeaders = !state.UnconfirmedMotionHeaderActorIds.IsDefaultOrEmpty;
+        bool hasUnconfirmedHeaders = !state.UnconfirmedMotionHeaders.IsDefaultOrEmpty;
         OpenCore(checkpoint.PackagePath, ValidateCandidate, true, token, notifyChanged && !hasUnconfirmedHeaders,
             state.PendingUpgrade ? checkpoint.OriginalProjectPath : null);
         if (hasUnconfirmedHeaders && Session is { } restoredSession)
         {
-            var unconfirmed = state.UnconfirmedMotionHeaderActorIds.ToHashSet();
+            var unconfirmed = state.UnconfirmedMotionHeaders.ToDictionary(static entry => entry.ObjectId, static entry => entry.ModelName);
             restoredSession.Edit(edit =>
             {
                 for (int index = 0; index < edit.Motions.Count; index++)
                 {
                     var actor = edit.Motions[index];
-                    if (!unconfirmed.Contains(actor.ObjectId)) continue;
+                    if (!unconfirmed.TryGetValue(actor.ObjectId, out var originalMotionModelName)) continue;
                     int codePage = actor.Asset?.AnsiCodePage ?? importedMotionCodePages.GetValueOrDefault(actor.ObjectId, 932);
                     string assetName = actor.Asset?.Name ?? "motion.vmd";
-                    var restoredMotion = WithModelHeader(actor.Motion, actor.Model.Name, originalModelName: null);
+                    var restoredMotion = WithModelHeader(actor.Motion, originalMotionModelName, originalModelName: null);
                     edit.Motions[index] = actor with
                     {
                         Motion = restoredMotion,
