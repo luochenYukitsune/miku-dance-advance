@@ -28,14 +28,14 @@ public sealed class MotionCommandHandler : IHostCommandDomainHandler
 
     public IReadOnlyList<HostCommandRegistration> GetRegistrations() =>
     [
-        new(GetCommand, CommandDomainScopes.MotionRead, HandleGetAsync),
-        new(SeekCommand, CommandDomainScopes.MotionWrite, HandleSeekAsync),
-        new(BoneSetCommand, CommandDomainScopes.MotionWrite, HandleBoneSetAsync),
-        new(BoneRemoveCommand, CommandDomainScopes.MotionWrite, HandleBoneRemoveAsync),
-        new(MorphSetCommand, CommandDomainScopes.MotionWrite, HandleMorphSetAsync),
-        new(MorphRemoveCommand, CommandDomainScopes.MotionWrite, HandleMorphRemoveAsync),
-        new(IkSetCommand, CommandDomainScopes.MotionWrite, HandleIkSetAsync),
-        new(FlagsSetCommand, CommandDomainScopes.MotionWrite, HandleFlagsSetAsync)
+        new(GetCommand, CommandDomainScopes.MotionRead, HandleGetAsync) { PayloadType = typeof(ObjectIdPayload) },
+        new(SeekCommand, CommandDomainScopes.MotionWrite, HandleSeekAsync) { PayloadType = typeof(SeekPayload) },
+        new(BoneSetCommand, CommandDomainScopes.MotionWrite, HandleBoneSetAsync) { PayloadType = typeof(BoneSetPayload) },
+        new(BoneRemoveCommand, CommandDomainScopes.MotionWrite, HandleBoneRemoveAsync) { PayloadType = typeof(TrackRemovePayload) },
+        new(MorphSetCommand, CommandDomainScopes.MotionWrite, HandleMorphSetAsync) { PayloadType = typeof(MorphSetPayload) },
+        new(MorphRemoveCommand, CommandDomainScopes.MotionWrite, HandleMorphRemoveAsync) { PayloadType = typeof(MorphRemovePayload) },
+        new(IkSetCommand, CommandDomainScopes.MotionWrite, HandleIkSetAsync) { PayloadType = typeof(IkSetPayload) },
+        new(FlagsSetCommand, CommandDomainScopes.MotionWrite, HandleFlagsSetAsync) { PayloadType = typeof(AnimationFlagsPayload) }
     ];
 
     private static async ValueTask<CommandTargetOutcome> HandleGetAsync(

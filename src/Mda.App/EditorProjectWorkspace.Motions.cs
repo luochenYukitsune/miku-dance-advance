@@ -146,6 +146,28 @@ public sealed partial class EditorProjectWorkspace
     public IReadOnlyList<SceneActorMotion> GetMotionHeaderRequirements()
         => InspectUncapturedMotions(Motions).MissingHeaders;
 
+    /// <summary>Checks whether a single target actor needs an explicit VMD model header before single-actor export.</summary>
+    public IReadOnlyList<SceneActorMotion> GetMotionHeaderRequirements(Guid objectId)
+        => InspectUncapturedMotions(Motions.Where(actor => actor.ObjectId == objectId).ToArray()).MissingHeaders;
+
+    internal IReadOnlyDictionary<Guid, SceneMotionAsset> CaptureTemporaryRecoveryMotionAssets(
+        IReadOnlyList<SceneActorMotion> missingHeaderActors,
+        CancellationToken token = default)
+    {
+        var result = new Dictionary<Guid, SceneMotionAsset>(missingHeaderActors.Count);
+        foreach (var actor in missingHeaderActors)
+        {
+            token.ThrowIfCancellationRequested();
+            // Use an empty temporary VMD header only inside the detached recovery archive;
+            // OpenRecovery restores the original unconfirmed state without truncating or rewriting the model name.
+            result[actor.ObjectId] = SceneMotionAsset.FromMotion(
+                actor.Motion,
+                MotionAssetName(actor),
+                new VmdWriteOptions { AnsiCodePage = MotionCodePage(actor), ModelNameOverride = "" });
+        }
+        return result;
+    }
+
     public IReadOnlyList<string> GetMotionPersistenceErrors() => InspectUncapturedMotions(Motions).Errors;
 
     private (IReadOnlyList<SceneActorMotion> MissingHeaders, IReadOnlyList<string> Errors) InspectUncapturedMotions(

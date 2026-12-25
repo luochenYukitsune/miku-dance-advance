@@ -114,9 +114,52 @@ public sealed class EditorPluginTests : IAsyncDisposable
             return true;
         }, Token);
 
-    private EditorPluginService CreateService(bool copyFixture = true)
+    [Fact]
+    public async Task InProcessWarningRequiresExplicitChoiceBeforeLoadingUserPlugin()
+        => await session.Dispatch(async () =>
+        {
+            EditorLocalization.SetLanguage("zh-CN");
+            await using var service = CreateService(needsStorage: true);
+            await service.InitializeAsync(Token);
+            var owner = new Window();
+            var window = new EditorPluginsWindow(owner, service);
+            owner.Show();
+            window.Show(owner);
+            try
+            {
+                Find<ListBox>(window, "InstalledPlugins").SelectedItem = Assert.Single(service.Manager.Plugins, p => p.Id == "probe");
+                string marker = Path.Combine(service.InstallationDirectory, "probe") + ".constructed.txt";
+                foreach (bool allow in new[] { false, true })
+                {
+                    Click(Find<Button>(window, "EnablePluginButton"));
+                    await UntilAsync(() => window.OwnedWindows.Any());
+                    var dialog = Assert.Single(window.OwnedWindows);
+                    var warning = Assert.Single(dialog.GetVisualDescendants().OfType<TextBlock>(),
+                        text => text.Text?.Contains("probe", StringComparison.Ordinal) == true);
+                    Assert.Contains("文件和网络", warning.Text);
+                    Assert.Contains("崩溃", warning.Text);
+                    Assert.False(File.Exists(marker));
+                    var buttons = dialog.GetVisualDescendants().OfType<Button>().ToArray();
+                    var trust = Assert.Single(buttons, b => Equals(b.Content, "信任并启用"));
+                    Assert.False(trust.IsDefault);
+                    Click(allow ? trust : Assert.Single(buttons, b => b.IsCancel));
+                    await UntilAsync(() => Find<Button>(window, "ClosePluginsButton").IsEnabled);
+                    Assert.Equal(allow, File.Exists(marker));
+                    Assert.Equal(allow, service.Commands.Any(c => c.PluginId == "probe"));
+                }
+            }
+            finally
+            {
+                foreach (var dialog in window.OwnedWindows.ToArray()) dialog.Close();
+                window.Close();
+                owner.Close();
+            }
+            return true;
+        }, Token).WaitAsync(TimeSpan.FromSeconds(20), Token);
+
+    private EditorPluginService CreateService(bool copyFixture = true, bool needsStorage = false)
     {
-        string root = Path.Combine(directory, "plugins"), plugin = Path.Combine(root, "probe");
+        string root = Path.Combine(directory, needsStorage ? "packages" : "plugins"), plugin = Path.Combine(root, "probe");
         Directory.CreateDirectory(plugin);
         if (copyFixture)
         {
@@ -126,9 +169,14 @@ public sealed class EditorPluginTests : IAsyncDisposable
             {
                 schemaVersion = 1, id = "probe", name = "插件加载测试", version = "1.0.0", apiVersion = 3,
                 minimumHostVersion = "0.1.0", entryAssembly = "Yukiori.PluginFixture.dll",
-                entryType = "Yukiori.PluginFixture.CommandPlugin", capabilities = new[] { "editor.commands" }
+                entryType = "Yukiori.PluginFixture.CommandPlugin",
+                capabilities = needsStorage
+                    ? new[] { PluginCapabilities.EditorCommands, PluginCapabilities.StorageSettings }
+                    : new[] { PluginCapabilities.EditorCommands }
             }));
         }
+        if (needsStorage)
+            return EditorPluginService.CreateForDataDirectory(directory, new(1, 0, 0), "zh-CN");
         return new(root, Path.Combine(directory, "enabled.json"), new(new(0, 1, 21), 3, "zh-CN"));
     }
 

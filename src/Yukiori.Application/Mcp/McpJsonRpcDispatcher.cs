@@ -32,7 +32,7 @@ public sealed class McpJsonRpcDispatcher
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    private readonly UnifiedCommandCoordinator _coordinator;
+    private readonly Func<CommandEnvelope, CancellationToken, Task<CommandResultEnvelope>> _submit;
     private readonly McpToolCatalog _catalog;
     private readonly IMcpConfirmationChallengeGate _confirmationGate;
     private readonly CanonicalJsonOptions _jsonOptions;
@@ -44,12 +44,35 @@ public sealed class McpJsonRpcDispatcher
         IMcpConfirmationChallengeGate confirmationGate,
         CanonicalJsonOptions? jsonOptions = null,
         TimeProvider? timeProvider = null)
+        : this((coordinator ?? throw new ArgumentNullException(nameof(coordinator))).SubmitAsync,
+            catalog, confirmationGate, jsonOptions, timeProvider)
     {
-        _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+    }
+
+    private McpJsonRpcDispatcher(
+        Func<CommandEnvelope, CancellationToken, Task<CommandResultEnvelope>> submit,
+        McpToolCatalog catalog,
+        IMcpConfirmationChallengeGate confirmationGate,
+        CanonicalJsonOptions? jsonOptions,
+        TimeProvider? timeProvider)
+    {
+        _submit = submit;
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _confirmationGate = confirmationGate ?? throw new ArgumentNullException(nameof(confirmationGate));
         _jsonOptions = jsonOptions ?? CanonicalJsonOptions.Default;
         _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    /// <summary>Shares the active host's document tracking, command ledger and event stream.</summary>
+    public static McpJsonRpcDispatcher ForCommandServer(
+        CommandIpcServer server,
+        McpToolCatalog catalog,
+        IMcpConfirmationChallengeGate confirmationGate,
+        CanonicalJsonOptions? jsonOptions = null,
+        TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        return new McpJsonRpcDispatcher(server.SubmitHostCommandAsync, catalog, confirmationGate, jsonOptions, timeProvider);
     }
 
     public Task<string?> DispatchAsync(
@@ -428,6 +451,13 @@ public sealed class McpJsonRpcDispatcher
         if (!tool!.TryValidateArguments(argsDigest.CanonicalJson, out McpError? schemaError))
             return FormatErrorResponse(id, schemaError!);
 
+        if (session.Options.RequireWriteTarget && tool.MutatesState &&
+            (metadata.CommandId is null || metadata.DocumentId is null || metadata.ExpectedRevision is null))
+        {
+            return FormatErrorResponse(id, new McpError(McpErrorCode.InvalidParams,
+                "Writes require _meta.commandId, _meta.documentId and _meta.expectedRevision."));
+        }
+
         if (decision.Kind == McpAuthorizationDecisionKind.RequiresConfirmation)
         {
             var binding = new McpConfirmationRequestBinding(
@@ -504,7 +534,7 @@ public sealed class McpJsonRpcDispatcher
         CommandResultEnvelope commandResult;
         try
         {
-            commandResult = await _coordinator.SubmitAsync(envelope, cancellationToken).ConfigureAwait(false);
+            commandResult = await _submit(envelope, cancellationToken).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {

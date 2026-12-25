@@ -20,6 +20,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 THIS_DIR = Path(__file__).resolve().parent
 if str(THIS_DIR) not in sys.path:
@@ -43,6 +44,7 @@ from assets import (  # noqa: E402
     VORTICE_WINDOWS,
     XESS_API,
     XESS_API_3P,
+    library,
 )
 from offline import digest, read, require  # noqa: E402
 from pack import assert_no_host_paths  # noqa: E402
@@ -139,6 +141,19 @@ def assert_tree_has_no_reparse_points(root: Path) -> None:
                     stack.append(item)
 
 
+def check_game_images(root: Path, feed: Path, versions: dict[str, str] | None, selected: set[str], actual: set[Path]):
+    """Compare the selected managed components, not every optional package in the kit."""
+    expected = {Path(name + ".dll") for name in selected}
+    require(actual == expected, f"game Yukiori assembly difference: {sorted(map(str, expected ^ actual))}")
+    for name in sorted(selected):
+        version = verify.package_version(name, versions)
+        member, = library(name)
+        with ZipFile(feed / f"{name}.{version}.nupkg") as package:
+            require(package.namelist().count(member) == 1, f"{name} missing or duplicate assembly")
+            expected_hash = hashlib.sha256(package.read(member)).hexdigest()
+        require(digest(root / (name + ".dll")) == expected_hash, f"{name} game assembly mismatch")
+
+
 def audit_distribution_tree(
     root: Path,
     *,
@@ -148,6 +163,8 @@ def audit_distribution_tree(
     expected_assets: dict[str, bytes] | None = None,
     allow_pdb: bool = False,
     release_provenance_kit: Path | None = None,
+    expected_yukiori: set[str] | None = None,
+    package_feed: Path | None = None,
 ) -> dict[str, object]:
     """Audit an ordinary host or simulated closed-source game distribution directory."""
     assert_tree_has_no_reparse_points(root)
@@ -186,11 +203,14 @@ def audit_distribution_tree(
 
     # 3. Scan full tree for forbidden vendor DLLs, retired DLSS/NGX artifacts, and unintended PDBs.
     file_count = 0
+    yukiori_images = set()
     for item in root.rglob("*"):
         if not item.is_file():
             continue
         file_count += 1
         lower_name = item.name.lower()
+        if lower_name.startswith("yukiori.") and lower_name.endswith(".dll"):
+            yukiori_images.add(item.relative_to(root))
         require(lower_name not in FORBIDDEN_VENDOR_BINARIES, f"forbidden vendor closed-source binary: {item.name}")
         require("dlss" not in lower_name and "nvngx" not in lower_name, f"retired DLSS/NGX artifact: {item.name}")
         if not allow_pdb:
@@ -220,6 +240,7 @@ def audit_distribution_tree(
 
     # 5. Optional release SDK provenance cross-check (zero host paths, zero local-only description).
     provenance_version = None
+    versions = None
     if release_provenance_kit is not None:
         prov_path = release_provenance_kit / verify.PROVENANCE
         require(prov_path.is_file(), "missing sdk-provenance.json in release kit")
@@ -227,12 +248,19 @@ def audit_distribution_tree(
         assert_no_host_paths(raw_prov, forbidden_roots=(REPO, root, release_provenance_kit))
         require("local-verification-only" not in raw_prov.lower(), "local-only description leaked in release provenance")
         feed_packages = {}
-        for entry in (release_provenance_kit / "feed").iterdir():
+        package_feed = package_feed or release_provenance_kit / "feed"
+        for entry in package_feed.iterdir():
             require(entry.is_file(), f"unexpected non-file entry in release feed: {entry.name}")
             feed_packages[entry.name] = digest(entry)
-        versions = verify.load_package_versions(release_provenance_kit, feed_packages=feed_packages)
+        versions = verify.load_package_versions(release_provenance_kit, feed_packages=feed_packages,
+                                                feed_dir=package_feed)
         require(versions is not None, "failed to load release versions from sdk-provenance.json")
         provenance_version = read(prov_path)["version"]
+
+    # 6. Local kits have no release receipt. Their selected images must still match the feed.
+    if package_feed is not None or expected_yukiori is not None:
+        require(package_feed is not None and expected_yukiori, "missing game feed or selected Yukiori components")
+        check_game_images(root, package_feed, versions, expected_yukiori, yukiori_images)
 
     return {
         "filesAudited": file_count,

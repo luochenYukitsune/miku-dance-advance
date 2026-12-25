@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Reflection;
+using Yukiori.Plugins.Isolation;
 using Yukiori.Plugins.Contracts;
 
 namespace Yukiori.Plugins;
@@ -16,7 +17,7 @@ namespace Yukiori.Plugins;
 /// unchanged active instances and rejects discovery changes that would replace them.
 /// Plugins execute with the host process's permissions. This is not a security sandbox.
 /// </remarks>
-public sealed class PluginManager : IAsyncDisposable
+public sealed partial class PluginManager : IAsyncDisposable
 {
     private static readonly HashSet<string> KnownCapabilities = new(PluginCapabilities.All, StringComparer.Ordinal);
     private readonly PluginHostInfo _host;
@@ -105,7 +106,7 @@ public sealed class PluginManager : IAsyncDisposable
             "Plugin refresh was canceled.", cancellationToken);
 
     public Task<PluginOperationResult> EnableAsync(string id, CancellationToken cancellationToken = default) =>
-        EnableApprovedAsync(id, static _ => true, cancellationToken);
+        EnableApprovedAsync(id, plugin => DefaultWorker is null || RunsInWorker(plugin), cancellationToken);
 
     /// <summary>Apply an automatic activation policy to every member of the dependency plan before loading code.</summary>
     public Task<PluginOperationResult> EnableApprovedAsync(string id, Func<PluginInfo, bool> approved,
@@ -219,7 +220,7 @@ public sealed class PluginManager : IAsyncDisposable
             foreach (var entry in plan)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (entry.Runtime is not null)
+                if (entry.HasActiveRuntime)
                     continue;
                 var result = await StartAsync(entry, cancellationToken).ConfigureAwait(false);
                 if (!result.Succeeded)
@@ -236,6 +237,12 @@ public sealed class PluginManager : IAsyncDisposable
                 newlyStarted.Add(entry);
             }
             cancellationToken.ThrowIfCancellationRequested();
+            // A worker can fault while a later plugin awaits startup. Its cleanup callback
+            // waits for this gate, so the catalog alone cannot confirm the plan is still live.
+            foreach (var entry in plan)
+                if (entry.Worker is { CanPublish: false })
+                    throw new InvalidOperationException($"Plugin '{entry.Id}' stopped during activation.");
+
             if (newlyStarted.Count == 0)
                 return (Success(), false);
             Publish();
@@ -247,7 +254,7 @@ public sealed class PluginManager : IAsyncDisposable
                 ? "Plugin activation was canceled." : PluginRuntimeActivator.Describe(exception);
             var rollback = await RollbackAsync(newlyStarted).ConfigureAwait(false);
             var changed = newlyStarted.Count > 0;
-            if (target is not null && target.Runtime is null)
+            if (target is not null && !target.HasActiveRuntime)
             {
                 target.State = PluginState.Failed;
                 target.Diagnostic = diagnostic;
@@ -266,7 +273,7 @@ public sealed class PluginManager : IAsyncDisposable
         {
             if (id is null || !_byId.TryGetValue(id, out var entry))
                 return (Failure($"Plugin '{id}' was not found or its identifier is ambiguous."), false);
-            if (entry.Runtime is null)
+            if (!entry.HasActiveRuntime)
                 return (Success(), false);
             var dependents = PluginDependencyValidator.FindActiveDependents(_activationOrder, id);
             if (dependents.Length != 0)
@@ -299,6 +306,9 @@ public sealed class PluginManager : IAsyncDisposable
 
     private async Task<PluginOperationResult> StartAsync(Entry entry, CancellationToken cancellationToken)
     {
+        if (DefaultWorker is not null && RunsInWorker(entry.ToPluginInfo()))
+            return await StartWorkerAsync(entry, cancellationToken).ConfigureAwait(false);
+
         var activation = await PluginRuntimeActivator.ActivateAsync(
             entry.Manifest!,
             entry.Directory,
@@ -319,11 +329,8 @@ public sealed class PluginManager : IAsyncDisposable
 
         try
         {
-            _registry.Commit(activation.Registrations!);
+            CommitActivation(entry, activation.Registrations!);
             entry.Runtime = activation.Runtime;
-            entry.State = PluginState.Active;
-            entry.Diagnostic = null;
-            _activationOrder.Add(entry);
             return Success();
         }
         catch (Exception exception)
@@ -336,6 +343,14 @@ public sealed class PluginManager : IAsyncDisposable
         }
     }
 
+    private void CommitActivation(Entry entry, IReadOnlyList<ExtensionRegistration> registrations)
+    {
+        _registry.Commit(registrations);
+        entry.State = PluginState.Active;
+        entry.Diagnostic = null;
+        _activationOrder.Add(entry);
+    }
+
     private async Task<string?> RollbackAsync(List<Entry> newlyStarted)
     {
         string? diagnostic = null;
@@ -346,13 +361,17 @@ public sealed class PluginManager : IAsyncDisposable
 
     private async Task<string?> StopAsync(Entry entry)
     {
+        var worker = entry.Worker;
+        entry.Worker = null;
         var runtime = entry.Runtime;
         entry.Runtime = null;
         _activationOrder.Remove(entry);
         _registry.Remove(entry.Id);
-        var diagnostic = runtime is null
-            ? null
-            : await PluginRuntimeActivator.CleanupAsync(runtime).ConfigureAwait(false);
+        string? diagnostic = null;
+        if (worker is not null)
+            diagnostic = (await worker.StopAndDisposeAsync().ConfigureAwait(false)).Diagnostic;
+        else if (runtime is not null)
+            diagnostic = await PluginRuntimeActivator.CleanupAsync(runtime).ConfigureAwait(false);
         entry.State = diagnostic is null ? PluginState.Disabled : PluginState.Failed;
         entry.Diagnostic = diagnostic;
         return diagnostic;
@@ -366,6 +385,7 @@ public sealed class PluginManager : IAsyncDisposable
     private sealed class Entry(string directory, PluginManifest? manifest) : PluginCatalogEntry(directory, manifest)
     {
         internal PluginRuntimeHandle? Runtime { get; set; }
-        internal override bool HasActiveRuntime => Runtime is not null;
+        internal IsolatedPluginSession? Worker { get; set; }
+        internal override bool HasActiveRuntime => Runtime is not null || Worker is not null;
     }
 }

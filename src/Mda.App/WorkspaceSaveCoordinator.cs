@@ -32,6 +32,9 @@ internal interface IWorkspaceSaveHost
     (IReadOnlyList<SceneActorMotion> MissingHeaders, IReadOnlyList<string> Errors) InspectUncapturedMotions(
         IReadOnlyList<SceneActorMotion> actors,
         CancellationToken token);
+    IReadOnlyDictionary<Guid, SceneMotionAsset> CaptureTemporaryRecoveryMotionAssets(
+        IReadOnlyList<SceneActorMotion> missingHeaderActors,
+        CancellationToken token);
     EditorPoseDraftPackage CapturePoseDraftsForSave(IReadOnlyList<SceneActorMotion> actors);
     void ApplyPluginStorageToSaveOptions(
         Dictionary<string, JsonElement> extensions,
@@ -160,15 +163,16 @@ internal sealed class WorkspaceSaveCoordinator(IWorkspaceSaveHost host)
     }
 
     /// <summary>Capture on the document owner thread; only the detached package is written in the background.</summary>
-    internal PmaSaveSnapshot CaptureRecoverySnapshot(CancellationToken token = default)
-        => CaptureManualSaveSnapshot(leaveMissingModelDependenciesEmpty: false, token);
+    internal PmaSaveSnapshot CaptureRecoverySnapshot(CancellationToken token = default, bool allowUnconfirmedMotionHeaders = false)
+        => CaptureManualSaveSnapshot(leaveMissingModelDependenciesEmpty: false, token, allowUnconfirmedMotionHeaders);
 
-    internal PmaSaveSnapshot CaptureManualSaveSnapshot(bool leaveMissingModelDependenciesEmpty, CancellationToken token)
+    internal PmaSaveSnapshot CaptureManualSaveSnapshot(bool leaveMissingModelDependenciesEmpty, CancellationToken token,
+        bool allowUnconfirmedMotionHeaders = false)
     {
         host.ThrowIfDisposed();
         host.RequireNoActivePluginTransaction();
         var origin = host.CaptureSnapshotOriginUnderDirtyLock();
-        var options = CreateSaveOptions(token);
+        var options = CreateSaveOptions(token, allowUnconfirmedMotionHeaders);
         if (leaveMissingModelDependenciesEmpty)
             options = options with { LeaveMissingModelDependenciesEmpty = true };
         var snapshot = host.CaptureSnapshot(options, token);
@@ -176,7 +180,7 @@ internal sealed class WorkspaceSaveCoordinator(IWorkspaceSaveHost host)
         return snapshot;
     }
 
-    internal PmaSaveOptions CreateSaveOptions(CancellationToken token)
+    internal PmaSaveOptions CreateSaveOptions(CancellationToken token, bool allowUnconfirmedMotionHeaders = false)
     {
         var session = host.Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
         token.ThrowIfCancellationRequested();
@@ -184,14 +188,20 @@ internal sealed class WorkspaceSaveCoordinator(IWorkspaceSaveHost host)
         var (missingHeaders, unsupportedNames) = host.InspectUncapturedMotions(actors, token);
         if (unsupportedNames.Count != 0)
             throw new NotSupportedException(EditorLocalization.Text("当前 PMA 动作存储遵守 VMD 的名称字段限制。请保留 PMM 原工程；以下名称不能无损写入，未改名或截断：\n") + string.Join("\n", unsupportedNames));
+        IReadOnlyDictionary<Guid, SceneMotionAsset>? motionOverrides = null;
         if (missingHeaders.Count != 0)
-            throw new InvalidOperationException(EditorLocalization.Text("以下模型的动作需要明确填写可编码且不超过 20 字节的 VMD 模型头，才可保存或导出：")
-                + string.Join("、", missingHeaders.Select(actor => session.Objects.Single(item => item.Id == actor.ObjectId).Name)));
+        {
+            if (!allowUnconfirmedMotionHeaders)
+                throw new InvalidOperationException(EditorLocalization.Text("以下模型的动作需要明确填写可编码且不超过 20 字节的 VMD 模型头，才可保存或导出：")
+                    + string.Join("、", missingHeaders.Select(actor => session.Objects.Single(item => item.Id == actor.ObjectId).Name)));
+            motionOverrides = host.CaptureTemporaryRecoveryMotionAssets(missingHeaders, token);
+        }
         var options = new PmaSaveOptions
         {
             ValidationOptions = host.PackageLimits,
             CacheDirectory = host.PackageCacheDirectory,
-            AllowReplacingUpgradeCopy = host.AllowReplacingUpgradeCopy
+            AllowReplacingUpgradeCopy = host.AllowReplacingUpgradeCopy,
+            MotionAssetOverrides = motionOverrides
         };
         var extensions = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var removedExtensions = new HashSet<string>(StringComparer.Ordinal);

@@ -179,7 +179,11 @@ public sealed class HostCommandExecution
 public sealed record HostCommandRegistration(
     string CommandName,
     string RequiredScope,
-    Func<CommandExecutionContext, HostCommandExecution, CancellationToken, ValueTask<CommandTargetOutcome>> ExecuteAsync);
+    Func<CommandExecutionContext, HostCommandExecution, CancellationToken, ValueTask<CommandTargetOutcome>> ExecuteAsync)
+{
+    // Protocol adapters describe the same DTO that the handler deserializes.
+    internal Type PayloadType { get; init; } = typeof(EmptyCommandPayload);
+}
 
 /// <summary>
 /// Contract implemented by each of the 6 host command domain handlers.
@@ -374,6 +378,7 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
     private readonly ICommandHostAdapter _host;
     private readonly FrozenDictionary<string, HostCommandRegistration> _registrations;
     private HostCommandExecution? _activeExecution;
+    private ProjectRevisionState? Revisions { get; init; }
 
     public HostCommandDispatcher(ICommandHostAdapter host)
         : this(host, CreateDefaultHandlers())
@@ -441,8 +446,8 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
         TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(host);
-        var dispatcher = new HostCommandDispatcher(host);
         var revisions = new ProjectRevisionState(host.DocumentId.ToString("D"), 0);
+        var dispatcher = new HostCommandDispatcher(host) { Revisions = revisions };
         return new UnifiedCommandCoordinator(dispatcher, revisions, ledger, eventStream, jsonOptions, timeProvider);
     }
 
@@ -467,13 +472,20 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
                 $"Caller '{context.Envelope.CallerId}' lacks required scope '{registration.RequiredScope}' for command '{registration.CommandName}'."));
         }
 
-        var execution = new HostCommandExecution(context.Envelope.CommandId, context.CurrentRevision.DocumentId, _host);
+        var target = _host is EditorWorkspaceCommandHostAdapter editor && Revisions is not null
+            ? editor.ForRevision(Revisions, context.Envelope.ExpectedRevision)
+            : _host;
+        var execution = new HostCommandExecution(context.Envelope.CommandId, context.CurrentRevision.DocumentId, target);
         _activeExecution = execution;
 
         try
         {
-            return await registration.ExecuteAsync(context, execution, cancellationToken)
+            var result = await registration.ExecuteAsync(context, execution, cancellationToken)
                 .ConfigureAwait(false);
+            if (!result.AdvancesRevision && !result.EmitEvent &&
+                target is EditorWorkspaceCommandHostAdapter { ObservedRevision: { } captured })
+                return result with { CapturedRevision = captured };
+            return result;
         }
         catch (UnauthorizedAccessException ex)
         {

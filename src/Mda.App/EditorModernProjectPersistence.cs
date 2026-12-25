@@ -8,6 +8,7 @@ using System.Collections.ObjectModel;
 using System.Numerics;
 using System.Text.Json;
 using Yukiori.Application;
+using Yukiori.Application.Rights;
 using Yukiori.Plugins.Contracts;
 using Yukiori.ViewOutput.D3D12;
 
@@ -34,7 +35,7 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
     public IEditorRenderEngine Engine => engine;
     public EditorProjectFormat Format => EditorProjectFormat.Modern;
 
-    private PmaSaveOptions Prepare(EditorProjectWorkspace workspace, PmaSaveOptions options)
+    private PmaSaveOptions Prepare(EditorProjectWorkspace workspace, PmaSaveOptions options, CancellationToken token)
     {
         var session = EditorProjectPersistence.RequireSession(this, workspace);
         var prepared = workspace.MaterialBindings.Count == 0
@@ -85,6 +86,18 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
         if (workspace.UsesAutomaticExportAaDefaults && !removed.Contains(autoAa)
             && prepared.ContentSelection?.ExcludesExtension(autoAa) != true)
             extensions.TryAdd(autoAa, JsonSerializer.SerializeToElement(true));
+
+        const string guessRoles = PmaProjectStore.GuessMaterialRolesExtensionName;
+        if (!workspace.GuessMaterialRoles && !removed.Contains(guessRoles)
+            && prepared.ContentSelection?.ExcludesExtension(guessRoles) != true)
+        {
+            extensions[guessRoles] = JsonSerializer.SerializeToElement(false);
+        }
+        else if (workspace.GuessMaterialRoles)
+        {
+            extensions.Remove(guessRoles);
+            removed.Add(guessRoles);
+        }
 
         if (workspace.StyleGlobalParameters.Count > 0)
         {
@@ -143,6 +156,9 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
             removed.Add(PmaProjectStore.SkyEnvironmentExtensionName);
         }
 
+        if (!removed.Contains(PmaAssetRightsExtension.ExtensionName))
+            workspace.IncludeAppliedRights(extensions, token);
+
         return prepared with
         {
             OptionalExtensions = new ReadOnlyDictionary<string, JsonElement>(extensions),
@@ -153,10 +169,10 @@ internal sealed class EditorModernProjectPersistence(IEditorRenderEngine engine)
 
     public void Save(string path, EditorProjectWorkspace workspace, PmaSaveOptions options, CancellationToken token)
         => PmaProjectStore.Save(Format.RequirePath(path), EditorProjectPersistence.RequireSession(this, workspace),
-            Prepare(workspace, options), token);
+            Prepare(workspace, options, token), token);
 
     public PmaSaveSnapshot CaptureSnapshot(EditorProjectWorkspace workspace, PmaSaveOptions options, CancellationToken token)
-        => PmaProjectStore.CaptureSnapshot(EditorProjectPersistence.RequireSession(this, workspace), Prepare(workspace, options), token);
+        => PmaProjectStore.CaptureSnapshot(EditorProjectPersistence.RequireSession(this, workspace), Prepare(workspace, options, token), token);
 
     public EditorProjectLoadedCandidate Load(string path, string cacheDirectory,
         Func<string, CancellationToken, SceneAnimationModelAsset> loadModel, IProjectPhysicsBackendProvider physics,

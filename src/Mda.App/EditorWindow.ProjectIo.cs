@@ -20,7 +20,7 @@ public partial class EditorWindow
 
     private Task ImportModelAsync() => ImportModelAsync(null);
 
-    private async Task<bool> ImportModelAsync(string? requestedPath)
+    private async Task<bool> ImportModelAsync(string? requestedPath, EditorLibraryModel? libraryModel = null)
     {
         if (_shell is not { IsBusy: false } shell) return false;
         var document = shell.Workspace.DocumentId;
@@ -48,7 +48,11 @@ public partial class EditorWindow
             if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
             SceneAnimationModelAsset? prepared = null;
             await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
-                prepared = await Task.Run(() => EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token), token));
+                prepared = await Task.Run(() =>
+                {
+                    libraryModel?.Verify(token);
+                    return EditorProjectWorkspace.LoadModelAssetWithLimits(path, _preferences.PmxMaxBytes, token);
+                }, token));
             if (!ReferenceEquals(shell, _shell) || shell.Workspace.DocumentId != document) return committed;
             if (prepared is not { } model) continue;
             var options = await EditorDialogs.ChooseModelImportAsync(this, path, shell.Workspace.Session?.Lighting ?? SceneLightingSnapshot.Empty,
@@ -70,6 +74,9 @@ public partial class EditorWindow
             var workingFocus = shell.SceneInspector.CameraPose.LookAt;
             await ExecuteAsync(EditorLocalization.Text("正在载入模型…"), async token =>
             {
+                token.ThrowIfCancellationRequested();
+                if (libraryModel is not null)
+                    await Task.Run(() => libraryModel.Verify(token), token);
                 token.ThrowIfCancellationRequested();
                 // Workspace commit and its physics preparation cannot be interrupted safely.
                 shell.CanCancelOperation = false;
@@ -329,7 +336,7 @@ public partial class EditorWindow
             }
         }
         if (path is null || shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade) return;
-        if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: true) || !await EnsureMotionHeadersAsync()) return;
+        if (!await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: true, includeSelfShadowDraft: true) || !await EnsureMotionHeadersAsync()) return;
         if (shell.SceneInspector.HasLightDraft && !await shell.SceneInspector.TryRegisterLightKeyframeAsync()) return;
         var missing = await SaveProjectToAsync(shell, path, document, upgrade, leaveMissingModelDependenciesEmpty: false);
         if (missing is null || shell.Workspace.DocumentId != document || shell.Workspace.NeedsUpgradeCopy != upgrade) return;
@@ -389,7 +396,7 @@ public partial class EditorWindow
     private async Task<bool> CheckUnsavedAsync(Action<string>? onSaved = null)
     {
         if (_shell is not { } shell || !CommitPendingInlineLighting()
-            || !await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: shell.HasProject)) return false;
+            || !await CheckPoseDraftsAsync(preserveModelDrafts: true, preserveLoneLightDraft: shell.HasProject, includeSelfShadowDraft: true)) return false;
         if (!shell.Workspace.IsDirty && !shell.SceneInspector.HasLightDraft) return true;
         var document = shell.Workspace.DocumentId;
         int answer = await EditorDialogs.ChooseAsync(this, EditorLocalization.Text("保存更改"), EditorLocalization.Text("当前工程有尚未保存的更改。"), [EditorLocalization.Text("取消"), EditorLocalization.Text("不保存"), EditorLocalization.Text("保存")], primary: 2);
@@ -407,7 +414,7 @@ public partial class EditorWindow
         if (_closingConfirmed || _shell is null) return;
         if (_shell.IsBusy || IsFileDropInProgress) { args.Cancel = true; _shell.OperationStatus = EditorLocalization.Text("操作进行中，请先取消或等待完成。"); return; }
         if (!CommitPendingInlineLighting()) { args.Cancel = true; return; }
-        if (!_shell.Workspace.IsDirty && !_shell.SceneInspector.HasCameraDraft && !_shell.SceneInspector.HasLightDraft && !EditorNumericUpDown.HasInvalidInputs(this)
+        if (!_shell.Workspace.IsDirty && !_shell.SceneInspector.HasCameraDraft && !_shell.SceneInspector.HasLightDraft && !_shell.SceneInspector.HasSelfShadowDraft && !EditorNumericUpDown.HasInvalidInputs(this)
             && recoveryOwners.Count == 0 && reviewedRecoverySessions.Count == 0 && !_shell.HasAudioPlaybackOwner && Plugins is null) return;
         args.Cancel = true;
         if (_closingPrompt) return;

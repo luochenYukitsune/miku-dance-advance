@@ -400,16 +400,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         if (staleSession is not null)
             await staleSession.DisposeAsync().ConfigureAwait(false);
 
-        var manifest = entry.Manifest!;
-        var session = new IsolatedPluginSession(
-            manifest.Id,
-            entry.Directory,
-            manifest.Package.Digest,
-            _host,
-            manifest.Capabilities.ToArray(),
-            _launchSpec,
-            _policy,
-            _logSink,
+        var session = IsolatedPluginSession.ForEntry(entry, _host, _launchSpec, _policy, _logSink,
             (faultedSession, diag, exitCode) => HandleSessionFaulted(entry, faultedSession, diag, exitCode));
 
         var result = await session.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -430,7 +421,7 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         bool faultedDuringCommit = false;
         lock (_stateSync)
         {
-            if (session.State != IsolatedPluginSessionState.Running || session.ProxiesWithdrawn)
+            if (!session.CanPublish)
             {
                 entry.LastStderr = session.GetStderrText();
                 entry.State = PluginState.Failed;
@@ -471,9 +462,8 @@ public sealed class IsolatedPluginSupervisor : IAsyncDisposable
         if (session is null)
             return null;
 
-        var stopResult = await session.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        var stopResult = await session.StopAndDisposeAsync().ConfigureAwait(false);
         string stderr = session.GetStderrText();
-        await session.DisposeAsync().ConfigureAwait(false);
 
         lock (_stateSync)
         {

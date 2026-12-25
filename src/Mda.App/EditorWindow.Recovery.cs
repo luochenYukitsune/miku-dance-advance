@@ -110,11 +110,19 @@ public partial class EditorWindow
                 || shell.IsPlaying || document != capturedDocument || shell.Workspace.DocumentId != capturedDocument) return null;
             // Both captures happen synchronously on the UI owner, without committing pose drafts.
             // The detached package writer never reads the live workspace or these view models.
+            var unconfirmedHeaders = shell.Workspace.GetMotionHeaderRequirements()
+                .Select(static actor => new EditorRecoveryUnconfirmedMotionHeader
+                {
+                    ObjectId = actor.ObjectId,
+                    ModelName = actor.Motion.ModelName
+                })
+                .ToImmutableArray();
             var state = EditorRecoverySessionState.Capture(shell.Animation, shell.SceneInspector, shell.Workspace.Motions) with
             {
                 SceneSelectionIndex = shell.SceneSelectionIndex, HierarchyTab = shell.HierarchyTab,
                 PixelsPerFrame = shell.PixelsPerFrame, FirstVisibleFrame = shell.FirstVisibleFrame,
                 ProjectFrame = shell.Workspace.Session!.CurrentFrame,
+                UnconfirmedMotionHeaders = unconfirmedHeaders.IsEmpty ? default : unconfirmedHeaders,
                 NumericInputText = EditorRecoveryNumericInputs.Capture(this),
                 NativeLighting = this.FindControl<EditorLightInspector>("NativeLightInspector")!
                     .CaptureRecoveryState(shell.Workspace.Session.Lighting, shell.InspectorPage, capturedDocument) with
@@ -129,8 +137,9 @@ public partial class EditorWindow
             var metadata = new EditorRecoveryCheckpointMetadata(source,
                 source is not null ? Path.GetFileName(source) : EditorLocalization.Text("Mda.Text.Recovery.Unnamed"),
                 shell.ContentRevision, json.RootElement, projectFormat: shell.Workspace.ProjectFormat);
-            var result = await recoveryOwner.CheckpointAsync(document, EditorAutoSaveSnapshot.GetFingerprint(metadata),
-                () => new EditorAutoSaveSnapshot(metadata, shell.Workspace.CaptureRecoverySnapshot()));
+            string fingerprint = EditorAutoSaveSnapshot.GetFingerprint(metadata) + ":" + shell.Workspace.EditVersion;
+            var result = await recoveryOwner.CheckpointAsync(document, fingerprint,
+                () => new EditorAutoSaveSnapshot(metadata, shell.Workspace.CaptureRecoverySnapshot(allowUnconfirmedMotionHeaders: true)));
             if (result.Error is { } error && !recoveryWindowClosed && ReferenceEquals(shell, _shell))
                 shell.OperationStatus = EditorLocalization.Format(result.Checkpoint is null
                     ? "Mda.Text.Recovery.SaveFailed" : "Mda.Text.Recovery.SavedCleanupFailed", error.Message);

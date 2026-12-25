@@ -24,7 +24,7 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
     public IReadOnlyList<HostCommandRegistration> GetRegistrations() =>
     [
         new(GetCommand, CommandDomainScopes.CameraRead, HandleGetAsync),
-        new(SetCommand, CommandDomainScopes.CameraWrite, HandleSetAsync)
+        new(SetCommand, CommandDomainScopes.CameraWrite, HandleSetAsync) { PayloadType = typeof(SetCameraPayload) }
     ];
 
     private static async ValueTask<CommandTargetOutcome> HandleGetAsync(

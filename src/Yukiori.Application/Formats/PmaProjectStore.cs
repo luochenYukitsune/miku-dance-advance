@@ -84,6 +84,28 @@ public static partial class PmaProjectStore
                 p => p.Value ?? throw new ArgumentException("PMX override cannot be null."));
             var objectIds = captured.Composition.Objects.Select(o => o.Id).ToHashSet();
             if (modelOverrides.Keys.Any(id => !objectIds.Contains(id))) throw new ArgumentException("PMX override refers to an unknown actor.");
+            if (options.MotionAssetOverrides is { Count: > 0 } motionOverrides)
+            {
+                if (motionOverrides.Keys.Any(id => !objectIds.Contains(id)))
+                    throw new ArgumentException("Motion override refers to an unknown actor.");
+                var replacedMotions = new SceneActorMotion[captured.Animation.Motions.Count];
+                for (int i = 0; i < captured.Animation.Motions.Count; i++)
+                {
+                    var actor = captured.Animation.Motions[i];
+                    if (motionOverrides.TryGetValue(actor.ObjectId, out var overrideAsset))
+                    {
+                        if (overrideAsset is null) throw new ArgumentException("Motion override cannot be null.");
+                        if (actor.Asset is not null)
+                            throw new InvalidOperationException("Motion overrides are permitted only for actors without a captured motion asset.");
+                        replacedMotions[i] = actor with { Motion = overrideAsset.Motion, Asset = overrideAsset, BindingMetadata = null };
+                    }
+                    else
+                    {
+                        replacedMotions[i] = actor;
+                    }
+                }
+                captured = captured with { Animation = captured.Animation with { Motions = replacedMotions } };
+            }
             HashSet<string>? removedResources = null;
             if (options.RemovedAdditionalResources is { Count: > 0 })
             {
@@ -106,12 +128,14 @@ public static partial class PmaProjectStore
                     removedExtensions.Add(extKey);
                 }
             }
+            var suppliedExtensions = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             var frozenOptions = options with
             {
                 ModelOverrides = modelOverrides,
+                MotionAssetOverrides = null,
                 ContentSelection = selection,
                 ValidationOptions = options.ValidationOptions with { ContentSelection = options.ValidationOptions.ContentSelection?.Copy() },
-                OptionalExtensions = new Dictionary<string, JsonElement>(),
+                OptionalExtensions = suppliedExtensions,
                 RemovedOptionalExtensions = removedExtensions,
                 AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>>(),
                 RemovedAdditionalResources = removedResources,
@@ -129,7 +153,11 @@ public static partial class PmaProjectStore
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ValidateExtensionName(pair.Key);
-                if (selection?.ExcludesExtension(pair.Key) != true) extensions[pair.Key] = pair.Value.Clone();
+                if (selection?.ExcludesExtension(pair.Key) != true)
+                {
+                    suppliedExtensions[pair.Key] = pair.Value.Clone();
+                    extensions[pair.Key] = suppliedExtensions[pair.Key];
+                }
             }
             frozenOptions = frozenOptions.BindResourceExtensions(extensions);
             if (extensions.TryGetValue(SceneRenderingStyles.ExtensionName, out var selectedStyles))
@@ -213,7 +241,8 @@ public static partial class PmaProjectStore
                 Format = PackageFormat(captured.Kind), Version = Version, MinimumReaderVersion = Version, Producer = "Mmd.Modern",
                 ProjectId = captured.ProjectId, ProjectPath = "project.mmdscene",
                 ProjectSchema = schema,
-                Files = files.ToArray(), Models = models, RequiredExtensions = [], OptionalExtensions = captured.Extensions,
+                Files = files.ToArray(), Models = models, RequiredExtensions = [],
+                OptionalExtensions = Rights.PmaAssetRightsExtension.ForSave(captured, models, files),
             };
             ValidateProjectReferences(stage, manifest, options.ValidationOptions);
             WriteArchive(temporary, manifest, sources, options.ValidationOptions, captured.Kind, cancellationToken);
@@ -447,8 +476,10 @@ public static partial class PmaProjectStore
                 };
             }
             if (options.ModelPrefetch is { } prefetch) NotifyModelPrefetch(prefetch, Path.Combine(stage, manifest.ProjectPath), stage, cancellationToken);
+            var verification = new PortableModelAssets.Verification(PortableModelAssets.Limits.FromPma(options), inventory.RegisterPortableFile);
             session = SceneProjectSession.LoadPma(Path.Combine(stage, manifest.ProjectPath), effectiveLoader, physics,
-                new(PortableModelAssets.Limits.FromPma(options), inventory.RegisterModelFile), cancellationToken, accessoryPersistence);
+                verification, cancellationToken, accessoryPersistence);
+            RegisterExtensionBundles(stage, manifest, verification, inventory, cancellationToken);
             if (options.ModelAssetTransform is not null && transformed != expectedModels.Length)
                 throw new InvalidDataException("PMA model loader did not visit every validated instance.");
             session.PmaRetention = retained;
@@ -625,7 +656,7 @@ public static partial class PmaProjectStore
                 requiresOriginalToons |= ValidateModelDependencies(stage, path, files, limits, loose);
         }
         if (inventory is not null)
-            RegisterOriginalTextures(stage, manifest, limits, inventory, inspected, token);
+            RegisterOriginalTextures(stage, manifest, files, limits, inventory, inspected, token);
         void RequireResource(JsonElement resource)
         {
             string path = resource.GetProperty("assetPath").GetString()!; ValidatePath(path);
@@ -685,8 +716,8 @@ public static partial class PmaProjectStore
         return ReadModelDependencies(stage, path, limits, RequireTexture);
     }
 
-    private static void RegisterOriginalTextures(string stage, Manifest manifest, PmaLoadOptions limits,
-        LoadedFiles inventory, HashSet<string> inspected, CancellationToken token)
+    private static void RegisterOriginalTextures(string stage, Manifest manifest, Dictionary<string, FileData> files,
+        PmaLoadOptions limits, LoadedFiles inventory, HashSet<string> inspected, CancellationToken token)
     {
         // Live models already went through strict validation. A raw source only
         // preserves its own bytes. Inspect each remaining usable original once.
@@ -697,6 +728,17 @@ public static partial class PmaProjectStore
             token.ThrowIfCancellationRequested();
             string path = version.OriginalModelPath;
             if (!inspected.Add(path)) continue;
+            // Only the edited bundles are declared in the layout. A matching content-addressed
+            // manifest identifies a separate portable original. Legacy loose files can use
+            // the same directory convention with an unrelated manifest.json sidecar.
+            if (PortableModelAssets.BundleHash(path) is { } hash
+                && files.TryGetValue(PortableModelAssets.ManifestPath(hash), out var index) && index.Sha256 == hash)
+            {
+                PortableModelAssets.Verify(stage, [hash], [path], token,
+                    PortableModelAssets.Limits.FromPma(limits), inventory.RegisterPortableFile);
+                ValidateModelDependencies(stage, path, files, limits, inventory);
+                continue;
+            }
             string directory = Path.GetDirectoryName(Path.Combine(root, path))!;
             bool Register(string reference, bool _)
             {

@@ -413,6 +413,10 @@ public sealed class WorkspaceSaveCoordinatorTests
             IReadOnlyList<SceneActorMotion> actors,
             CancellationToken token) => ([], []);
 
+        public IReadOnlyDictionary<Guid, SceneMotionAsset> CaptureTemporaryRecoveryMotionAssets(
+            IReadOnlyList<SceneActorMotion> missingHeaderActors,
+            CancellationToken token) => new Dictionary<Guid, SceneMotionAsset>();
+
         public EditorPoseDraftPackage CapturePoseDraftsForSave(IReadOnlyList<SceneActorMotion> actors)
             => EditorPoseDraftPackage.Empty;
 

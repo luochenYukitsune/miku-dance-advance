@@ -353,7 +353,30 @@ public sealed class LocalAssetCatalogEngine
         CatalogRelocationPlanResult planResult,
         AssetRelocationConfirmation confirmation,
         AssetRelocationCommitOptions? commitOptions = null,
+        CancellationToken cancellationToken = default) =>
+        CommitRelocation(planResult, confirmation, commitOptions, verifySelection: false, cancellationToken);
+
+    /// <summary>
+    /// Relocate one library selection for immediate use. Unlike general path repair, this also
+    /// requires known dependencies to match the original index before publishing the new path.
+    /// </summary>
+    public CatalogRelocationCommitResult CommitSelectionRelocation(
+        CatalogRelocationPlanResult planResult,
+        AssetRelocationConfirmation confirmation,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(planResult);
+        if (planResult.Plan.OriginalManifest.Bindings.Count != 1)
+            throw new ArgumentException("Expected one selected library asset.", nameof(planResult));
+        return CommitRelocation(planResult, confirmation, null, verifySelection: true, cancellationToken);
+    }
+
+    private CatalogRelocationCommitResult CommitRelocation(
+        CatalogRelocationPlanResult planResult,
+        AssetRelocationConfirmation confirmation,
+        AssetRelocationCommitOptions? commitOptions,
+        bool verifySelection,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(planResult);
         ArgumentNullException.ThrowIfNull(confirmation);
@@ -438,9 +461,23 @@ public sealed class LocalAssetCatalogEngine
                 updatedRootsList.Add(targetRoot);
             }
 
-            updatedByAssetId[catalogAssetId] = AssetDependencyGraph.RelocateAsset(
-                byId[catalogAssetId], targetRoot, resolvedFullPath,
+            var source = byId[catalogAssetId];
+            if (verifySelection)
+                source = BindIndexedDependencies(current, source);
+            var moved = AssetDependencyGraph.RelocateAsset(source, targetRoot, resolvedFullPath,
                 updatedBinding.RecordedWriteUtc ?? nowUtc, nowUtc, Limits);
+            if (verifySelection && moved.Dependencies.Any(d => d.ExpectedDigest.HasValue))
+            {
+                var check = VerifyBoundSelection(current with { Roots = updatedRootsList }, moved, cancellationToken);
+                if (!check.IsHealthy)
+                {
+                    var rejected = new AssetRelocationCommitResult(false,
+                        AssetRelocationCommitFailureReason.ToctouFingerprintMismatch,
+                        original, [], [], "The relocated asset or its indexed dependencies could not be verified.");
+                    return new CatalogRelocationCommitResult(rejected, current, []);
+                }
+            }
+            updatedByAssetId[catalogAssetId] = moved;
             relocatedAssetIds.Add(catalogAssetId);
         }
 
@@ -476,7 +513,27 @@ public sealed class LocalAssetCatalogEngine
             expectedRevision: current.Revision,
             cancellationToken: cancellationToken);
 
-        return new CatalogRelocationCommitResult(commitResult, committedSnapshot.Snapshot, relocatedAssetIds);
+        return new CatalogRelocationCommitResult(commitResult, committedSnapshot.Snapshot, relocatedAssetIds)
+        {
+            // Restore the preceding contents only against this exact post-commit revision and hash.
+            UndoSnapshot = committedSnapshot.Snapshot with
+            {
+                Roots = current.Roots,
+                Assets = current.Assets,
+                ProjectReferences = current.ProjectReferences
+            }
+        };
+    }
+
+    /// <summary>Undo the last confirmed catalog relocation without moving files or reverting later edits.</summary>
+    public AssetCatalogSnapshot UndoAssetRelocation(
+        CatalogRelocationCommitResult relocation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relocation);
+        var snapshot = relocation.UndoSnapshot
+            ?? throw new ArgumentException("A committed catalog relocation is required.", nameof(relocation));
+        return SnapshotStore.Commit(snapshot with { UpdatedAtUtc = DateTimeOffset.UtcNow },
+            expectedRevision: snapshot.Revision, cancellationToken: cancellationToken).Snapshot;
     }
 
     /// <summary>
@@ -678,10 +735,61 @@ public sealed class LocalAssetCatalogEngine
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assetId);
         AssetCatalogSnapshot current = LoadSnapshot();
-        var rootsById = current.Roots.ToDictionary(r => r.RootId, StringComparer.Ordinal);
-        AssetRecord asset = current.Assets.FirstOrDefault(a => string.Equals(a.AssetId, assetId, StringComparison.Ordinal))
+        return VerifyAsset(current, FindAsset(current, assetId), cancellationToken);
+    }
+
+    /// <summary>Check a selection against one snapshot, including independently indexed dependency bytes.</summary>
+    public (AssetRecord Asset, CatalogProjectReferenceVerification Verification) VerifySelection(
+        string assetId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(assetId);
+        var snapshot = LoadSnapshot();
+        var asset = BindIndexedDependencies(snapshot, FindAsset(snapshot, assetId));
+        return (asset, VerifyBoundSelection(snapshot, asset, cancellationToken));
+    }
+
+    private CatalogProjectReferenceVerification VerifyBoundSelection(
+        AssetCatalogSnapshot snapshot, AssetRecord asset, CancellationToken cancellationToken)
+    {
+        var check = VerifyAsset(snapshot, asset, cancellationToken);
+        if (!check.IsHealthy) return check;
+        // A missing file can be reclassified as an optional built-in after a move.
+        // Such a fallback cannot satisfy an already bound local file.
+        var lost = asset.Dependencies.FirstOrDefault(d => d.ExpectedDigest.HasValue &&
+            (d.Status != AssetDependencyStatus.Resolved || string.IsNullOrWhiteSpace(d.NormalizedRelativePath)));
+        if (lost is null) return check;
+        return check with
+        {
+            DependencyResults = [.. check.DependencyResults,
+                new CatalogDependencyVerification(lost.RawReference, false, null, "Indexed dependency lost its file binding.")]
+        };
+    }
+
+    private static AssetRecord BindIndexedDependencies(AssetCatalogSnapshot snapshot, AssetRecord asset)
+    {
+        static bool NeedsDigest(AssetDependencyRecord d) =>
+            d.Status is AssetDependencyStatus.Resolved or AssetDependencyStatus.Missing &&
+            !d.ExpectedDigest.HasValue && d.ResolvedFullPath is not null;
+
+        if (!asset.Dependencies.Any(NeedsDigest)) return asset;
+        var indexed = new Dictionary<string, AssetContentFingerprint>(AssetCatalogFileSystem.PathComparer);
+        foreach (var record in snapshot.Assets)
+            if (record.RootId == asset.RootId) indexed.Add(record.FullPath, record.Digest);
+
+        var bound = asset.Dependencies.Select(d =>
+            NeedsDigest(d) && indexed.TryGetValue(d.ResolvedFullPath!, out var digest)
+                ? d with { ExpectedDigest = digest } : d).ToArray();
+        return asset with { Dependencies = bound, Metadata = asset.Metadata with { Dependencies = bound } };
+    }
+
+    private static AssetRecord FindAsset(AssetCatalogSnapshot snapshot, string assetId) =>
+        snapshot.Assets.FirstOrDefault(a => a.AssetId == assetId)
             ?? throw new KeyNotFoundException($"Asset '{assetId}' does not exist in catalog.");
 
+    private CatalogProjectReferenceVerification VerifyAsset(
+        AssetCatalogSnapshot current, AssetRecord asset, CancellationToken cancellationToken)
+    {
+        var rootsById = current.Roots.ToDictionary(r => r.RootId, StringComparer.Ordinal);
         Dictionary<string, AssetContentFingerprint>? depDigests = null;
         foreach (AssetDependencyRecord dep in asset.Dependencies)
         {

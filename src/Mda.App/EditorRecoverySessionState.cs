@@ -16,6 +16,12 @@ using Yukiori.Formats;
 
 namespace Mda.App;
 
+public sealed record EditorRecoveryUnconfirmedMotionHeader
+{
+    [JsonRequired] public Guid ObjectId { get; init; }
+    [JsonRequired] public required string ModelName { get; init; }
+}
+
 /// <summary>Detached, versioned editor state stored beside a recovery PMA. It never registers keys.</summary>
 public sealed record EditorRecoverySessionState
 {
@@ -44,6 +50,9 @@ public sealed record EditorRecoverySessionState
     /// <summary>A current-format checkpoint may still represent an unsaved legacy import.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool PendingUpgrade { get; init; }
+    /// <summary>Actors whose motions still require an explicit 20-byte VMD model header on manual save/export, preserving original motion header names across model replacement.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<EditorRecoveryUnconfirmedMotionHeader> UnconfirmedMotionHeaders { get; init; }
     public ImmutableSortedDictionary<string, string> NumericInputText { get; init; } = ImmutableSortedDictionary<string, string>.Empty;
     public EditorRecoveryNativeLightingState? NativeLighting { get; init; }
 
@@ -110,6 +119,16 @@ public sealed record EditorRecoverySessionState
             if (actor.Model.Bones.Count != saved.BoneCount || actor.Model.Morphs.Count != saved.MorphCount
                 || !StringComparer.Ordinal.Equals(saved.StructureSignature, ModelStructureSignature(actor.Model)))
                 throw Invalid("Recovery bone or morph structure does not match the project.");
+        }
+        if (!UnconfirmedMotionHeaders.IsDefaultOrEmpty)
+        {
+            var seenUnconfirmed = new HashSet<Guid>();
+            foreach (var entry in UnconfirmedMotionHeaders)
+            {
+                if (entry is null || entry.ObjectId == Guid.Empty || !seenUnconfirmed.Add(entry.ObjectId) || !available.ContainsKey(entry.ObjectId))
+                    throw Invalid("Recovery unconfirmed motion header actor identity is invalid.");
+                ValidateText(entry.ModelName);
+            }
         }
         if (Animation.ObjectId is { } selected)
         {

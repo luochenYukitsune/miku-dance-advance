@@ -165,6 +165,7 @@ public sealed class YukioriThreeEBoundaryTests
     [
         "BoneEditingBasis.cs",
         "Commands/CanonicalJsonHasher.cs",
+        "Commands/CommandBatch.cs",
         "Commands/CommandEnvelope.cs",
         "Commands/CommandEventStream.cs",
         "Commands/CommandIdempotencyLedger.cs",
@@ -264,6 +265,8 @@ public sealed class YukioriThreeEBoundaryTests
         "History/ProjectHistoryDiffAndMerge.cs",
         "History/ProjectHistoryStore.cs",
         "MissingModelDependencyException.cs",
+        "Rights/PmaSharePackageExporter.cs",
+        "Rights/SceneProjectRightsInspector.cs",
         "PluginAssetInterchangeConverters.cs",
         "PmmAssetPathResolver.cs",
         "PmmEditedMotionExporter.cs",
