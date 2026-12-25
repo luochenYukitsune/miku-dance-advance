@@ -33,6 +33,9 @@ public sealed record PmaSaveOptions
     /// <summary>Snapshots used only by this Save call. Does not edit the live session or affect a subsequent default Save.
     /// Reopening the saved PMA adopts these model snapshots. Apply a SceneProjectSession edit to change live actor metadata.</summary>
     public IReadOnlyDictionary<Guid, PmxModel> ModelOverrides { get; init; } = new Dictionary<Guid, PmxModel>();
+    /// <summary>Save-only motion asset overrides used exclusively by autosave recovery snapshots when an actor's full PMX
+    /// display name cannot yet fit VMD's 20-byte model header. Never mutates the live session or truncates names.</summary>
+    public IReadOnlyDictionary<Guid, SceneMotionAsset>? MotionAssetOverrides { get; init; }
     /// <summary>Save-only extension overrides, defensively cloned and validated. The rendering-styles extension,
     /// when supplied here, affects only the saved package; use the session's typed edit API to change the live selection.</summary>
     public IReadOnlyDictionary<string, JsonElement> OptionalExtensions { get; init; } = new Dictionary<string, JsonElement>();

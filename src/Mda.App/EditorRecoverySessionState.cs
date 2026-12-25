@@ -44,6 +44,12 @@ public sealed record EditorRecoverySessionState
     /// <summary>A current-format checkpoint may still represent an unsaved legacy import.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool PendingUpgrade { get; init; }
+    /// <summary>Tracks workspace mutations (including plugin storage writes/removals) for autosave change detection.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? WorkspaceEditVersion { get; init; }
+    /// <summary>Actors whose motions still require an explicit 20-byte VMD model header on manual save/export.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<Guid> UnconfirmedMotionHeaderActorIds { get; init; }
     public ImmutableSortedDictionary<string, string> NumericInputText { get; init; } = ImmutableSortedDictionary<string, string>.Empty;
     public EditorRecoveryNativeLightingState? NativeLighting { get; init; }
 
@@ -111,6 +117,15 @@ public sealed record EditorRecoverySessionState
                 || !StringComparer.Ordinal.Equals(saved.StructureSignature, ModelStructureSignature(actor.Model)))
                 throw Invalid("Recovery bone or morph structure does not match the project.");
         }
+        if (!UnconfirmedMotionHeaderActorIds.IsDefaultOrEmpty)
+        {
+            var seenUnconfirmed = new HashSet<Guid>();
+            foreach (var id in UnconfirmedMotionHeaderActorIds)
+            {
+                if (id == Guid.Empty || !seenUnconfirmed.Add(id) || !available.ContainsKey(id))
+                    throw Invalid("Recovery unconfirmed motion header actor identity is invalid.");
+            }
+        }
         if (Animation.ObjectId is { } selected)
         {
             var actor = available[selected];
@@ -149,6 +164,8 @@ public sealed record EditorRecoverySessionState
         if (ProjectFrame is { } frame && (!double.IsFinite(frame) || frame < 0 || frame > uint.MaxValue
             || (int)Math.Min(int.MaxValue, frame) != Animation.CurrentFrame))
             throw Invalid("Recovery project clock does not match the displayed timeline frame.");
+        if (WorkspaceEditVersion is < 0)
+            throw Invalid("Recovery workspace edit version is invalid.");
         if (NumericInputText is null || NumericInputText.Count > EditorRecoveryNumericInputs.Names.Count)
             throw Invalid("Recovery numeric input state is invalid.");
         foreach (var input in NumericInputText)

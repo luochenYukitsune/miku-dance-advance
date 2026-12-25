@@ -83,6 +83,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     private readonly HashSet<Guid> portableUnbackedAccessories = [];
     private readonly object dirtySync = new();
     private long editVersion;
+    internal long EditVersion { get { lock (dirtySync) return editVersion; } }
     private bool pendingUpgrade;
     internal string? UpgradeSourcePath { get; private set; }
     internal bool NeedsUpgradeCopy { get { lock (dirtySync) return pendingUpgrade; } }
@@ -385,7 +386,22 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             history.Record(new EmptySceneTransitionStep(null, Session, [], SnapshotMappings(), beforeMetadata, metadata));
             MarkChanged();
         }
-        else { Edit(edit => Add(edit.Composition, edit.Lighting, edit.Motions)); }
+        else
+        {
+            Edit(
+                edit => Add(edit.Composition, edit.Lighting, edit.Motions),
+                commitMappings: !GuessMaterialRoles && role == ModelRole.Character && RenderEngine is EditorModernRenderEngine
+                    ? () =>
+                    {
+                        string addedName = string.IsNullOrWhiteSpace(asset.Model.Name) ? Path.GetFileNameWithoutExtension(full) : asset.Model.Name;
+                        var nextMappings = D3D12MaterialBindingProfile.ApplyGuessMaterialRoles(
+                            [new D3D12MaterialBindingRoleTarget(id, addedName, true, asset.Source)],
+                            MaterialBindings,
+                            enabled: false);
+                        RestoreMappings(nextMappings);
+                    }
+                    : null);
+        }
         PluginService?.EventBus.Publish(new SceneChangedEvent(DateTimeOffset.UtcNow, DocumentId, "add-model", id));
         if (characterFillId is Guid lightId)
             PluginService?.EventBus.Publish(new LightingChangedEvent(DateTimeOffset.UtcNow, DocumentId, lightId));
@@ -735,8 +751,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         => saveCoordinator.SaveSnapshot(path, token);
 
     /// <summary>Capture on the document owner thread; only the detached package is written in the background.</summary>
-    internal PmaSaveSnapshot CaptureRecoverySnapshot(CancellationToken token = default)
-        => saveCoordinator.CaptureRecoverySnapshot(token);
+    internal PmaSaveSnapshot CaptureRecoverySnapshot(CancellationToken token = default, bool allowUnconfirmedMotionHeaders = false)
+        => saveCoordinator.CaptureRecoverySnapshot(token, allowUnconfirmedMotionHeaders);
 
     internal PmaSaveSnapshot CaptureManualSaveSnapshot(bool leaveMissingModelDependenciesEmpty, CancellationToken token = default)
         => saveCoordinator.CaptureManualSaveSnapshot(leaveMissingModelDependenciesEmpty, token);
@@ -806,6 +822,11 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             IReadOnlyList<SceneActorMotion> actors,
             CancellationToken token)
             => workspace.InspectUncapturedMotions(actors, token);
+
+        public IReadOnlyDictionary<Guid, SceneMotionAsset> CaptureTemporaryRecoveryMotionAssets(
+            IReadOnlyList<SceneActorMotion> missingHeaderActors,
+            CancellationToken token)
+            => workspace.CaptureTemporaryRecoveryMotionAssets(missingHeaderActors, token);
 
         public EditorPoseDraftPackage CapturePoseDraftsForSave(IReadOnlyList<SceneActorMotion> actors)
             => workspace.CapturePoseDrafts?.Invoke(actors) ?? workspace.OpenedPoseDrafts.ForModels(actors);
@@ -884,8 +905,32 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             if (Math.Abs(candidate.CurrentFrame - (state.ProjectFrame ?? state.Animation.CurrentFrame)) > 0.000001)
                 throw new InvalidDataException("Recovery project and editor frames do not match.");
         }
-        OpenCore(checkpoint.PackagePath, ValidateCandidate, true, token, notifyChanged,
+        bool hasUnconfirmedHeaders = !state.UnconfirmedMotionHeaderActorIds.IsDefaultOrEmpty;
+        OpenCore(checkpoint.PackagePath, ValidateCandidate, true, token, notifyChanged && !hasUnconfirmedHeaders,
             state.PendingUpgrade ? checkpoint.OriginalProjectPath : null);
+        if (hasUnconfirmedHeaders && Session is { } restoredSession)
+        {
+            var unconfirmed = state.UnconfirmedMotionHeaderActorIds.ToHashSet();
+            restoredSession.Edit(edit =>
+            {
+                for (int index = 0; index < edit.Motions.Count; index++)
+                {
+                    var actor = edit.Motions[index];
+                    if (!unconfirmed.Contains(actor.ObjectId)) continue;
+                    int codePage = actor.Asset?.AnsiCodePage ?? importedMotionCodePages.GetValueOrDefault(actor.ObjectId, 932);
+                    string assetName = actor.Asset?.Name ?? "motion.vmd";
+                    var restoredMotion = WithModelHeader(actor.Motion, actor.Model.Name, originalModelName: null);
+                    edit.Motions[index] = actor with
+                    {
+                        Motion = restoredMotion,
+                        Asset = null,
+                        BindingMetadata = new SceneMotionBindingMetadata(codePage, assetName, null, null)
+                    };
+                }
+            });
+            InvalidateWorkspaceSnapshot();
+            if (notifyChanged) Changed?.Invoke(this, EventArgs.Empty);
+        }
         return state;
     }
 
@@ -981,7 +1026,10 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         if (ReferenceEquals(RenderEngine, EditorModernRenderEngine.Instance))
             Session.DeferVertexSkinningToRenderer = true;
         MaterialBindings = loaded.MaterialBindings; ProjectMetadata = loaded.Metadata;
-        GuessMaterialRoles = loaded.MaterialBindings.Count == 0 || loaded.MaterialBindings.Values.All(static p => p.GuessMaterialRoles);
+        GuessMaterialRoles = loaded.Package.OptionalExtensions.TryGetValue(PmaProjectStore.GuessMaterialRolesExtensionName, out var guessRolesJson)
+            && guessRolesJson.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False
+            ? guessRolesJson.GetBoolean()
+            : loaded.MaterialBindings.Count == 0 || loaded.MaterialBindings.Values.All(static p => p.GuessMaterialRoles);
         PluginStorageBackend.LoadFromPackage(loaded.Package);
         if (loaded.Metadata is EditorModernProjectMetadata modernMetadata)
             SetPluginRenderingState(modernMetadata.StyleGlobalParameters, modernMetadata.PostProcessStack, modernMetadata.SkyEnvironment);

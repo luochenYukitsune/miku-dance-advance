@@ -24,13 +24,15 @@ public static partial class PmaProjectStore
     public const string SkyEnvironmentExtensionName = "org.mda.sky-environment";
     public const string ModernPluginExtensionsName = "org.mda.modern-plugin-extensions";
     public const string AutomaticExportAaExtensionName = "org.mda.editor-auto-export-aa";
+    public const string GuessMaterialRolesExtensionName = "org.mda.guess-material-roles";
     private const string ModernPluginResourcesPrefix = "render-resources/plugins/_modern/";
     private const string PluginResourcesPrefix = "render-resources/plugins/";
     private const string ClassicToonExtension = "org.mda.classic-toons";
     private const string ClassicToonResources = "render-resources/classic-toons/";
     private static readonly PmaContentSelection ModernFeatures = new(
         ["org.mda.model-material-bindings", StyleGlobalParametersExtensionName,
-            PostProcessStackExtensionName, SkyEnvironmentExtensionName, ModernPluginExtensionsName, AutomaticExportAaExtensionName],
+            PostProcessStackExtensionName, SkyEnvironmentExtensionName, ModernPluginExtensionsName,
+            AutomaticExportAaExtensionName, GuessMaterialRolesExtensionName],
         ["render-resources/material-bindings/", "render-resources/generated-materials/",
             "render-resources/generated-styles/", ModernPluginResourcesPrefix],
         retainNativeLighting: false, retainModelPurposes: false, retainRenderingStyles: false);
