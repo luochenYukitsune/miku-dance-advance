@@ -536,6 +536,16 @@ jobs:
           $lines = @('### 本次构建包含的超分组件', '', '| 文件 | 大小 | SHA-256 |', '| --- | ---: | --- |')
           foreach ($f in $installed.files) { $lines += "| ``$($f.path)`` | $([math]::Round($f.bytes / 1MB, 2)) MB | ``$($f.sha256.Substring(0, 16))…`` |" }
           $lines -join "`n" >> $env:GITHUB_STEP_SUMMARY
+      - name: 核对开发附件随附声明与同次构建内容
+        shell: pwsh
+        run: |
+          ./scripts/test-development-notices.ps1
+          . ./scripts/ci-development-notices.ps1
+          Publish-DevelopmentNotices `
+            -PublishedDirectory "${{ runner.temp }}/mda-windows" `
+            -MetadataDirectory "${{ runner.temp }}/mda-installer-out" `
+            -NugetPackages "${{ github.workspace }}/.nuget/packages" `
+            -Commit $env:GITHUB_SHA
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:

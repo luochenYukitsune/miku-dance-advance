@@ -71,7 +71,7 @@
                      "sourceProjectCount":  20,
                      "testProjectCount":  11,
                      "toolProjectCount":  2,
-                     "supportingFileCount":  220
+                     "supportingFileCount":  222
                  },
     "projects":  [
                      {
@@ -30263,6 +30263,14 @@
                                 "sha256":  "b1aafefcd53764e756d70ada3af27ec531935523f159fe2b37b701641fbe50c2"
                             },
                             {
+                                "path":  "scripts/ci-development-notices.ps1",
+                                "project":  "Mda.App",
+                                "role":  "product-support",
+                                "productModule":  "GUI",
+                                "bytes":  9061,
+                                "sha256":  "6c8e3df5d45bf9ba45b3f5e7f767d9e51fa95a3dae2b66f3853f8aba6e421b99"
+                            },
+                            {
                                 "path":  "scripts/ci-refresh-ffmpeg-materials.py",
                                 "project":  "Mda.App",
                                 "role":  "product-support",
@@ -30566,6 +30574,14 @@
                                 "sha256":  "26f9346af57f6f68ddfe2454ec6662a88d2f21d8e9fb7412882f97b48759166c"
                             },
                             {
+                                "path":  "scripts/test-development-notices.ps1",
+                                "project":  "Mda.App",
+                                "role":  "verification-only",
+                                "productModule":  "GUI",
+                                "bytes":  5095,
+                                "sha256":  "5b203142c79a07330b55723c645aad5a4b993663c336aed007ea8abb6ce276f3"
+                            },
+                            {
                                 "path":  "scripts/test-distribution-notices.ps1",
                                 "project":  "Mda.App",
                                 "role":  "verification-only",
@@ -30594,8 +30610,8 @@
                                 "project":  "Mda.App",
                                 "role":  "product-support",
                                 "productModule":  "GUI",
-                                "bytes":  22378,
-                                "sha256":  "6428b86ddea1f570aef5313684133964c402af17e976ad4c5e6fb526ded82283"
+                                "bytes":  22456,
+                                "sha256":  "60112f0c5fb13f9bc31a82cb675c1b5bebd98068fb3bd85a8b19fac996d03bc9"
                             },
                             {
                                 "path":  "scripts/upscaling-manifest.ps1",
