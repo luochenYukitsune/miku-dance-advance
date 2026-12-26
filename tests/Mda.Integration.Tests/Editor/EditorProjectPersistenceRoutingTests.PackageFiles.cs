@@ -83,7 +83,10 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         workspace.New();
         workspace.Open(copy, Token);
         Assert.Equal(777, workspace.Session!.Settings.Height);
-        Assert.True(JsonNode.DeepEquals(note, JsonNode.Parse((await storage.ReadExtensionJsonAsync("note", Token))!)));
+        // This scope was built directly on the old document backend, outside the plugin host.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => storage.ReadExtensionJsonAsync("note", Token));
+        using var reopened = new ScopedPluginProjectStorage(workspace.PluginStorageBackend, "example.neutral");
+        Assert.True(JsonNode.DeepEquals(note, JsonNode.Parse((await reopened.ReadExtensionJsonAsync("note", Token))!)));
         Check();
     }
 
