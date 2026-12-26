@@ -55,13 +55,13 @@ public sealed class PluginStyleHookD3D12Tests
     }
 
     [Fact]
-    public void MinimalRenderingStyleDefinitionBase_PassesD3D12ValidationWithInheritedDefaults()
+    public void PaletteMetadataAloneCannotRegisterAnUnrenderableStyle()
     {
         var minimal = new MinimalInheritedStyle();
-        var reg = D3D12StylePluginAdapter.ToRegistration(minimal);
-        Assert.Equal(0f, reg.DefaultStylizedShading!.Contrast);
-        var catalog = new D3D12ViewStyleCatalog([minimal]);
-        Assert.True(catalog.ToD3D12PresetCatalog().Find(minimal.StyleId).IsAvailable);
+        Assert.Equal(0f, minimal.DefaultStylizedShading.Contrast);
+        var error = Assert.Throws<NotSupportedException>(() => D3D12StylePluginAdapter.ToRegistration(minimal));
+        Assert.Contains(nameof(IModernV2RenderingStyleDefinition), error.Message);
+        Assert.Throws<NotSupportedException>(() => new D3D12ViewStyleCatalog([minimal]));
     }
 
     private sealed class MinimalInheritedStyle : RenderingStyleDefinitionBase
@@ -71,34 +71,17 @@ public sealed class PluginStyleHookD3D12Tests
     }
 
     [Fact]
-    public void HookMaskParity_IncludesBits13Through16AcrossD3D12AndContracts()
+    public void V2GeometryInputsMapToMatchingRendererBitsAndRequireShaderCode()
     {
-        StyleShaderHookMask[] contractHooks =
-        [
-            StyleShaderHookMask.VertexDeform,
-            StyleShaderHookMask.VertexCustomData,
-            StyleShaderHookMask.OutlineVertex,
-            StyleShaderHookMask.OutlineColor,
-        ];
-        D3D12StyleShaderHookMask[] d3dHooks =
-        [
-            D3D12StyleShaderHookMask.VertexDeform,
-            D3D12StyleShaderHookMask.VertexCustomData,
-            D3D12StyleShaderHookMask.OutlineVertex,
-            D3D12StyleShaderHookMask.OutlineColor,
-        ];
-
-        for (int i = 0; i < contractHooks.Length; i++)
+        foreach (var input in Enum.GetValues<StyleV2GeometryInputs>())
         {
-            Assert.Equal((int)d3dHooks[i], (int)contractHooks[i]);
-            Assert.Equal(d3dHooks[i], D3D12StylePluginAdapter.ToD3D12HookMask(contractHooks[i]));
-            Assert.Equal(contractHooks[i], D3D12StylePluginAdapter.ToContractHookMask(d3dHooks[i]));
-
-            var mod = new D3D12PluginShaderModule("hook-val", "float MdaNoop() { return 0; }", d3dHooks[i]);
-            mod.Validate();
-
-            var emptyMod = new D3D12PluginShaderModule("hook-empty", "", d3dHooks[i]);
-            Assert.Throws<ArgumentException>(() => emptyMod.Validate());
+            var expected = Enum.Parse<ModernV2GeometryInputs>(input.ToString());
+            Assert.Equal((int)expected, (int)input);
+            var module = new StyleV2ShaderModule("hook-val", "float MdaNoop() { return 0; }", GeometryInputs: input);
+            var spec = D3D12V2StylePluginAdapter.ToSurfaceShaderSpec("test", module);
+            Assert.Equal(expected, spec.GeometryInputs);
+            Assert.Throws<ArgumentException>(() =>
+                D3D12V2StylePluginAdapter.ToSurfaceShaderSpec("test", module with { HlslSource = "" }));
         }
     }
 
@@ -411,21 +394,6 @@ public sealed class PluginStyleHookD3D12Tests
         public override StyleStylizedShadingParameters DefaultStylizedShading => base.DefaultStylizedShading with { Contrast = 0f };
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 
-        public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-        [
-            new(
-                "main",
-                """
-                cbuffer GlobalTestParams : register(b0, space2) {
-                    float4 ColorParam;
-                };
-                float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color) {
-                    return float4(ColorParam.rgb, 1.0);
-                }
-                """,
-                StyleShaderHookMask.FinalEntryPost),
-        ];
-
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
             new(
@@ -442,17 +410,6 @@ public sealed class PluginStyleHookD3D12Tests
                 StyleV2ShaderAbi.DefaultSurfaceEntryPoint,
                 StyleV2SurfaceFeatures.CustomSurfaceEval),
         ];
-
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-        {
-            float k = 0f;
-            if (context.StyleGlobalParameters?.NumberValues is { } nums && nums.TryGetValue("k", out double v))
-                k = (float)v;
-            var cb = new byte[16];
-            BitConverter.TryWriteBytes(cb.AsSpan(0, 4), k);
-            BitConverter.TryWriteBytes(cb.AsSpan(12, 4), 1f);
-            return new StyleDrawData("main", ConstantBufferData: cb);
-        }
 
         public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
         {

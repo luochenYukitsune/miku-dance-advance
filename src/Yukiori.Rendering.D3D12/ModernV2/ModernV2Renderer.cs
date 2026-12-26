@@ -16,7 +16,6 @@ namespace Yukiori.Rendering.D3D12.ModernV2;
 /// <summary>Observed diagnostics and feature execution summary for a recorded Modern V2 frame.</summary>
 public sealed record ModernV2FrameStatistics(
     bool Active,
-    bool UsedV1Fallback,
     string? FallbackReason,
     ModernV2ToneMappingMode ToneMappingMode,
     bool PcsmActive,
@@ -261,7 +260,7 @@ internal sealed class ModernV2Renderer : IDisposable
             velocityHistory.MarkPendingVertexCaptureSkipped();
             LastNativeLightStatistics = null;
             var emptyStats = new ModernV2FrameStatistics(
-                Active: true, UsedV1Fallback: false, FallbackReason: null,
+                Active: true, FallbackReason: null,
                 ToneMappingMode: frameCtx.Options.ToneMapping,
                 PcsmActive: false, CsmCascadeCount: 0, HairDepthPrePassActive: false,
                 EyeOverHairStencilActive: false, SmoothNormalOutlineActive: false,
@@ -294,7 +293,7 @@ internal sealed class ModernV2Renderer : IDisposable
         velocityHistory.CompletePendingVertexCapture(context, frameCtx.Scene, vertexBuffer, frameCtx.TopologyHash, frameCtx.EmptyScene);
 
         var stats = new ModernV2FrameStatistics(
-            Active: true, UsedV1Fallback: false, FallbackReason: null,
+            Active: true, FallbackReason: null,
             ToneMappingMode: frameCtx.Options.ToneMapping,
             PcsmActive: frameCtx.PcsmActive, CsmCascadeCount: frameCtx.CsmCascadeCount,
             HairDepthPrePassActive: frameCtx.HairDepthActive, EyeOverHairStencilActive: frameCtx.EyeOverHairActive,

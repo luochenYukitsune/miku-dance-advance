@@ -483,7 +483,7 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
             # The ordinary CI kit uses different versions for the application and the contract.
             local = Path(tmp) / "local"
             local.mkdir()
-            for name, version in ((verify.APP, "1.0.0"), (verify.CONTRACT, "3.0.0")):
+            for name, version in ((verify.APP, "1.0.0"), (verify.CONTRACT, "4.0.0")):
                 with ZipFile(local / f"{name}.{version}.nupkg", "w") as package:
                     package.writestr(f"lib/net10.0/{name}.dll", (game / (name + ".dll")).read_bytes())
             result = audit_distribution_tree(
@@ -511,9 +511,10 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
             with patch.object(verify, "KIT", kit), patch.object(verify, "SAMPLE", kit / "sample"):
                 for profile, expected_refs in (
                     ("Cpu", {"Yukiori.Application": "1.0.0"}),
-                    ("Plugin", {"Yukiori.Plugins": "1.0.0"}),
-                    (verify.HELLO, {"Yukiori.Plugins.Contracts": "3.0.0"}),
-                    (verify.NOTES, {"Yukiori.Plugins.Contracts": "3.0.0"}),
+                    ("Modern", {"Yukiori.Application": "1.0.0", "Yukiori.Rendering.D3D12": "2.0.0"}),
+                    ("Plugin", {"Yukiori.Plugins": "2.0.0"}),
+                    (verify.HELLO, {"Yukiori.Plugins.Contracts": "4.0.0"}),
+                    (verify.NOTES, {"Yukiori.Plugins.Contracts": "4.0.0"}),
                 ):
                     csproj, direct = verify.project(base / "proj" / profile, profile, versions=None)
                     self.assertEqual(direct, expected_refs)
@@ -579,7 +580,7 @@ class VerifyProvenanceResolutionTests(unittest.TestCase):
                     data, _ = make_provenance_data("0.2.0-rc.1", plugin=True)
                     for item in data["packages"]:
                         if item["id"] == bad_pkg:
-                            item["version"] = "3.0.0" if bad_pkg == verify.CONTRACT else "1.0.0"
+                            item["version"] = "4.0.0" if bad_pkg == verify.CONTRACT else "1.0.0"
                             item["file"] = f"{bad_pkg}.{item['version']}.nupkg"
                     (kit / verify.PROVENANCE).write_text(json.dumps(data), encoding="utf-8")
                     with self.assertRaisesRegex(RuntimeError, f"version mismatch.*{bad_pkg}"):

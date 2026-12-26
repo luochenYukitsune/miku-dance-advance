@@ -4,7 +4,7 @@ title: 插件开发总览（API 3）
 
 # MDA 插件 API 3 开发手册
 
-这套手册面向希望为 MikuDance Advance 编写扩展功能的开发者。当前契约版本为 **API 3**（`apiVersion: 3`，不保留 API 1、2 兼容），通过中立契约程序集 `Yukiori.Plugins.Contracts`（`3.0.0.0`）向插件开放五大能力域。
+这套手册面向希望为 MikuDance Advance 编写扩展功能的开发者。当前契约版本为 **API 3**（`apiVersion: 3`，不保留 API 1、2 兼容），通过中立契约程序集 `Yukiori.Plugins.Contracts`（`4.0.0.0`）向插件开放五大能力域。
 
 ---
 
@@ -97,7 +97,7 @@ title: 插件开发总览（API 3）
 | | `editor.menus` | 注册 `IPluginMenuContributor`（挂入顶栏菜单或右键菜单） |
 | | `editor.panels` | 注册 `IPluginPanelProvider`（右侧聚合页签或弹出式工具窗） |
 | | `editor.ui` | 获取 `IEditorUiService`（模态表单、文件/文件夹选择、进度条、状态通知） |
-| **Domain 3：D3D12 渲染扩展** | `rendering.styles` | 注册 `IRenderingStyleProvider`（Modern V2 `IModernV2RenderingStyleDefinition`，并兼容仅提供调色板数值的 `IRenderingStyleDefinition`） |
+| **Domain 3：D3D12 渲染扩展** | `rendering.styles` | 注册 `IRenderingStyleProvider`（Modern V2 `IModernV2RenderingStyleDefinition`，着色器 ABI 为 `V2`） |
 | | `rendering.postprocess` | 注册 `IPostProcessEffectProvider`（屏幕空间多 Pass 后处理效果） |
 | | `rendering.environment` | 注册 `ISkyEnvironmentProvider`（可选天空与环境光 IBL） |
 | **Domain 4：导入导出与离线钩子** | `io.importers` | 注册 `IPluginAssetImporter`（产出中立网格/动作/姿势/灯光包） |

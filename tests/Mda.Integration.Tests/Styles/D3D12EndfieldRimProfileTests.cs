@@ -100,7 +100,7 @@ public sealed class D3D12EndfieldRimProfileTests
         {
             Assert.Null(draw);
             if (pipeline != "mmd")
-                Assert.Equal("default", result.SurfaceStyles.ResolveShaderModule(0)?.ModuleId);
+                Assert.Contains(":default:", result.SurfaceStyles.ResolveSurface(0)!.ModuleId);
         }
     }
 
@@ -170,7 +170,7 @@ public sealed class D3D12EndfieldRimProfileTests
     public void ActiveComposedPayloadCannotBypassSelectedPipelinePreflight(string pipeline)
     {
         var source = Source(); var id = Guid.NewGuid();
-        var rimDraw = D3D12StylePluginAdapter.ToD3D12DrawData(
+        var rimDraw = D3D12StylePluginAdapter.ToSurfaceDraw(
             T8dTestHelpers.BuildEndfieldDrawData([Rim.ToBinding()], StyleMaterialRole.Hair, source)!);
         var invalidMap = new D3D12SurfaceStyleMap(
             [pipeline == "mmd" ? D3D12SurfaceStyleMap.DefaultStyleId : pipeline],

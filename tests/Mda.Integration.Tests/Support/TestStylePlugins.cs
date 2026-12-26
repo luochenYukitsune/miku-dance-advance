@@ -61,6 +61,15 @@ internal static class TestStylePlugins
         SharedOfficial.Value.Styles.FirstOrDefault(s => string.Equals(s.StyleId, styleId, StringComparison.Ordinal))
         ?? throw new KeyNotFoundException($"Official style plugin '{styleId}' is not loaded from '{BundledPluginsRoot}'.");
 
+    internal static StyleV2DrawData? BuildSurfaceDraw(this IRenderingStyleDefinition style, StyleDrawContext context)
+        => ((IModernV2RenderingStyleDefinition)style).BuildV2MaterialDrawData(context, context.ResolvedRole switch
+        {
+            StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
+            StyleMaterialRole.Face => StyleV2SemanticRole.Face,
+            StyleMaterialRole.Eye => StyleV2SemanticRole.Eye,
+            _ => StyleV2SemanticRole.Body,
+        });
+
     public static D3D12ViewStyleCatalog CreateViewCatalog(params string[] styleIds)
     {
         if (styleIds is null || styleIds.Length == 0)

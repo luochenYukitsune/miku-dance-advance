@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mda.style.endfield",
   "name": "明日方舟：终末地",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "entryAssembly": "Mda.StylePlugin.Endfield.dll",
   "entryType": "Mda.StylePlugin.Endfield.EndfieldStylePlugin",
   "apiVersion": 3,

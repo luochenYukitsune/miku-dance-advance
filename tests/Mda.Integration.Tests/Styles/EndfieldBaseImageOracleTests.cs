@@ -21,9 +21,19 @@ public sealed class EndfieldBaseImageOracleTests
     [Theory, InlineData(0), InlineData(1), InlineData(2)]
     public void FixedTablesAreHalfQuantized257TexelsAndSampleNormalizedCoordinates(int row)
     {
-        var (lutBinding, values) = T8dTestHelpers.GetEndfieldShadowLut();
+        var source = T8dTestHelpers.GetEndfieldV2Source("matcap-palette-base");
+        Assert.Contains("float3 EndfieldV2ShadowLut(uint row, float q)", source);
+        Assert.Contains("float3(0.80000001, 0.80000001, 0.80000001)", source);
+        Assert.Contains("float3(1.0, 0.85318011, 0.68142456)", source);
+        Assert.Contains("float3(1.0, 0.89999998, 0.75)", source);
+        Assert.Contains("return lerp(left, middle, x * 2.0);", source);
+        Assert.Contains("return lerp(middle, float3(1.0, 1.0, 1.0), (x - 0.5) * 2.0);", source);
+
+        // Retain the independent FP16 reference grid for saved inputs. V2 computes
+        // the continuous color band analytically, without a structured LUT.
+        var values = EndfieldShadowLut.CreateTable();
         Assert.Equal(771, values.Length);
-        Assert.Equal(771 * 16, lutBinding.Data.Length);
+        Assert.Equal(771 * 16, System.Runtime.InteropServices.MemoryMarshal.AsBytes(values.AsSpan()).Length);
         foreach (float q in new[] {-float.MaxValue,-1,0,.125f,.25f,.499f,.5f,.75f,1,3,float.MaxValue})
         {
             float coordinate = Math.Clamp(q,0,1)*257-.5f;
@@ -101,7 +111,7 @@ public sealed class EndfieldBaseImageOracleTests
         var palette = new EndfieldPaletteSpec(Vector3.Zero).ToBinding();
         var dormant = Neutral with { ShadowInputMode = T8dTestHelpers.ModeTexture, ShadowSlot = 1 };
         var dormantDraw = T8dTestHelpers.BuildEndfieldDrawData([matcap, palette, dormant.ToBinding()])!;
-        Assert.DoesNotContain(dormantDraw.TextureBindings!, static t => t.SlotIndex == 8);
+        Assert.Equal(-1f, T8dTestHelpers.ReadCbvVectors(dormantDraw)[2].X);
         var dormantOther = Neutral with { ShadowInputMode = T8dTestHelpers.ModeTexture, ShadowSlot = 2 };
         var tex = new SceneTexture("tex", 1, 1, [120, 140, 160, 255]);
         SceneVertex[] verts = [new(new(-1,-1,0), Vector3.UnitZ, Vector2.Zero), new(new(1,-1,0), Vector3.UnitZ, Vector2.UnitX), new(new(0,1,0), Vector3.UnitZ, Vector2.UnitY)];
@@ -115,7 +125,8 @@ public sealed class EndfieldBaseImageOracleTests
 
         var t = Neutral with { BaseInputMode = T8dTestHelpers.ModeTexture, BaseSlot = 3 };
         var drawT = T8dTestHelpers.BuildEndfieldDrawData([matcap, palette, t.ToBinding()])!;
-        Assert.Contains(drawT.TextureBindings!, static tb => tb.SlotIndex == 6 && tb.SceneTextureIndex == 3);
+        var baseSlot = T8dTestHelpers.ReadCbvVectors(drawT)[1].Z;
+        Assert.Contains(drawT.TextureBindings!, tb => tb.SlotIndex == baseSlot && tb.SceneTextureIndex == 3);
         var tRebased = t with { BaseSlot = 4 };
         var mapT = T8dTestHelpers.CreateDirectSurfaceStyleMap(frameDormant, ["endfield"], bindingsByMaterial: [[matcap, palette, t.ToBinding()]]);
         var mapTContrast = T8dTestHelpers.CreateDirectSurfaceStyleMap(frameDormant, ["endfield"], bindingsByMaterial: [[matcap, palette, (Neutral with { Contrast = .2f }).ToBinding()]]);

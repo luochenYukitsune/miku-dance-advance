@@ -326,9 +326,10 @@ internal sealed class EditorPluginsWindow : Window
             }
 
             UpdateSceneInUseWarning(selected, styleCatalog, lang);
-            details.Text = string.IsNullOrWhiteSpace(selected.Diagnostic)
+            var diagnostic = selected.RequiresStyleMigration ? Text("StyleMigration") : selected.Diagnostic;
+            details.Text = string.IsNullOrWhiteSpace(diagnostic)
                 ? selected.Id
-                : $"{selected.Id}\n\n{selected.Diagnostic}";
+                : $"{selected.Id}\n\n{diagnostic}";
         }
         ToolTip.SetTip(details, selected?.Directory);
         try

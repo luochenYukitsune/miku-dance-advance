@@ -529,7 +529,7 @@ public static class RepoGateRunner
                 var asm = alc.LoadFromAssemblyPath(Path.GetFullPath(dllPath));
                 var refs = asm.GetReferencedAssemblies();
                 var contractsRef = Assert.Single(refs, static r => string.Equals(r.Name, "Yukiori.Plugins.Contracts", StringComparison.Ordinal));
-                Assert.Equal(new Version(3, 0, 0, 0), contractsRef.Version);
+                Assert.Equal(new Version(4, 0, 0, 0), contractsRef.Version);
 
                 string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
                 var bclAllowlist = new HashSet<string>(

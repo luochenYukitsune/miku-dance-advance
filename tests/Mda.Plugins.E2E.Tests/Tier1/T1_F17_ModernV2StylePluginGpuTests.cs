@@ -58,7 +58,7 @@ public sealed class T1_F17_ModernV2StylePluginGpuTests
             var frame = session.Capture(resolved.Scene, Width, Height, surfaceStyles: resolved.SurfaceStyles);
             Assert.NotNull(session.ModernV2Statistics);
             Assert.True(session.ModernV2Statistics.Active, $"Style '{styleId}' did not activate Modern V2.");
-            Assert.False(session.ModernV2Statistics.UsedV1Fallback, $"Style '{styleId}' unexpectedly fell back to V1: {session.ModernV2Statistics.FallbackReason}");
+            Assert.Null(session.ModernV2Statistics.FallbackReason);
             return frame.Rgba;
         }
 
@@ -161,7 +161,7 @@ public sealed class T1_F17_ModernV2StylePluginGpuTests
             var frame = session.Capture(scene, Width, Height);
             Assert.NotNull(session.ModernV2Statistics);
             Assert.True(session.ModernV2Statistics.Active);
-            Assert.False(session.ModernV2Statistics.UsedV1Fallback);
+            Assert.Null(session.ModernV2Statistics.FallbackReason);
             return frame.Rgba;
         }
 
@@ -349,7 +349,7 @@ public sealed class T1_F17_ModernV2StylePluginGpuTests
             var rendered = session.Capture(frameScene, Width, Height);
             Assert.NotNull(session.ModernV2Statistics);
             Assert.True(session.ModernV2Statistics.Active);
-            Assert.False(session.ModernV2Statistics.UsedV1Fallback);
+            Assert.Null(session.ModernV2Statistics.FallbackReason);
             return rendered.Rgba;
         }
 
@@ -499,7 +499,7 @@ public sealed class T1_F17_ModernV2StylePluginGpuTests
             var frame = session.Capture(resolved.Scene, Width, Height, surfaceStyles: resolved.SurfaceStyles);
             Assert.NotNull(session.ModernV2Statistics);
             Assert.True(session.ModernV2Statistics.Active);
-            Assert.False(session.ModernV2Statistics.UsedV1Fallback);
+            Assert.Null(session.ModernV2Statistics.FallbackReason);
             return frame.Rgba;
         }
 
@@ -627,7 +627,7 @@ public sealed class T1_F17_ModernV2StylePluginGpuTests
             var rendered = session.Capture(resolved.Scene, Width, Height, surfaceStyles: resolved.SurfaceStyles);
             Assert.NotNull(session.ModernV2Statistics);
             Assert.True(session.ModernV2Statistics.Active);
-            Assert.False(session.ModernV2Statistics.UsedV1Fallback);
+            Assert.Null(session.ModernV2Statistics.FallbackReason);
             return rendered.Rgba;
         }
 
@@ -722,7 +722,7 @@ public sealed class T1_F17_ModernV2StylePluginGpuTests
             var frame = session.Capture(resolved.Scene, Width, Height, surfaceStyles: resolved.SurfaceStyles);
             Assert.NotNull(session.ModernV2Statistics);
             Assert.True(session.ModernV2Statistics.Active);
-            Assert.False(session.ModernV2Statistics.UsedV1Fallback);
+            Assert.Null(session.ModernV2Statistics.FallbackReason);
             return frame.Rgba;
         }
 

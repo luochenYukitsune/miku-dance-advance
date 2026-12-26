@@ -1403,6 +1403,20 @@ public sealed class PluginM4UiTests : IAsyncDisposable
     }
 }
 
+internal abstract class PanelStyle : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
+{
+    public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
+    public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
+        [new("default", """
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
+            {
+                return EvaluateBuiltInModernV2Surface(input);
+            }
+            """)];
+    public StyleV2DrawData BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole role)
+        => new("default", new(role));
+}
+
 public sealed class M4LanguageSwitchRegressionPlugin : IMdaPlugin
 {
     private readonly string pluginDir;
@@ -1426,7 +1440,7 @@ public sealed class M4LanguageSwitchRegressionPlugin : IMdaPlugin
     {
         public IReadOnlyList<IRenderingStyleDefinition> GetStyles() => [new EnumBoneStyle()];
 
-        private sealed class EnumBoneStyle : RenderingStyleDefinitionBase
+        private sealed class EnumBoneStyle : PanelStyle
         {
             private static readonly StyleStylizedShadingParameters ValidShading = new(
                 0.5f, 0.85f, 0f, new Vector3(0.95f, 0.9f, 0.95f), 0.35f,
@@ -1798,7 +1812,7 @@ public sealed class M4ComprehensiveTestPlugin : IMdaPlugin
     {
         public IReadOnlyList<IRenderingStyleDefinition> GetStyles() => [new M4ToonStyle()];
 
-        private sealed class M4ToonStyle : RenderingStyleDefinitionBase
+        private sealed class M4ToonStyle : PanelStyle
         {
             private static readonly StyleStylizedShadingParameters ValidShading = new(
                 ShadowStrength: 0.5f,

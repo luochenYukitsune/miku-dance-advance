@@ -154,8 +154,9 @@ internal sealed class D3D12PreviewAdaptiveSampling
 
             // Capture structural CBV length and binding slots/keys (not animated camera/bone floats).
             FeedInt(hash, draw.ConstantBufferData.Length);
-            FeedInt(hash, draw.DisableStylizedSphereMaps.HasValue ? (draw.DisableStylizedSphereMaps.Value ? 2 : 1) : 0);
-            FeedInt(hash, draw.ExtraSurfaceParams.HasValue ? 1 : 0);
+            FeedInt(hash, draw.SourceTangentUvChannel ?? -1);
+            FeedInt(hash, draw.TrackSourceRadialSeeds ? 1 : 0);
+            FeedInt(hash, (int?)draw.FeatureOverride ?? -1);
             FeedInt(hash, draw.PreserveDirectLightPalette.HasValue ? (draw.PreserveDirectLightPalette.Value ? 2 : 1) : 0);
 
             int texCount = draw.TextureBindings?.Count ?? 0;

@@ -36,6 +36,8 @@ public sealed record PluginInfo(
     IReadOnlyDictionary<string, string>? LocalizedDescriptions = null)
 {
     public PluginPackage? Package { get; init; }
+    public bool RequiresStyleMigration => State == PluginState.Incompatible &&
+        Diagnostic?.EndsWith(PluginPackage.StyleMigration, StringComparison.Ordinal) == true;
 
     public string GetDisplayName(string? language) =>
         new LocalizedText(Name, LocalizedNames).Resolve(language);

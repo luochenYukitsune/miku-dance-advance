@@ -504,8 +504,8 @@ public sealed class T2_F18_OutOfProcessIsolationNegativeTests
     [Fact(Timeout = 60_000)]
     public async Task T2_F18_07_ExistingInProcessPluginManagerContractsAndRepoGatesRemainIntact()
     {
-        // 1. Contracts 3.0.0.0 ABI remains unchanged.
-        Assert.Equal(new Version(3, 0, 0, 0), typeof(IMdaPlugin).Assembly.GetName().Version);
+        // 1. Contracts 4.0.0.0 ABI matches the current host.
+        Assert.Equal(new Version(4, 0, 0, 0), typeof(IMdaPlugin).Assembly.GetName().Version);
 
         // 2. Existing in-process PluginManager remains 100% compatible.
         using var scope = new E2ETempScope();

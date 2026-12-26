@@ -169,144 +169,11 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase, 
                 ja: "選択式 API 3 輪郭カラーフック：マテリアル輪郭を墨色へティントします。"))
     ];
 
-    // Custom HLSL implementing MDA's documented style hooks:
-    // - MdaStyleLightResponse: sharp 2-band cel light ramp driven by the 256x4 LUT (t0, space2)
-    // - MdaStylePrimarySurfacePost: warm paper wash tinting on lit regions
-    // - MdaStyleFinalEntryPost: grazing sumi-ink contour darkening + optional accent rim highlight
-    private const string InkCelShaderSource = """
-        cbuffer PluginStyleConstants : register(b0, space2) {
-            float4 InkEdgeAndRimParams;
-            float4 InkPaperTintParams;
-        };
-
-        Texture2D<float4> InkRampLut : register(t0, space2);
-
-        float2 ClampLutUv(float u, int rowIndex) {
-            float clampedU = clamp(u, 0.5 / 256.0, 255.5 / 256.0);
-            float centerV = ((float)rowIndex + 0.5) / 4.0;
-            return float2(clampedU, centerV);
-        }
-
-        float3 SafeNormalizeOrFallback(float3 value, float3 fallback) {
-            float lenSq = dot(value, value);
-            return lenSq > 1e-8 ? value * rsqrt(lenSq) : fallback;
-        }
-
-        #ifdef MDA_STYLE_TARGET_PS
-        float MdaStyleLightResponse(SurfaceOutput v, float3 n, float3 l, float visibility) {
-            float halfLambert = saturate(dot(n, l) * 0.5 + 0.5);
-            float threshold = ShadowOptions.w;
-            float transition = max(IncomingLight.w, 0.015);
-
-            // Remap half-Lambert around the host ToonThreshold so LUT Row 0 centered at 0.5
-            // produces a crisp 2-band cel transition with slight sumi bleed.
-            float rampCoord = saturate(0.5 + (halfLambert - threshold) / max(transition * 2.0, 0.04));
-            float4 lutRow0 = InkRampLut.SampleLevel(MdaLinearClampSampler, ClampLutUv(rampCoord, 0), 0);
-            float band = lerp(lutRow0.g * 0.18, 1.0, lutRow0.r);
-
-            if (EyePosition.w < 1.0)
-                band = lerp(1.0, band, EyePosition.w);
-            if (GroundDirection.w < 1.0)
-                visibility = lerp(1.0, visibility, GroundDirection.w);
-
-            return band * visibility;
-        }
-
-        float4 MdaStylePrimarySurfacePost(SurfaceOutput v, float4 color) {
-            float3 n = SafeNormalizeOrFallback(v.Normal, float3(0, 1, 0));
-            float luma = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
-            float4 lutRow1 = InkRampLut.SampleLevel(MdaLinearClampSampler, ClampLutUv(saturate(luma), 1), 0);
-
-            // Apply warm paper wash gently to mid-to-lit regions while leaving deep shadows crisp.
-            float washWeight = saturate(lutRow1.r * (0.35 + 0.65 * abs(n.y)));
-            float3 tinted = color.rgb * lerp(float3(1.0, 1.0, 1.0), InkPaperTintParams.rgb, washWeight * 0.55);
-            return float4(max(tinted, 0.0), color.a);
-        }
-
-        float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint mdaPrimitive, bool mdaFront, float4 color) {
-            float3 worldN = SafeNormalizeOrFallback(v.Normal, float3(0, 1, 0));
-            if (!mdaFront)
-                worldN = -worldN;
-
-            float3 viewDir = SafeNormalizeOrFallback(EyePosition.xyz - v.WorldPosition, float3(0, 0, -1));
-            float vdotn = saturate(dot(worldN, viewDir));
-            float grazing = 1.0 - vdotn;
-
-            float4 lutRow2 = InkRampLut.SampleLevel(MdaLinearClampSampler, ClampLutUv(grazing, 2), 0);
-            float4 lutRow3 = InkRampLut.SampleLevel(MdaLinearClampSampler, ClampLutUv(grazing, 3), 0);
-
-            // Subtle deterministic ink-paper grain modulated per triangle along silhouettes.
-            float stipple = 1.0 + ((float)(mdaPrimitive & 15u) / 15.0 - 0.5) * 0.08 * lutRow2.g;
-            float inkMask = saturate(lutRow2.r * InkEdgeAndRimParams.x * stipple);
-            float3 sumiInkColor = float3(0.085, 0.075, 0.105);
-            float3 result = lerp(color.rgb, sumiInkColor, inkMask * 0.85);
-
-            float rimStrength = InkEdgeAndRimParams.y;
-        #ifdef INK_RIM_ACCENT
-            rimStrength *= (1.0 + InkEdgeAndRimParams.z);
-        #endif
-            float rimMask = lutRow3.r * max(rimStrength, 0.0);
-            float3 rimTint = lerp(InkPaperTintParams.rgb, float3(0.86, 0.94, 1.0), 0.35);
-            result += rimTint * rimMask * (0.28 + 0.72 * color.rgb);
-
-            return float4(max(result, 0.0), color.a);
-        }
-        #endif
-
-        #ifdef MDA_STYLE_HOOK_OUTLINE_COLOR
-        float4 MdaStyleOutlineColor(SurfaceOutput v, float4 outlineColor) {
-            float3 inkTint = lerp(outlineColor.rgb, InkPaperTintParams.rgb * float3(0.24, 0.20, 0.26), saturate(InkEdgeAndRimParams.x));
-            return float4(max(inkTint, 0.0), outlineColor.a);
-        }
-        #endif
-        """;
-
-    private static readonly IReadOnlyList<StyleShaderModule> ShaderModules =
-    [
-        new(
-            ModuleId: DefaultModuleId,
-            HlslSource: InkCelShaderSource,
-            Hooks: StyleShaderHookMask.LightResponse
-                | StyleShaderHookMask.PrimarySurfacePost
-                | StyleShaderHookMask.FinalEntryPost
-                | StyleShaderHookMask.AllowStylizedShadingWrapper
-                | StyleShaderHookMask.HasStyleShaderCode
-                | StyleShaderHookMask.RequiresSkinShadeBlend,
-            GeometryRequirements: StyleGeometryRequirements.FrontFace | StyleGeometryRequirements.PrimitiveId),
-        new(
-            ModuleId: AccentModeId,
-            HlslSource: InkCelShaderSource,
-            Hooks: StyleShaderHookMask.LightResponse
-                | StyleShaderHookMask.PrimarySurfacePost
-                | StyleShaderHookMask.FinalEntryPost
-                | StyleShaderHookMask.AllowStylizedShadingWrapper
-                | StyleShaderHookMask.HasStyleShaderCode
-                | StyleShaderHookMask.RequiresSkinShadeBlend,
-            GeometryRequirements: StyleGeometryRequirements.FrontFace | StyleGeometryRequirements.PrimitiveId,
-            Defines: new ReadOnlyDictionary<string, string>(new Dictionary<string, string>
-            {
-                ["INK_RIM_ACCENT"] = "1"
-            }),
-            CacheKeySuffix: "accent"),
-        new(
-            ModuleId: OutlineTintModeId,
-            HlslSource: InkCelShaderSource,
-            Hooks: StyleShaderHookMask.LightResponse
-                | StyleShaderHookMask.PrimarySurfacePost
-                | StyleShaderHookMask.FinalEntryPost
-                | StyleShaderHookMask.AllowStylizedShadingWrapper
-                | StyleShaderHookMask.HasStyleShaderCode
-                | StyleShaderHookMask.RequiresSkinShadeBlend
-                | StyleShaderHookMask.OutlineColor,
-            GeometryRequirements: StyleGeometryRequirements.FrontFace | StyleGeometryRequirements.PrimitiveId,
-            CacheKeySuffix: "outline-tint")
-    ];
-
     public override string StyleId => CanonicalStyleId;
     public override LocalizedText DisplayName => StyleDisplayName;
     public override LocalizedText Description => StyleDescription;
     public override string Author => "MDA";
-    public override Version Version { get; } = new(1, 0, 0);
+    public override Version Version { get; } = new(2, 0, 0);
     public override StyleOutlineDefaults DefaultOutline => OutlineDefaults;
     public override StyleToonResponseDefaults DefaultToonResponse => ToonDefaults;
     public override StyleStylizedShadingParameters DefaultStylizedShading => StylizedDefaults;
@@ -354,8 +221,6 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase, 
 
     public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 
-    public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
-
     public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() => V2ShaderModules;
 
     public override StyleValidationResult ValidateMaterial(StyleMaterialValidationContext context)
@@ -401,50 +266,6 @@ public sealed class CustomInkCelStyleDefinition : RenderingStyleDefinitionBase, 
         }
 
         return StyleValidationResult.Ok;
-    }
-
-    public override StyleDrawData BuildMaterialDrawData(StyleDrawContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-
-        var accentBinding = context.Bindings.FirstOrDefault(
-            b => b is not null
-                && string.Equals(b.StyleId, CanonicalStyleId, StringComparison.Ordinal)
-                && string.Equals(b.ModeId, AccentModeId, StringComparison.Ordinal));
-        var outlineTintBinding = context.Bindings.FirstOrDefault(
-            b => b is not null
-                && string.Equals(b.StyleId, CanonicalStyleId, StringComparison.Ordinal)
-                && string.Equals(b.ModeId, OutlineTintModeId, StringComparison.Ordinal));
-
-        float inkEdgeStrength = ClampFinite(
-            ReadNumber(context.StyleGlobalParameters, InkEdgeStrengthKey, DefaultInkEdgeStrength), 0f, 1f);
-        float rimHighlightIntensity = ClampFinite(
-            ReadNumber(context.StyleGlobalParameters, RimHighlightIntensityKey, DefaultRimHighlightIntensity), 0f, 1.5f);
-        Vector3 inkWarmTint = ReadVector3(context.StyleGlobalParameters, InkWarmTintKey, DefaultInkWarmTint);
-        float accentBoost = accentBinding is not null
-            ? ClampFinite(ReadNumber(accentBinding, AccentBoostKey, DefaultAccentBoost), 0f, 3f)
-            : 0f;
-
-        var cbuffer = new StyleConstantBufferBuilder()
-            .Write(new Vector4(
-                inkEdgeStrength,
-                rimHighlightIntensity,
-                accentBoost,
-                accentBinding is not null ? 1f : 0f))
-            .Write(new Vector4(inkWarmTint, 1f))
-            .PadTo16()
-            .ToArray();
-
-        string moduleId = accentBinding is not null
-            ? AccentModeId
-            : outlineTintBinding is not null
-                ? OutlineTintModeId
-                : DefaultModuleId;
-
-        return new StyleDrawData(
-            ShaderModuleId: moduleId,
-            ConstantBufferData: cbuffer,
-            TextureBindings: SharedTextureBindings);
     }
 
     public StyleV2DrawData? BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)

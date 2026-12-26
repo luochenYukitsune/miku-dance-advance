@@ -46,11 +46,6 @@ public sealed class T1_F17_ModernV2StylePluginAbiTests
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
         public int ModuleReads { get; private set; }
 
-        public override IReadOnlyList<StyleShaderModule> GetShaderModules()
-            => throw new InvalidOperationException("Legacy module lookup.");
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => throw new InvalidOperationException("Legacy material lookup.");
-
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules()
         {
             ModuleReads++;
@@ -62,20 +57,21 @@ public sealed class T1_F17_ModernV2StylePluginAbiTests
     }
 
     [Fact]
-    public async Task T1_V2_01_AllBundledStylePluginsImplementV2AbiAlongsideV1Compat()
+    public async Task T1_V2_01_AllBundledStylePluginsShipOnlyV2Modules()
     {
         var starRail = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.star-rail", "star-rail");
         var wuthering = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.wuthering-waves", "wuthering-waves");
         var endfield = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.endfield", "endfield");
 
-        foreach (var (style, expectedV1Count, expectedV2Count) in new (IRenderingStyleDefinition Style, int V1, int V2)[]
+        foreach (var (style, expectedV2Count) in new (IRenderingStyleDefinition Style, int V2)[]
         {
-            (starRail, 5, 6),
-            (wuthering, 4, 5),
-            (endfield, 17, 18),
+            (starRail, 6),
+            (wuthering, 5),
+            (endfield, 18),
         })
         {
-            Assert.Equal(expectedV1Count, style.GetShaderModules().Count);
+            Assert.DoesNotContain(style.GetType().Assembly.GetManifestResourceNames(),
+                name => name.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase));
             Assert.True(D3D12V2StylePluginAdapter.SupportsV2(style));
 
             var v2 = Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(style);

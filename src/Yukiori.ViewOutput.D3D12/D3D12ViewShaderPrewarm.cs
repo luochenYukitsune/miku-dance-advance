@@ -28,7 +28,6 @@ internal static class D3D12ViewShaderPrewarm
         bool hasDynamicVertices = true,
         bool straightAlpha = false,
         bool hasLightGizmos = false,
-        IReadOnlyList<D3D12ShaderStyleWarmupVariant>? explicitStylizedVariants = null,
         OriginalFrameOptions? sceneOptions = null,
         bool enableStylizedPolish = false)
     {

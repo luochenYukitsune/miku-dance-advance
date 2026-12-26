@@ -404,7 +404,6 @@ public sealed class ModernV2StageAFixesTests
         public override string StyleId => "stagea-probe-v2";
         public override LocalizedText DisplayName { get; } = new("StageA Probe V2");
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context) => null;
 
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
@@ -1318,7 +1317,6 @@ public sealed class ModernV2StageAFixesGpuTests
         public override string StyleId => "mutable-eight-slot-v2";
         public override LocalizedText DisplayName { get; } = new("Mutable Eight Slot V2");
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context) => null;
 
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
@@ -2897,7 +2895,6 @@ public sealed class ModernV2StageAFixesGpuTests
         public override string StyleId => "mikk-primid-probe-v2";
         public override LocalizedText DisplayName { get; } = new("Mikk PrimId Probe V2");
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context) => null;
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
             new StyleV2ShaderModule(

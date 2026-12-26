@@ -2103,7 +2103,8 @@ public sealed class StageCGpuVerificationTests
         var frame = renderer.Render(scene, Size, Size);
         var stats = renderer.ModernV2Statistics;
         Assert.NotNull(stats);
-        Assert.True(stats.Active && !stats.UsedV1Fallback, stats.FallbackReason);
+        Assert.True(stats.Active, stats.FallbackReason);
+        Assert.Null(stats.FallbackReason);
         Assert.True(stats.SceneDrawCalls > 0, "Expected a Modern V2 draw of the test quad.");
         Assert.Equal(options.Bloom!.Enabled, stats.HdrBloomActive);
         Assert.Equal(Size, frame.Width);

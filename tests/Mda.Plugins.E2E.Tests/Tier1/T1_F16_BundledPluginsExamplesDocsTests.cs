@@ -101,7 +101,7 @@ public sealed class T1_F16_BundledPluginsExamplesDocsTests
         var styles = provider.GetStyles();
         Assert.NotEmpty(styles);
         var style = styles.First();
-        Assert.NotEmpty(style.GetShaderModules());
+        Assert.NotEmpty(Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(style).GetV2ShaderModules());
         Assert.NotEqual(style.DisplayName.Resolve("zh-CN"), style.DisplayName.Resolve("ja"));
     }
 

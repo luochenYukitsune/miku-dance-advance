@@ -27,12 +27,10 @@ public sealed class D3D12WutheringWavesParityTests
     public void BodyShaderContainsWarmBandAndRampAndCompilesAcrossVariants()
     {
         var style = TestStylePlugins.GetStyle(T8cTestHelpers.WutheringStyleId);
-        var bodyModule = Assert.Single(style.GetShaderModules(), m => m.ModuleId == "body");
-        Assert.Contains("BodyShadowWarm.w", bodyModule.HlslSource);
+        var v2Modules = ((IModernV2RenderingStyleDefinition)style).GetV2ShaderModules();
+        var bodyModule = Assert.Single(v2Modules, m => m.ModuleId == "body");
+        Assert.Contains("bodyShadowWarm.w", bodyModule.HlslSource);
         Assert.Contains("3.333333969116211", bodyModule.HlslSource);
-
-        var v2 = (IModernV2RenderingStyleDefinition)style;
-        var v2Modules = v2.GetV2ShaderModules();
         Assert.True(v2Modules.Count >= 4, $"Expected all WutheringWaves V2 shader modules, got {v2Modules.Count}.");
         Assert.Contains(v2Modules, m => m.ModuleId == "body");
         foreach (var module in v2Modules)
@@ -117,10 +115,11 @@ public sealed class D3D12WutheringWavesParityTests
         Assert.Equal(1.50f, style.DefaultRoleTreatments[StyleMaterialRole.Body].TransitionWidthScale);
         Assert.Equal(1.45f, style.DefaultRoleTreatments[StyleMaterialRole.Hair].TransitionWidthScale);
 
-        var defaultModule = Assert.Single(style.GetShaderModules(), m => m.ModuleId == "default");
-        Assert.True(defaultModule.Hooks.HasFlag(StyleShaderHookMask.PrimarySurfacePost));
-        Assert.True(defaultModule.Hooks.HasFlag(StyleShaderHookMask.FinalEntryPost));
-        Assert.True(defaultModule.GeometryRequirements.HasFlag(StyleGeometryRequirements.FrontFace));
+        var modules = ((IModernV2RenderingStyleDefinition)style).GetV2ShaderModules();
+        var defaultModule = Assert.Single(modules, m => m.ModuleId == "default");
+        Assert.True(defaultModule.Features.HasFlag(StyleV2SurfaceFeatures.CustomSurfaceEval));
+        Assert.True(defaultModule.Features.HasFlag(StyleV2SurfaceFeatures.PreserveV2AmbientFeedback));
+        Assert.True(defaultModule.GeometryInputs.HasFlag(StyleV2GeometryInputs.FrontFace));
 
         string source = T8cTestHelpers.GetPluginV2SurfaceSource(T8cTestHelpers.WutheringStyleId, "default");
         Assert.Contains("MdaV2EvaluateSurface", source);
@@ -169,8 +168,8 @@ public sealed class D3D12WutheringWavesParityTests
             FaceEyeDefaults: style.DefaultFaceEye,
             StyleGlobalParameters: globals);
 
-        Assert.Null(style.BuildMaterialDrawData(MakeContext(null)));
-        Assert.Null(style.BuildMaterialDrawData(MakeContext(new StyleMaterialBindingData(T8cTestHelpers.WutheringStyleId, "global"))));
+        Assert.Null(style.BuildSurfaceDraw(MakeContext(null))!.StylizedShadingOverride);
+        Assert.Null(style.BuildSurfaceDraw(MakeContext(new StyleMaterialBindingData(T8cTestHelpers.WutheringStyleId, "global")))!.StylizedShadingOverride);
 
         var globals = new StyleMaterialBindingData(
             StyleId: T8cTestHelpers.WutheringStyleId,
@@ -181,7 +180,7 @@ public sealed class D3D12WutheringWavesParityTests
                 ["shadowValue"] = 0.42,
                 ["warmStrength"] = 0.15,
             });
-        var draw = style.BuildMaterialDrawData(MakeContext(globals));
+        var draw = style.BuildSurfaceDraw(MakeContext(globals));
         Assert.NotNull(draw);
         Assert.Equal("default", draw!.ShaderModuleId);
         Assert.NotNull(draw.StylizedShadingOverride);
@@ -190,7 +189,7 @@ public sealed class D3D12WutheringWavesParityTests
         Assert.Equal(0.15f, draw.StylizedShadingOverride.WarmStrength, 4);
         Assert.Equal(style.DefaultStylizedShading!.Saturation, draw.StylizedShadingOverride.Saturation, 4);
 
-        var eyeDraw = style.BuildMaterialDrawData(MakeContext(globals, StyleMaterialRole.Eye));
+        var eyeDraw = style.BuildSurfaceDraw(MakeContext(globals, StyleMaterialRole.Eye));
         Assert.Equal(0f, eyeDraw!.StylizedShadingOverride!.ShadowStrength, 4);
         Assert.Equal(1.45f, eyeDraw.StylizedShadingOverride.Brightness, 4);
     }

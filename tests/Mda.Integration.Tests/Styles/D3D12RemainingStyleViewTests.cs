@@ -36,8 +36,8 @@ public sealed class D3D12RemainingStyleViewTests : IDisposable
         Assert.Equal(1, result.Definition.SchemaVersion);
         Assert.NotNull(result.PluginRegistration);
         Assert.NotNull(result.DefaultStylizedShading);
-        Assert.Contains("default", result.PluginRegistration!.ShaderModules!.Keys);
-        Assert.Contains("face-sdf", result.PluginRegistration.ShaderModules.Keys);
+        Assert.NotNull(result.PluginRegistration!.ModernV2Bridge!.FindSurface("default"));
+        Assert.NotNull(result.PluginRegistration.ModernV2Bridge.FindSurface("face-sdf"));
         var style = ViewCatalog.FindStyle(preset)!;
         Assert.Contains(style.MaterialModes, mode => mode.ModeId == "face-sdf");
         Assert.Contains(style.MaterialModes, mode => mode.ModeId == "hair");

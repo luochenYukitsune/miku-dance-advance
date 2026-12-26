@@ -102,7 +102,9 @@ public sealed class D3D12SurfaceStyleMap
         => GetPluginDraw(materialIndex)?.ShaderModuleId is null or "default";
 
     internal ModernV2.ModernV2GeometryInputs EffectiveGeometryRequirements(int materialIndex)
-        => ResolveSurface(materialIndex)?.GeometryInputs ?? ModernV2.ModernV2GeometryInputs.None;
+        => (ResolveSurface(materialIndex)?.GeometryInputs ?? ModernV2.ModernV2GeometryInputs.None)
+            | (GetPluginDraw(materialIndex)?.TrackSourceRadialSeeds == true
+                ? ModernV2.ModernV2GeometryInputs.RawRadialSeeds : ModernV2.ModernV2GeometryInputs.None);
 
     internal bool HasGeometryRequirement(ModernV2.ModernV2GeometryInputs flag)
         => Enumerable.Range(0, Count).Any(i => EffectiveGeometryRequirements(i).HasFlag(flag));
@@ -162,17 +164,8 @@ public sealed class D3D12SurfaceStyleMap
                     }
                 }
 
-                if (draw.BufferBindings is not null)
-                {
-                    foreach (var buf in draw.BufferBindings)
-                    {
-                        if (buf.Kind == D3D12PluginBufferKind.MikkTangentCorners && buf.Data.IsEmpty)
-                        {
-                            int uvChannel = D3D12TangentCornerGeometry.ResolveUvChannel(buf);
-                            _ = D3D12TangentCornerGeometry.Build(snapshot, i, uvChannel);
-                        }
-                    }
-                }
+                foreach (int channel in draw.SourceTangentChannels())
+                    _ = D3D12TangentCornerGeometry.Build(snapshot, i, channel);
             }
 
             if (EffectivePmxMaterialTreatment(i) is not null)
@@ -291,8 +284,7 @@ public sealed class D3D12SurfaceStyleMap
     {
         var snapshot = frame.Surface.Snapshot;
         bool hasTextures = Enumerable.Range(0, Count).Any(i => GetPluginDraw(i)?.TextureBindings is { Count: > 0 });
-        bool hasMikk = Enumerable.Range(0, Count).Any(i =>
-            GetPluginDraw(i)?.BufferBindings?.Any(static b => b.Kind == D3D12PluginBufferKind.MikkTangentCorners && b.Data.IsEmpty) == true);
+        bool hasMikk = Enumerable.Range(0, Count).Any(i => GetPluginDraw(i)?.SourceTangentChannels().Any() == true);
         bool hasRadial = HasGeometryRequirement(ModernV2.ModernV2GeometryInputs.RawRadialSeeds);
         if (!hasTextures && !hasMikk && !hasRadial) return this;
 
@@ -323,17 +315,9 @@ public sealed class D3D12SurfaceStyleMap
             captured.capturedMikkFingerprints = new string?[Count][];
             for (int i = 0; i < Count; i++)
             {
-                if (GetPluginDraw(i)?.BufferBindings is not { Count: > 0 } buffers) continue;
-                var list = new string?[buffers.Count];
-                for (int j = 0; j < buffers.Count; j++)
-                {
-                    if (buffers[j].Kind == D3D12PluginBufferKind.MikkTangentCorners && buffers[j].Data.IsEmpty)
-                    {
-                        int uvChannel = D3D12TangentCornerGeometry.ResolveUvChannel(buffers[j]);
-                        list[j] = D3D12TangentCornerGeometry.Build(snapshot, i, uvChannel).AppearanceFingerprint;
-                    }
-                }
-                captured.capturedMikkFingerprints[i] = list;
+                if (GetPluginDraw(i) is not { } draw) continue;
+                captured.capturedMikkFingerprints[i] = draw.SourceTangentChannels()
+                    .Select(channel => D3D12TangentCornerGeometry.Build(snapshot, i, channel).AppearanceFingerprint).ToArray();
             }
         }
 
@@ -390,9 +374,10 @@ public sealed class D3D12SurfaceStyleMap
         if (draw is null) return true;
         if (!string.Equals(draw.ShaderModuleId, "default", StringComparison.Ordinal))
             return false;
-        if (!draw.ConstantBufferData.IsEmpty
+        if (!draw.ConstantBufferData.IsEmpty || draw.TrackSourceRadialSeeds || draw.SourceTangentUvChannel.HasValue
             || (draw.TextureBindings is { Count: > 0 })
             || (draw.BufferBindings is { Count: > 0 })
+            || draw.SurfaceOverride is not null || draw.FeatureOverride.HasValue
             || draw.StylizedShadingOverride is not null
             || draw.TreatmentOverride is not null
             || draw.PreserveDirectLightPalette is not null)
@@ -411,6 +396,10 @@ public sealed class D3D12SurfaceStyleMap
         if (!ReferenceEquals(drawA, drawB))
         {
             if (!string.Equals(drawA.ShaderModuleId, drawB.ShaderModuleId, StringComparison.Ordinal)
+                || drawA.SurfaceOverride != drawB.SurfaceOverride
+                || drawA.FeatureOverride != drawB.FeatureOverride
+                || drawA.TrackSourceRadialSeeds != drawB.TrackSourceRadialSeeds
+                || drawA.SourceTangentUvChannel != drawB.SourceTangentUvChannel
                 || drawA.PreserveDirectLightPalette != drawB.PreserveDirectLightPalette
                 || !drawA.ConstantBufferData.Span.SequenceEqual(drawB.ConstantBufferData.Span))
                 return false;
@@ -438,20 +427,11 @@ public sealed class D3D12SurfaceStyleMap
         var bufB = drawB.BufferBindings;
         int bufCountA = bufA?.Count ?? 0, bufCountB = bufB?.Count ?? 0;
         if (bufCountA != bufCountB) return false;
-        if (bufCountA > 0)
-        {
-            var capMikkA = a.capturedMikkFingerprints?[index];
-            var capMikkB = b.capturedMikkFingerprints?[index];
-            for (int j = 0; j < bufCountA; j++)
-            {
-                if (!D3D12PluginBufferBinding.Equivalent(bufA![j], bufB![j]))
-                    return false;
-                if (!string.Equals(capMikkA?[j], capMikkB?[j], StringComparison.Ordinal))
-                    return false;
-            }
-        }
+        for (int j = 0; j < bufCountA; j++)
+            if (!D3D12PluginBufferBinding.Equivalent(bufA![j], bufB![j]))
+                return false;
 
-        return true;
+        return (a.capturedMikkFingerprints?[index] ?? []).SequenceEqual(b.capturedMikkFingerprints?[index] ?? []);
     }
 
     internal ModernV2.IModernV2PluginStyleProvider? TryCreateModernV2Provider(OriginalFrameScene frame)

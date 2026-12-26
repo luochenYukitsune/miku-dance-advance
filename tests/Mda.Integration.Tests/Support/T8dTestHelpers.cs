@@ -470,7 +470,7 @@ internal static class T8dTestHelpers
             throw new ArgumentException(result.ErrorMessage ?? "Endfield material validation failed.");
     }
 
-    internal static StyleDrawData? BuildEndfieldDrawData(
+    internal static StyleV2DrawData? BuildEndfieldDrawData(
         IReadOnlyList<StyleMaterialBindingData> bindings,
         StyleMaterialRole role = StyleMaterialRole.Body,
         OriginalFrameScene? frame = null,
@@ -508,7 +508,7 @@ internal static class T8dTestHelpers
                 frame.Surface.Profile.LightAmbient,
                 (frame.Options?.CameraOverride ?? snapshot.Camera).Eye,
                 null,
-                null,
+                TestStylePlugins.Endfield.DefaultRoleTreatments.GetValueOrDefault(role),
                 new StyleFaceEyeDefaults(faceNormalShadeStrength, faceGeometricShadowStrength, eyeGeometricShadowStrength),
                 null,
                 evaluatedBone,
@@ -542,7 +542,7 @@ internal static class T8dTestHelpers
                 evaluatedBone,
                 styleGlobalParameters);
         }
-        return TestStylePlugins.Endfield.BuildMaterialDrawData(context);
+        return TestStylePlugins.Endfield.BuildSurfaceDraw(context);
     }
 
     internal static D3D12SurfaceStyleMap CreateDirectSurfaceStyleMap(
@@ -605,7 +605,7 @@ internal static class T8dTestHelpers
                     throw new ArgumentException(validation.ErrorMessage ?? $"Material {i} validation failed for style '{styleId}'.");
             }
 
-            StyleDrawData? rawDraw = null;
+            StyleV2DrawData? rawDraw = null;
             if (i < snapshot.Materials.Count)
             {
                 var mat = snapshot.Materials[i];
@@ -636,32 +636,35 @@ internal static class T8dTestHelpers
                     null,
                     evaluatedBones is not null ? evaluatedBones[i] : null,
                     null);
-                rawDraw = plugin.BuildMaterialDrawData(ctx);
+                rawDraw = plugin.BuildSurfaceDraw(ctx);
             }
 
             resolvedMaterials[i] = rawDraw is null
                 ? baseStyle
-                : baseStyle with { PluginDraw = D3D12StylePluginAdapter.ToD3D12DrawData(rawDraw) };
+                : baseStyle with { PluginDraw = D3D12StylePluginAdapter.ToSurfaceOverride(rawDraw, matBindings.Any(binding => binding.StyleId == styleId)) };
         }
 
         return new D3D12SurfaceStyleMap(styleIds, resolvedMaterials, activePresetCatalog);
     }
 
-    internal static (StyleBufferBinding Binding, Vector4[] Texels) GetEndfieldShadowLut()
+    // The first nine V2 floats select texture slots by material input, including
+    // absent inputs (-1) and shared slots. Validate the indices before resolving.
+    internal static Dictionary<int, int> EndfieldTextures(D3D12PluginDrawData draw)
     {
-        var palette = new EndfieldPaletteSpec(Vector3.Zero).ToBinding();
-        var baseImg = new EndfieldBaseImageSpec(Vector3.One, Vector3.One, Vector3.One, Vector3.One).ToBinding();
-        var matcap = EndfieldMatcap(coupleEndfieldPalette: true);
-        var draw = BuildEndfieldDrawData([matcap, palette, baseImg], StyleMaterialRole.Body)
-            ?? throw new InvalidOperationException("Expected Endfield draw data.");
-        var lut = draw.BufferBindings?.FirstOrDefault(static b =>
-            b.Kind == StyleBufferKind.CustomStructured && string.Equals(b.DataKey, "endfield-shadow-lut-v1", StringComparison.Ordinal))
-            ?? throw new InvalidOperationException("Endfield shadow LUT buffer binding was not emitted.");
-        var texels = MemoryMarshal.Cast<byte, Vector4>(lut.Data.Span).ToArray();
-        return (lut, texels);
+        var slots = MemoryMarshal.Cast<byte, float>(draw.ConstantBufferData.Span);
+        var result = new Dictionary<int, int>();
+        for (int input = 0; input < 9; input++)
+        {
+            float value = slots[input];
+            if (value == -1) continue;
+            if (value != (int)value || value is < 0 or > 7)
+                throw new InvalidDataException($"Unexpected slot {value} for input {input}.");
+            result.Add(input, draw.TextureBindings!.Single(t => t.SlotIndex == (int)value).SceneTextureIndex);
+        }
+        return result;
     }
 
-    internal static Vector4[] ReadCbvVectors(StyleDrawData draw)
+    internal static Vector4[] ReadCbvVectors(StyleV2DrawData draw)
         => MemoryMarshal.Cast<byte, Vector4>(draw.ConstantBufferData.Span).ToArray();
 
     internal static ModernV2PluginSurfaceShaderSpec GetEndfieldV2Spec(string moduleId)

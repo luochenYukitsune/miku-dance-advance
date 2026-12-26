@@ -26,7 +26,7 @@ public sealed class T3_CoreDomainsPairwiseTests
     [Fact]
     public void T3_28_FullSolutionArchitectureAndContractsBoundaryAudit()
     {
-        // F1 + F8: Verify Contracts v3.0.0.0 neutrality and all Core/D3D12/Classic/App layering invariants.
+        // F1 + F8: Verify Contracts v4.0.0.0 neutrality and all Core/D3D12/Classic/App layering invariants.
         RepoGateRunner.VerifyCoreNeutrality();
         RepoGateRunner.VerifyD3D12RenderingDecoupling();
         RepoGateRunner.VerifyD3D12ViewOutputBoundary();
@@ -34,7 +34,7 @@ public sealed class T3_CoreDomainsPairwiseTests
         RepoGateRunner.VerifyAppDepsJsonZeroPluginCoupling();
 
         Assembly contractsAsm = typeof(IMdaPlugin).Assembly;
-        Assert.Equal(new Version(3, 0, 0, 0), contractsAsm.GetName().Version);
+        Assert.Equal(new Version(4, 0, 0, 0), contractsAsm.GetName().Version);
 
         foreach (AssemblyName reference in contractsAsm.GetReferencedAssemblies())
         {

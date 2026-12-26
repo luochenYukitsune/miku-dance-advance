@@ -9,7 +9,7 @@ Domain 3 通过三项能力向现代 Direct3D 12 管线开放扩展：`rendering
 可选装的传统渲染引擎（Classic，Direct3D 9 / MME）是独立后端，不是现代引擎的自动回退路径；它不加载也不执行这些现代渲染插件，依然保持原版 MMD/MME 着色行为。
 
 > **Modern V2 是现代引擎唯一的画风管线**（DXC SM 6.0+ 模块化 `.hlsli`）；V1 前向 / 分簇前向管线及自动硬件回退已退役。
-> - 插件程序集能加载，不代表其画风能渲染。选中的已注册画风若只实现 `IRenderingStyleDefinition` 而未声明 V2 ABI，预览和导出的画风预检会抛出 `NotSupportedException`，不会改用其调色板和描边数值继续渲染。
+> - 清单仍用 API 3。画风需用 `Yukiori.Plugins.Contracts` 4.0.0 重编。编辑器构建目录时会跳过缺少 V2 ABI 的定义并记录诊断。直接构建 `D3D12ViewStyleCatalog` 时这类定义会触发 `NotSupportedException`。
 > - 随附的三套官方画风（`星穹铁道`、`鸣潮`、`终末地`）均基于 `IModernV2RenderingStyleDefinition` 实现模块化着色器，新插件请直接实现 V2 接口。
 
 ---
@@ -105,7 +105,7 @@ float3 MdaV2EvaluateOutlineColor(MdaV2OutlineInput oIn, DrawConstantsData drawDa
 几个常用的核心接口：
 
 - **`MaterialModes`**：返回一组 `StyleMaterialModeDescriptor`，定义允许绑定的部位、动态参数（`StyleParameterDescriptor`）、局部贴图槽位（`StyleTextureSlotDescriptor`）和可选骨骼实时追踪（`SupportsBoneTracking`）。如果某个模式完全接管该部位的普通 PMX 调节，可以把 `ReplacesOrdinaryPmxTreatment` 设为 `true`。
-- **`StyleParameters`**：返回工程级的全局画风参数列表。宿主会在右侧“画风”检查器动态渲染对应控件，并将用户输入保存到工程 `OptionalExtensions["org.mda.style-global-parameters"]`。在 `BuildMaterialDrawData(StyleDrawContext)` 时直接通过 `context.StyleGlobalParameters` 读取。
+- **`StyleParameters`**：定义工程级全局参数。检查器将输入保存到工程 `OptionalExtensions["org.mda.style-global-parameters"]`。在 `BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)` 中通过 `context.StyleGlobalParameters` 读取。
 - **`ValidateMaterial`**：校验必填贴图、参数区间或源纹理尺寸，失败时返回 `StyleValidationResult.Error(...)`，界面会即时标红提示本地化诊断信息。
 - **`GetSceneTextureRequests` / `RequiresSourceGeometry` / `GetBoneTransformRequest`**：声明需要解析的场内贴图、是否提取源几何/MikkTSpace 切线，以及需按帧求值的骨骼世界朝向。
 

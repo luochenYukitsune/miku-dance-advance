@@ -5,6 +5,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.IO.Compression;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Yukiori.Plugins.Contracts;
@@ -162,6 +165,52 @@ public sealed class PluginManifestTests
         var plugin = Assert.Single(manager.Plugins);
         Assert.Equal(PluginState.Disabled, plugin.State);
         Assert.Equal(21, plugin.Capabilities!.Count);
+    }
+
+    [Theory]
+    [InlineData(3, "IMdaPlugin", false, true)]
+    [InlineData(3, "IMdaPlugin", true, false)]
+    [InlineData(3, "IRenderingStyleProvider", false, false)]
+    [InlineData(3, "ISkyEnvironmentProvider", false, true)]
+    [InlineData(4, "StyleShaderModule", false, false)]
+    [InlineData(4, "IModernV2RenderingStyleDefinition", true, true)]
+    public async Task DiscoveryChecksStyleAbiBeforeActivationEvenWithoutProvidedStyleIds(
+        int contractMajor, string referencedType, bool declaresStyles, bool compatible)
+    {
+        var workspace = new ManifestWorkspace();
+        var dir = workspace.WriteRawPlugin("probe", new
+        {
+            schemaVersion = 1, id = "probe", name = "Probe", version = "1.0.0",
+            entryAssembly = "Yukiori.PluginFixture.dll", entryType = "Yukiori.PluginFixture.CommandPlugin",
+            apiVersion = 3, minimumHostVersion = "0.1.0", dependencies = Array.Empty<string>(),
+            capabilities = new[] { declaresStyles ? PluginCapabilities.RenderingStyles : PluginCapabilities.EditorCommands }
+        });
+
+        // Discovery inspects metadata only. Include a renamed private image behind
+        // a current entry to test both the capability and the type-reference gate.
+        string path = Path.Combine(dir, declaresStyles ? "Yukiori.PluginFixture.dll" : "private.bin");
+        var md = new MetadataBuilder();
+        md.AddModule(0, md.GetOrAddString("Probe.dll"), md.GetOrAddGuid(Guid.NewGuid()), default, default);
+        md.AddAssembly(md.GetOrAddString("Probe"), new Version(1, 0, 0, 0), default, default, 0, default);
+        var reference = md.AddAssemblyReference(md.GetOrAddString("Yukiori.Plugins.Contracts"),
+            new Version(contractMajor, 0, 0, 0), default, default, 0, default);
+        md.AddTypeReference(reference, md.GetOrAddString("Yukiori.Plugins.Contracts"), md.GetOrAddString(referencedType));
+        var image = new ManagedPEBuilder(PEHeaderBuilder.CreateLibraryHeader(), new MetadataRootBuilder(md), new BlobBuilder());
+        var bytes = new BlobBuilder();
+        image.Serialize(bytes);
+        File.WriteAllBytes(path, bytes.ToArray());
+
+        await using var manager = CreateAllCapabilitiesManager();
+        var token = TestContext.Current.CancellationToken;
+        Assert.True((await manager.RefreshAsync([workspace.Root], token)).Succeeded);
+        var plugin = Assert.Single(manager.Plugins);
+        Assert.Equal(compatible ? PluginState.Disabled : PluginState.Incompatible, plugin.State);
+        Assert.Equal(!compatible, plugin.RequiresStyleMigration);
+        if (!compatible)
+        {
+            Assert.Contains("IModernV2RenderingStyleDefinition", plugin.Diagnostic);
+            Assert.False((await manager.EnableAsync(plugin.Id, token)).Succeeded);
+        }
     }
 
     private static PluginManager CreateAllCapabilitiesManager() => new(

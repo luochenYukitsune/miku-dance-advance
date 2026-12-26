@@ -5,25 +5,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Numerics;
-using System.Runtime.InteropServices;
 
-namespace Mda.StylePlugin.Endfield;
+namespace Mda.Integration.Tests;
 
-/// <summary>
-/// Engine-defined 3x257 FP16-quantized shadow ColorBand lookup table matching D3D12EndfieldShadowLut verbatim.
-/// </summary>
+/// <summary>Reference color band for the authored, quantized shadow data.</summary>
 internal static class EndfieldShadowLut
 {
     internal const int RowCount = 3;
     internal const int TexelsPerRow = 257;
     internal const int ElementCount = RowCount * TexelsPerRow;
-    internal const int ElementStrideBytes = 16;
-    internal const string DataKey = "endfield-shadow-lut-v1";
-
-    private static readonly byte[] PackedBytes = CreateBytes();
-    internal static ReadOnlyMemory<byte> Bytes => PackedBytes;
-
-    private static byte[] CreateBytes()
+    internal static Vector4[] CreateTable()
     {
         var table = new Vector4[ElementCount];
         for (int row = 0; row < RowCount; row++)
@@ -45,6 +36,6 @@ internal static class EndfieldShadowLut
                 table[row * TexelsPerRow + i] = new Vector4((float)(Half)color.X, (float)(Half)color.Y, (float)(Half)color.Z, 1f);
             }
         }
-        return MemoryMarshal.AsBytes(table.AsSpan()).ToArray();
+        return table;
     }
 }

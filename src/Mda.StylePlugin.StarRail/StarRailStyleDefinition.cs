@@ -81,7 +81,6 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> ModeDescriptors = BuildModeDescriptors();
     private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors =
         BuildGlobalStyleParameters(DefaultStylizedShadingValue, defaultTextIsZhCn: true);
-    private static readonly IReadOnlyList<StyleShaderModule> ShaderModules = StarRailShaders.CreateAllModules();
     private static readonly IReadOnlyList<StyleV2ShaderModule> V2ShaderModules = StarRailShaders.CreateV2Modules();
 
     private StarRailStyleDefinition()
@@ -92,7 +91,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
     public override LocalizedText DisplayName => DisplayNameText;
     public override LocalizedText? Description => DescriptionText;
     public override string? Author => "MDA";
-    public override Version Version { get; } = new(1, 0, 0);
+    public override Version Version { get; } = new(2, 0, 0);
     public override bool SupportsMaterialRoleGuessing => true;
     public override StyleOutlineDefaults DefaultOutline => DefaultOutlineValue;
     public override StyleToonResponseDefaults DefaultToonResponse => DefaultToonValue;
@@ -102,7 +101,6 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
     public override IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes => ModeDescriptors;
     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters => StyleGlobalParameterDescriptors;
 
-    public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
 
     public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 
@@ -211,12 +209,12 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
     private static StyleV2DrawData BuildV2BodyDrawData(StyleDrawContext context, StyleMaterialBindingData body, StyleV2SemanticRole role)
     {
         var inputs = ReadBodyMatcapInputs(
-            context, body, strictRequiredSlots: false, filterNonFinite: true, convertColorsToLinear: true, clampUvChannel: true);
+            context, body, strictRequiredSlots: false, filterNonFinite: true, clampUvChannel: true);
         return new StyleV2DrawData(
             ShaderModuleId: StarRailShaders.BodyModuleId,
             SurfaceContract: BuildStarRailV2SurfaceContract(role, isFaceSdf: false, customRimStrength: inputs.RimStrength),
             ConstantBufferData: BuildStarRailBodyConstantBuffer(inputs),
-            TextureBindings: inputs.Textures);
+            TextureBindings: inputs.Textures) { SourceTangentUvChannel = inputs.UvChannel };
     }
 
     private static StyleV2DrawData BuildV2LightmapRampDrawData(StyleDrawContext context, StyleMaterialBindingData ramp, StyleV2SemanticRole role)
@@ -383,37 +381,6 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         return null;
     }
 
-    public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        var (face, hair, body, lightmapRamp) = ExtractBindings(context.Bindings);
-
-        if (face is not null
-            && context.ResolvedRole == StyleMaterialRole.Face
-            && (context.FaceEyeDefaults?.FaceNormalShadeStrength ?? 1f) != 0f)
-        {
-            return BuildFaceSdfDrawData(context, face);
-        }
-
-        if (hair is not null && context.ResolvedRole == StyleMaterialRole.Hair)
-            return BuildHairDrawData(context, hair);
-
-        if (body is not null && context.ResolvedRole is StyleMaterialRole.Body or StyleMaterialRole.Hair)
-            return BuildBodyDrawData(context, body);
-
-        if (lightmapRamp is not null && context.ResolvedRole is StyleMaterialRole.Body or StyleMaterialRole.Hair)
-            return BuildLightmapRampDrawData(context, lightmapRamp);
-
-        var stylizedOverride = ResolveGlobalStylizedOverride(context, DefaultStylizedShadingValue);
-        bool hasDedicatedBinding = face is not null || hair is not null || body is not null || lightmapRamp is not null;
-        if (stylizedOverride is null && !hasDedicatedBinding)
-            return null;
-
-        return new StyleDrawData(
-            ShaderModuleId: StarRailShaders.DefaultModuleId,
-            StylizedShadingOverride: stylizedOverride);
-    }
-
     private static (byte[] ConstantBuffer, StyleTextureBinding[] Textures) BuildFaceSdfPayload(
         StyleDrawContext context, StyleMaterialBindingData face, float normalWeightFlag)
     {
@@ -430,39 +397,6 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
 
         int primary = ResolveComposedTextureIndex(context, GetSlotOrDefault(face, "primary"));
         return (cb, [PointTexture(0, primary)]);
-    }
-
-    private static StyleDrawData BuildFaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData face)
-    {
-        var (cb, textures) = BuildFaceSdfPayload(context, face, normalWeightFlag: 0f);
-        return new StyleDrawData(
-            ShaderModuleId: StarRailShaders.FaceSdfModuleId,
-            ConstantBufferData: cb,
-            TextureBindings: textures);
-    }
-
-    private static StyleDrawData BuildHairDrawData(StyleDrawContext context, StyleMaterialBindingData hair)
-    {
-        var (cb, textures) = BuildHairDrawPayload(
-            context, hair, allowAlphaChannel: false, strictRequiredSlots: false, filterNonFinite: true);
-        return new StyleDrawData(
-            ShaderModuleId: StarRailShaders.HairModuleId,
-            ConstantBufferData: cb,
-            TextureBindings: textures);
-    }
-
-    private static StyleDrawData BuildBodyDrawData(StyleDrawContext context, StyleMaterialBindingData body)
-    {
-        var inputs = ReadBodyMatcapInputs(
-            context, body, strictRequiredSlots: false, filterNonFinite: true, convertColorsToLinear: false, clampUvChannel: true);
-        return new StyleDrawData(
-            ShaderModuleId: StarRailShaders.BodyModuleId,
-            ConstantBufferData: BuildStarRailBodyConstantBuffer(inputs),
-            TextureBindings: inputs.Textures,
-            BufferBindings:
-            [
-                new StyleBufferBinding(0, StyleBufferKind.MikkTangentCorners, $"uv{inputs.UvChannel}"),
-            ]);
     }
 
     private static (byte[] ConstantBuffer, IReadOnlyList<StyleTextureBinding> Textures) BuildLightmapRampPayload(
@@ -498,15 +432,6 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
             textures.Add(PointTexture(2, ResolveComposedTextureIndex(context, coolLocal)));
 
         return (cb, textures);
-    }
-
-    private static StyleDrawData BuildLightmapRampDrawData(StyleDrawContext context, StyleMaterialBindingData ramp)
-    {
-        var (cb, textures) = BuildLightmapRampPayload(context, ramp);
-        return new StyleDrawData(
-            ShaderModuleId: StarRailShaders.LightmapRampModuleId,
-            ConstantBufferData: cb,
-            TextureBindings: textures);
     }
 
     private static StyleValidationResult ValidateFaceSdf(StyleMaterialValidationContext context, StyleMaterialBindingData face)

@@ -31,8 +31,8 @@ foreach ($hostFile in @('Mda.App.dll', 'Mda.App.deps.json', 'Mda.App.runtimeconf
 }
 
 $contractsVersion = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $appDir 'Yukiori.Plugins.Contracts.dll')).Version
-if ($contractsVersion -ne [version]'3.0.0.0') {
-    throw "Yukiori.Plugins.Contracts.dll 版本被意外修改为 $contractsVersion（应为 3.0.0.0，请重新构建 API 3 插件）。"
+if ($contractsVersion -ne [version]'4.0.0.0') {
+    throw "Yukiori.Plugins.Contracts.dll 版本被意外修改为 $contractsVersion（应为 4.0.0.0，请重新构建 API 3 插件）。"
 }
 
 if ($ExpectedVersion) {

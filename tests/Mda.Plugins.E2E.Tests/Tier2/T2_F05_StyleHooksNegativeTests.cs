@@ -72,31 +72,25 @@ public sealed class T2_F05_StyleHooksNegativeTests
     }
 
     [Fact]
-    public void T2_F05_02_OutOfBoundsStyleDrawDataResourceBindingsAreRejectedBeforeGpuRecord()
+    public void T2_F05_02_OutOfBoundsStyleV2DrawDataResourceBindingsAreRejectedBeforeGpuRecord()
     {
-        var oversizeCb = new StyleDrawData("mod", ConstantBufferData: new byte[StyleResourceLimits.MaxConstantBufferBytes + 1]);
-        Assert.ThrowsAny<Exception>(() => D3D12StylePluginAdapter.ToD3D12DrawData(oversizeCb));
+        var oversizeCb = new StyleV2DrawData("mod", new(), ConstantBufferData: new byte[StyleResourceLimits.MaxConstantBufferBytes + 1]);
+        Assert.ThrowsAny<Exception>(() => D3D12StylePluginAdapter.ToSurfaceDraw(oversizeCb));
 
-        var badTexSlot = new StyleDrawData("mod", TextureBindings: [new StyleTextureBinding(StyleResourceLimits.MaxTextureSlots, 0)]);
-        Assert.ThrowsAny<Exception>(() => D3D12StylePluginAdapter.ToD3D12DrawData(badTexSlot));
+        var badTexSlot = new StyleV2DrawData("mod", new(), TextureBindings: [new StyleTextureBinding(StyleResourceLimits.MaxTextureSlots, 0)]);
+        Assert.ThrowsAny<Exception>(() => D3D12StylePluginAdapter.ToSurfaceDraw(badTexSlot));
 
-        var badBufSlot = new StyleDrawData("mod", BufferBindings: [new StyleBufferBinding(StyleResourceLimits.MaxStructuredBufferSlots, StyleBufferKind.CustomStructured)]);
-        Assert.ThrowsAny<Exception>(() => D3D12StylePluginAdapter.ToD3D12DrawData(badBufSlot));
+        var badBufSlot = new StyleV2DrawData("mod", new(), BufferBindings: [new StyleBufferBinding(StyleResourceLimits.MaxStructuredBufferSlots, StyleBufferKind.CustomStructured)]);
+        Assert.ThrowsAny<Exception>(() => D3D12StylePluginAdapter.ToSurfaceDraw(badBufSlot));
     }
 
     [Fact]
     public void T2_F05_04_StyleModuleClaimingHooksWithEmptyHlslIsRejectedCleanly()
     {
-        var emptyModule = new StyleShaderModule(
-            "e2e-empty-hlsl",
-            string.Empty,
-            StyleShaderHookMask.HasStyleShaderCode | StyleShaderHookMask.VertexDeform);
-
-        Assert.Throws<ArgumentException>(() => D3D12StylePluginAdapter.ToD3D12ShaderModule(emptyModule));
-        Assert.Throws<ArgumentException>(() => new D3D12PluginShaderModule(
-            "e2e-empty-hlsl",
-            string.Empty,
-            D3D12StyleShaderHookMask.HasStyleShaderCode | D3D12StyleShaderHookMask.VertexDeform).Validate());
+        var emptyModule = new StyleV2ShaderModule("e2e-empty-hlsl", string.Empty);
+        Assert.Throws<ArgumentException>(() => D3D12V2StylePluginAdapter.ToSurfaceShaderSpec("invalid", emptyModule));
+        Assert.Throws<ArgumentException>(() => D3D12V2StylePluginAdapter.ToSurfaceShaderSpec("invalid",
+            emptyModule with { HlslSource = "float f;", EntryPoint = "" }));
     }
 
     [Fact]
@@ -155,12 +149,6 @@ public sealed class T2_F05_StyleHooksGpuNegativeTests
         public override string StyleId => "e2e.nan-vs";
         public override LocalizedText DisplayName => LocalizedText.From("NaN VS");
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
-        public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-            [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
-
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("default");
-
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
             new StyleV2ShaderModule(

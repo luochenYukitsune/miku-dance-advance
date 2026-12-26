@@ -56,11 +56,11 @@ public sealed class MatcapViewPmaTests
             var draw = resolved.SurfaceStyles.CharacterMaterials[instance.MaterialStart].PluginDraw;
             Assert.NotNull(draw);
             Assert.Equal("matcap", draw.ShaderModuleId);
-            var texBySlot = draw.TextureBindings!.ToDictionary(static t => t.SlotIndex, static t => t.SceneTextureIndex);
+            var texBySlot = T8dTestHelpers.EndfieldTextures(draw);
             Assert.Equal(captured.SceneInputs[instance.ObjectId].TextureIndices[0], texBySlot[1]);
             Assert.Equal(captured.SceneInputs[instance.ObjectId].TextureIndices[1], texBySlot[2]);
             Assert.Equal(captured.SceneInputs[instance.ObjectId].TextureIndices[2], texBySlot[3]);
-            Assert.Contains(draw.BufferBindings!, static buf => buf.Kind == D3D12PluginBufferKind.MikkTangentCorners);
+            Assert.Equal(0, draw.SourceTangentUvChannel);
         }
         Assert.Throws<ArgumentException>(() => D3D12ViewRenderingStyles.Resolve(modernScene,
             TestStylePlugins.AllPresetCatalog, captured.RenderingStyles, pluginBindings: mappings, styleCatalog: TestStylePlugins.AllViewCatalog));

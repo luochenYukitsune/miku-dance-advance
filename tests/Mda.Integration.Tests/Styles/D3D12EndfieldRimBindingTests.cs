@@ -48,7 +48,7 @@ public sealed class D3D12EndfieldRimBindingTests
         Assert.False(T8dTestHelpers.ValidateEndfield([Binding.ToBinding(),T8dTestHelpers.EndfieldFaceSdf()],StyleMaterialRole.Hair).IsValid);
         Assert.Throws<ArgumentException>(()=>new D3D12CharacterMaterialStyle(D3D12CharacterMaterialRole.Hair,
             PmxMaterialTreatment:new(HairHighlightStrength:.2f),
-            PluginDraw:D3D12StylePluginAdapter.ToD3D12DrawData(T8dTestHelpers.BuildEndfieldDrawData([Binding.ToBinding()],StyleMaterialRole.Hair)! with {TreatmentOverride=new(HairHighlightStrength:.2f)})).Validate());
+            PluginDraw:D3D12StylePluginAdapter.ToSurfaceDraw(T8dTestHelpers.BuildEndfieldDrawData([Binding.ToBinding()],StyleMaterialRole.Hair)! with {TreatmentOverride=new(HairHighlightStrength:.2f)})).Validate());
     }
 
     [Fact]
@@ -89,6 +89,8 @@ public sealed class D3D12EndfieldRimBindingTests
             EdgeStrength=-32,RangeStrength=-32,RadialStrength=32,DirectionRadians=-65536};
         Assert.True(T8dTestHelpers.ValidateEndfield(value.ToBinding()).IsValid);
         var vecs=T8dTestHelpers.ReadCbvVectors(T8dTestHelpers.BuildEndfieldDrawData([value.ToBinding()])!);
-        Assert.Equal(-32,vecs[2].Y);Assert.Equal(16,vecs[0].Z);
+        Assert.Equal(-32, vecs[6].Y);
+        Assert.Equal(16f, value.ToBinding().VectorValues!["baseColor"][2]);
+        Assert.Equal(1f, vecs[4].Z);
     }
 }

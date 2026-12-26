@@ -72,7 +72,7 @@ public sealed class EndfieldBaseImageViewPmaTests
             var draw = result.SurfaceStyles.CharacterMaterials[obj.MaterialStart].PluginDraw;
             Assert.NotNull(draw);
             Assert.Equal("matcap-palette-base", draw.ShaderModuleId);
-            var texBySlot = draw.TextureBindings!.ToDictionary(static t => t.SlotIndex, static t => t.SceneTextureIndex);
+            var texBySlot = T8dTestHelpers.EndfieldTextures(draw);
             var mapped = capture.SceneInputs[obj.ObjectId].TextureIndices;
             Assert.Equal(mapped[1], texBySlot[6]);
             Assert.Equal(mapped[4], texBySlot[7]);
@@ -400,7 +400,7 @@ public sealed class EndfieldBaseImageViewPmaTests
                     capture.RenderingStyles, mapped.CharacterMaterials, mapped.PluginBindings,
                     sceneInputs: capture.SceneInputs, styleCatalog: TestStylePlugins.AllViewCatalog);
                 var draw = Assert.Single(result.SurfaceStyles.CharacterMaterials).PluginDraw!;
-                var texBySlot = draw.TextureBindings!.ToDictionary(static t => t.SlotIndex, static t => t.SceneTextureIndex);
+                var texBySlot = T8dTestHelpers.EndfieldTextures(draw);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 5], texBySlot[4]);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 7], texBySlot[5]);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 1], texBySlot[6]);

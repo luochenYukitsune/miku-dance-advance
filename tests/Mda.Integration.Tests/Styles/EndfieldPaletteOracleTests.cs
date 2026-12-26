@@ -139,12 +139,15 @@ public sealed class EndfieldPaletteOracleTests
         };
         Assert.True(T8dTestHelpers.ValidateEndfield([matcap, texture.ToBinding()]).IsValid);
         var inactiveDraw = T8dTestHelpers.BuildEndfieldDrawData([matcap, texture.ToBinding()])!;
-        Assert.DoesNotContain(inactiveDraw.TextureBindings!, static t => t.SlotIndex is 4 or 5);
+        var inactive = T8dTestHelpers.ReadCbvVectors(inactiveDraw)[1];
+        Assert.Equal(-1f, inactive.X);
+        Assert.Equal(-1f, inactive.Y);
 
         var active = texture with { EmissionStrength = .5f, LightInfluence = 2 };
         var activeDraw = T8dTestHelpers.BuildEndfieldDrawData([matcap, active.ToBinding()])!;
-        Assert.Contains(activeDraw.TextureBindings!, static t => t.SlotIndex == 4 && t.SceneTextureIndex == 2);
-        Assert.Contains(activeDraw.TextureBindings!, static t => t.SlotIndex == 5 && t.SceneTextureIndex == 3);
+        var slots = T8dTestHelpers.ReadCbvVectors(activeDraw)[1];
+        Assert.Contains(activeDraw.TextureBindings!, t => t.SlotIndex == slots.X && t.SceneTextureIndex == 2);
+        Assert.Contains(activeDraw.TextureBindings!, t => t.SlotIndex == slots.Y && t.SceneTextureIndex == 3);
 
         var tex = new SceneTexture("tex", 1, 1, [64, 96, 128, 255]);
         SceneVertex[] verts = [new(new(-1,-1,0), Vector3.UnitZ, Vector2.Zero), new(new(1,-1,0), Vector3.UnitZ, Vector2.UnitX), new(new(0,1,0), Vector3.UnitZ, Vector2.UnitY)];

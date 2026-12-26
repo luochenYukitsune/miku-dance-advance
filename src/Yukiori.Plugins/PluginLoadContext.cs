@@ -45,7 +45,7 @@ internal sealed class PluginLoadContext : AssemblyLoadContext
         if (_sharedAssemblies.TryGetValue(simpleName, out var shared))
         {
             var definition = shared.GetName();
-            if (assemblyName.Version != definition.Version ||
+            if (!PluginPackage.AcceptsVersion(definition, assemblyName.Version) ||
                 !string.Equals(assemblyName.CultureName ?? "", definition.CultureName ?? "", StringComparison.OrdinalIgnoreCase) ||
                 !(assemblyName.GetPublicKeyToken() ?? []).SequenceEqual(definition.GetPublicKeyToken() ?? []))
                 throw new FileLoadException($"Plugin contract assembly '{simpleName}' has an incompatible identity.");

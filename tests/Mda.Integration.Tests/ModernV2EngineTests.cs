@@ -546,7 +546,7 @@ public sealed class ModernV2EngineGpuTests
                     ssao: new ScreenSpaceAoOptions(Enabled: true, Strength: 0.5f, Radius: 1.0f));
 
                 Assert.True(result.Stats.Active);
-                Assert.False(result.Stats.UsedV1Fallback);
+                Assert.Null(result.Stats.FallbackReason);
                 Assert.True(result.Stats.PcsmActive);
                 Assert.True(result.Stats.CsmCascadeCount >= 2);
                 Assert.True(result.Stats.HairDepthPrePassActive);
@@ -690,7 +690,7 @@ public sealed class ModernV2EngineGpuTests
         Assert.Contains(rendered.Rgba, static b => b != 0);
         Assert.NotNull(renderer.ModernV2Statistics);
         Assert.True(renderer.ModernV2Statistics!.Active);
-        Assert.False(renderer.ModernV2Statistics.UsedV1Fallback);
+        Assert.Null(renderer.ModernV2Statistics.FallbackReason);
         Assert.True(renderer.ModernV2Statistics.RenderGraph!.AliasingSavingsBytes > 0UL);
         Assert.Empty(renderer.LastDebugMessages);
 

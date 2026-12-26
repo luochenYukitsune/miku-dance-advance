@@ -29,8 +29,8 @@ public sealed class EndfieldLiveMaterialBindingTests
         var drawUniform = T8dTestHelpers.BuildEndfieldDrawData([matcap, (palette with { ReceivedLightInputMode = T8dTestHelpers.ModeUniform }).ToBinding()])!;
         var vecsRd = T8dTestHelpers.ReadCbvVectors(drawRd);
         var vecsUniform = T8dTestHelpers.ReadCbvVectors(drawUniform);
-        Assert.Equal(2f, vecsRd[^1].X);
-        Assert.Equal(0f, vecsUniform[^1].X);
+        Assert.Equal(2f, vecsRd[16].X);
+        Assert.Equal(0f, vecsUniform[16].X);
         Assert.False(drawRd.ConstantBufferData.Span.SequenceEqual(drawUniform.ConstantBufferData.Span));
         Assert.Equal(vecsRd.Length, T8dTestHelpers.ReadCbvVectors(drawRdOtherRgb).Length);
     }
@@ -40,14 +40,14 @@ public sealed class EndfieldLiveMaterialBindingTests
     {
         var old = T8dTestHelpers.EndfieldMatcap(0, 1, 2, T8dTestHelpers.EncodingLinearRgb, 0, new(.2f), Vector3.One);
         var oldCbv = T8dTestHelpers.ReadCbvVectors(T8dTestHelpers.BuildEndfieldDrawData([old])!);
-        Assert.Equal(0f, oldCbv[4].X);
+        Assert.Equal(0f, oldCbv[11].X);
 
         var range = new EndfieldHighlightRangeSpec(.2f, .4f, new(Vector3.UnitZ));
         var next = T8dTestHelpers.EndfieldMatcap(0, 1, 2, T8dTestHelpers.EncodingLinearRgb, 0, new(.2f), Vector3.One, highlightRange: range);
         Assert.True(T8dTestHelpers.ValidateEndfield(next).IsValid);
 
         var nextCbv = T8dTestHelpers.ReadCbvVectors(T8dTestHelpers.BuildEndfieldDrawData([next])!);
-        Assert.Equal(1f, nextCbv[4].X);
+        Assert.Equal(1f, nextCbv[11].X);
         Assert.False(oldCbv.SequenceEqual(nextCbv));
 
         var standalone = new[] { old, range.ToBinding() };

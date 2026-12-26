@@ -11,7 +11,7 @@ namespace Yukiori.Rendering.D3D12.ModernV2;
 
 /// <summary>Hardware and toolchain capability probe for the Modern V2 D3D12 pipeline.
 /// Requires Shader Model 6.0+, ResourceBindingTier >= Tier2 (unbounded SRV tables for RTX 20-series+ / Tier 2+ GPUs),
-/// Root Signature 1.1, and an available DXC compiler. Falls back cleanly to V1 Forward when unsupported.</summary>
+/// Root Signature 1.1, and an available DXC compiler. Unsupported adapters report a diagnostic before rendering.</summary>
 public sealed record ModernV2CapabilityReport(
     bool Supported,
     int ShaderModelNumber,
@@ -86,7 +86,7 @@ internal static class ModernV2Capabilities
 
         string? reason = null;
         if (!dxcAvailable)
-            reason = "DXC compiler is unavailable; falling back to V1 Forward pipeline.";
+            reason = "Modern V2 requires DXC. The compiler is unavailable.";
         else if (sm < 60)
             reason = $"Adapter supports Shader Model {sm / 10}.{sm % 10}; Modern V2 requires Shader Model 6.0+.";
         else if (bindingTier < ResourceBindingTier.Tier2)

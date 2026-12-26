@@ -36,7 +36,7 @@ public sealed class ContractAssemblyNeutralityTests
     public void Contracts_assembly_is_v3_and_references_only_bcl_and_system_numerics()
     {
         var assembly = typeof(IMdaPlugin).Assembly;
-        Assert.Equal(new Version(3, 0, 0, 0), assembly.GetName().Version);
+        Assert.Equal(new Version(4, 0, 0, 0), assembly.GetName().Version);
 
         var references = assembly.GetReferencedAssemblies();
         Assert.NotEmpty(references);
@@ -89,7 +89,7 @@ public sealed class ContractAssemblyNeutralityTests
     }
 
     [Fact]
-    public void Declarative_ui_hierarchy_and_style_shader_hooks_expose_api2_surface()
+    public void Declarative_ui_and_modern_style_contract_expose_only_supported_shader_abi()
     {
         var uiNodeTypes = typeof(PluginUiNode).Assembly
             .GetExportedTypes()
@@ -97,10 +97,12 @@ public sealed class ContractAssemblyNeutralityTests
             .ToArray();
         Assert.Equal(19, uiNodeTypes.Length);
 
-        Assert.Equal(1 << 13, (int)StyleShaderHookMask.VertexDeform);
-        Assert.Equal(1 << 14, (int)StyleShaderHookMask.VertexCustomData);
-        Assert.Equal(1 << 15, (int)StyleShaderHookMask.OutlineVertex);
-        Assert.Equal(1 << 16, (int)StyleShaderHookMask.OutlineColor);
+        Assert.Equal(2, (int)Assert.Single(Enum.GetValues<StyleShaderAbiVersion>()));
+        Assert.Equal(1 << 7, (int)StyleV2SurfaceFeatures.CustomOutlineColor);
+        Assert.Equal(1 << 8, (int)StyleV2SurfaceFeatures.CustomOutlineWidth);
+        Assert.Equal(1 << 11, (int)StyleV2SurfaceFeatures.PreserveV2AmbientFeedback);
+        Assert.DoesNotContain(typeof(IMdaPlugin).Assembly.GetExportedTypes(),
+            type => type.Name is "StyleShaderModule" or "StyleShaderHookMask" or "StyleDrawData" or "StyleGeometryRequirements");
 
         // BigInteger is in System.Numerics and matches ExportFrameProcessorContext rational timing.
         Assert.Equal(typeof(BigInteger), typeof(ExportFrameProcessorContext).GetProperty(nameof(ExportFrameProcessorContext.PresentationTimeNumerator))!.PropertyType);

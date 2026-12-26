@@ -22,7 +22,7 @@ public sealed class D3D12EndfieldHairBindingTests
     {
         var binding = T8dTestHelpers.EndfieldHair(0, new(.3f, .2f, .1f));
         Assert.True(T8dTestHelpers.ValidateEndfield(binding, StyleMaterialRole.Hair, 1).IsValid);
-        Assert.Equal(0, T8dTestHelpers.ReadCbvVectors(T8dTestHelpers.BuildEndfieldDrawData([binding], StyleMaterialRole.Hair)!)[0].W);
+        Assert.Equal(0, T8dTestHelpers.ReadCbvVectors(T8dTestHelpers.BuildEndfieldDrawData([binding], StyleMaterialRole.Hair)!)[3].W);
         var map = Map(binding); map.Validate(Frame());
         Assert.Equal("hair", map.CharacterMaterials[0].PluginDraw?.ShaderModuleId);
         Assert.Equal(1, map.EffectiveNormalShadeStrength(0));
@@ -33,7 +33,7 @@ public sealed class D3D12EndfieldHairBindingTests
         Assert.False(T8dTestHelpers.ValidateEndfield(T8dTestHelpers.EndfieldHair(1, new(.3f, .2f, .1f)), StyleMaterialRole.Hair, 1).IsValid);
         Assert.Throws<NotSupportedException>(() => new D3D12SurfaceStyleMap(["mmd"], [map.CharacterMaterials[0]], TestStylePlugins.AllPresetCatalog).Validate(Frame()));
         foreach (var family in new[] { "star-rail", "wuthering-waves" })
-            Assert.NotEqual("hair", TestStylePlugins.GetStyle(family).BuildMaterialDrawData(
+            Assert.NotEqual("hair", TestStylePlugins.GetStyle(family).BuildSurfaceDraw(
                 new(Guid.Empty, 0, null, StyleMaterialRole.Hair, [binding], Vector4.One, Vector3.Zero, 1, Vector3.Zero, -1, -1, 0, -1, -1, false, -Vector3.UnitZ, Vector3.Zero, new(0, 0, -5), null, null, new()))?.ShaderModuleId);
         // An explicit zero stream is authored data, not an absent stream.
         map.Validate(Frame(seed: Vector3.Zero));
@@ -59,7 +59,7 @@ public sealed class D3D12EndfieldHairBindingTests
         Assert.False(T8dTestHelpers.ValidateEndfield([binding, T8dTestHelpers.EndfieldFaceSdf()], StyleMaterialRole.Hair).IsValid);
         Assert.Throws<ArgumentException>(() => new D3D12CharacterMaterialStyle(D3D12CharacterMaterialRole.Hair,
             PmxMaterialTreatment: new(HairHighlightStrength: 0.2f),
-            PluginDraw: D3D12StylePluginAdapter.ToD3D12DrawData(T8dTestHelpers.BuildEndfieldDrawData([binding], StyleMaterialRole.Hair)! with { TreatmentOverride = new(HairHighlightStrength: 0.2f) })).Validate());
+            PluginDraw: D3D12StylePluginAdapter.ToSurfaceDraw(T8dTestHelpers.BuildEndfieldDrawData([binding], StyleMaterialRole.Hair)! with { TreatmentOverride = new(HairHighlightStrength: 0.2f) })).Validate());
         var hairMap = Map(binding);
         Assert.Equal("hair", hairMap.CharacterMaterials[0].PluginDraw?.ShaderModuleId);
         Assert.Null(new D3D12CharacterMaterialStyle().PluginDraw);
@@ -86,9 +86,10 @@ public sealed class D3D12EndfieldHairBindingTests
         {
             var binding = T8dTestHelpers.EndfieldHair(0, new(0, 1, 16), value);
             Assert.True(T8dTestHelpers.ValidateEndfield(binding, StyleMaterialRole.Hair, 1).IsValid);
-            var vec = T8dTestHelpers.ReadCbvVectors(T8dTestHelpers.BuildEndfieldDrawData([binding], StyleMaterialRole.Hair)!)[0];
+            var vec = T8dTestHelpers.ReadCbvVectors(T8dTestHelpers.BuildEndfieldDrawData([binding], StyleMaterialRole.Hair)!)[3];
             Assert.Equal(value, vec.W);
-            Assert.Equal(16, vec.Z);
+            Assert.Equal(16f, binding.VectorValues!["paletteColor"][2]);
+            Assert.Equal(1f, vec.Z); // V2 converts saturated sRGB to linear.
         }
     }
 

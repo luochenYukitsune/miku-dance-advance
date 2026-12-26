@@ -478,13 +478,10 @@ public sealed class ModernV2CoreTests
     }
 
     [Fact]
-    public void PluginContractsV2AbiPreservesV1DefaultsAndSupportsModularHlsliModules()
+    public void PluginContractsExposeOnlyV2AndSupportModularHlsliModules()
     {
-        Assert.Equal(1, (int)StyleShaderAbiVersion.V1);
+        Assert.False(Enum.IsDefined((StyleShaderAbiVersion)1));
         Assert.Equal(2, (int)StyleShaderAbiVersion.V2);
-
-        var legacyModule = new StyleShaderModule("legacy-body", "float4 fn() { return 1; }");
-        Assert.Equal(StyleShaderAbiVersion.V1, legacyModule.AbiVersion);
 
         var v2Style = new SampleV2StyleDefinition();
         Assert.Equal(StyleShaderAbiVersion.V2, v2Style.SupportedShaderAbi);

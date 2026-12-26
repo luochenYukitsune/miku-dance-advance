@@ -102,7 +102,7 @@ public sealed class StarMcBodyViewProfileTests
             Assert.Equal(capture.SceneInputs[obj.ObjectId].TextureIndices[1], draw.TextureBindings[1].SceneTextureIndex);
             Assert.Equal(capture.SceneInputs[obj.ObjectId].TextureIndices[2], draw.TextureBindings[2].SceneTextureIndex);
             Assert.Equal(capture.SceneInputs[obj.ObjectId].TextureIndices[3], draw.TextureBindings[3].SceneTextureIndex);
-            Assert.Contains(draw.BufferBindings!, buf => buf.Kind == D3D12PluginBufferKind.MikkTangentCorners);
+            Assert.Equal(0, draw.SourceTangentUvChannel);
         }
         Assert.Throws<ArgumentException>(() => D3D12ViewRenderingStyles.Resolve(scene, TestStylePlugins.AllPresetCatalog,
             capture.RenderingStyles, pluginBindings: maps, styleCatalog: TestStylePlugins.AllViewCatalog));

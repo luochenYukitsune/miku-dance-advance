@@ -77,12 +77,12 @@ public sealed class EndfieldPaletteViewPmaTests
             var draw = result.SurfaceStyles.CharacterMaterials[obj.MaterialStart].PluginDraw;
             Assert.NotNull(draw);
             Assert.Equal("matcap-palette", draw.ShaderModuleId);
-            var texBySlot = draw.TextureBindings!.ToDictionary(static t => t.SlotIndex, static t => t.SceneTextureIndex);
+            var texBySlot = T8dTestHelpers.EndfieldTextures(draw);
             var images = capture.SceneInputs[obj.ObjectId].TextureIndices;
             Assert.Equal(images[0], texBySlot[1]);
             Assert.Equal(images[2], texBySlot[2]);
             Assert.Equal(images[3], texBySlot[3]);
-            Assert.Contains(draw.BufferBindings!, static buf => buf.Kind == D3D12PluginBufferKind.MikkTangentCorners && buf.DataKey == "uv0");
+            Assert.Equal(0, draw.SourceTangentUvChannel);
         }
         // Identical parent images are deduplicated, but object-specific palette images retain separate slots.
         Assert.Equal(capture.SceneInputs[a.Id].TextureIndices[0], capture.SceneInputs[b.Id].TextureIndices[0]);
@@ -419,7 +419,7 @@ public sealed class EndfieldPaletteViewPmaTests
                     capture.RenderingStyles, mapped.CharacterMaterials, mapped.PluginBindings,
                     sceneInputs: capture.SceneInputs, styleCatalog: TestStylePlugins.AllViewCatalog);
                 var draw = Assert.Single(result.SurfaceStyles.CharacterMaterials).PluginDraw!;
-                var texBySlot = draw.TextureBindings!.ToDictionary(static t => t.SlotIndex, static t => t.SceneTextureIndex);
+                var texBySlot = T8dTestHelpers.EndfieldTextures(draw);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 5], texBySlot[4]);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 7], texBySlot[5]);
                 Assert.Equal(expected, await Capture(loaded.Session, mapped));

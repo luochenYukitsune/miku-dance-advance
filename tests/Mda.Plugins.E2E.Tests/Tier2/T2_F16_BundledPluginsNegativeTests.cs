@@ -575,11 +575,11 @@ public sealed class T2_F16_BundledPluginsNegativeTests
             "wuthering-waves", "global",
             NumberValues: new Dictionary<string, double>(StringComparer.Ordinal) { ["brightness"] = 1.6 });
 
-        var draw = style.BuildMaterialDrawData(new StyleDrawContext(
+        var draw = Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(style).BuildV2MaterialDrawData(new StyleDrawContext(
             Guid.Empty, 0, "body", StyleMaterialRole.Body, [bodyBinding],
             Vector4.One, Vector3.Zero, 1f, Vector3.Zero, 0, -1, 0, -1, -1, false,
             -Vector3.UnitZ, Vector3.One, new Vector3(0f, 0f, -5f),
-            null, null, style.DefaultFaceEye, StyleGlobalParameters: globals));
+            null, null, style.DefaultFaceEye, StyleGlobalParameters: globals), StyleV2SemanticRole.Body);
         Assert.NotNull(draw);
         Assert.Equal("body", draw!.ShaderModuleId);
     }
@@ -894,10 +894,10 @@ public sealed class T2_F16_StylePluginGpuNegativeTests
     {
         var ww = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.wuthering-waves", "wuthering-waves");
         var emptyGlobals = new StyleMaterialBindingData("wuthering-waves", "global");
-        Assert.Null(ww.BuildMaterialDrawData(new StyleDrawContext(
+        Assert.Null(Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(ww).BuildV2MaterialDrawData(new StyleDrawContext(
             Guid.Empty, 0, "body", StyleMaterialRole.Body, [],
             Vector4.One, Vector3.Zero, 1f, Vector3.Zero, -1, -1, 0, -1, -1, false,
-            -Vector3.UnitZ, Vector3.One, new Vector3(0, 0, -5), null, null, ww.DefaultFaceEye, StyleGlobalParameters: emptyGlobals)));
+            -Vector3.UnitZ, Vector3.One, new Vector3(0, 0, -5), null, null, ww.DefaultFaceEye, StyleGlobalParameters: emptyGlobals), StyleV2SemanticRole.Body)!.StylizedShadingOverride);
 
         var extremeGlobals = new StyleMaterialBindingData(
             "wuthering-waves", "global",
@@ -907,10 +907,10 @@ public sealed class T2_F16_StylePluginGpuNegativeTests
                 ["saturation"] = 50.0,
                 ["contrast"] = 5.0
             });
-        var draw = ww.BuildMaterialDrawData(new StyleDrawContext(
+        var draw = Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(ww).BuildV2MaterialDrawData(new StyleDrawContext(
             Guid.Empty, 0, "body", StyleMaterialRole.Body, [],
             Vector4.One, Vector3.Zero, 1f, Vector3.Zero, -1, -1, 0, -1, -1, false,
-            -Vector3.UnitZ, Vector3.One, new Vector3(0, 0, -5), null, null, ww.DefaultFaceEye, StyleGlobalParameters: extremeGlobals));
+            -Vector3.UnitZ, Vector3.One, new Vector3(0, 0, -5), null, null, ww.DefaultFaceEye, StyleGlobalParameters: extremeGlobals), StyleV2SemanticRole.Body);
         Assert.NotNull(draw?.StylizedShadingOverride);
         Assert.InRange(draw!.StylizedShadingOverride!.Brightness, 0f, 3f);
         Assert.InRange(draw.StylizedShadingOverride.Saturation, 0f, 3f);
@@ -1119,10 +1119,10 @@ public sealed class T2_F16_StylePluginGpuNegativeTests
     {
         var ef = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.endfield", "endfield");
         var emptyGlobals = new StyleMaterialBindingData("endfield", "global");
-        Assert.Null(ef.BuildMaterialDrawData(new StyleDrawContext(
+        Assert.Null(Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(ef).BuildV2MaterialDrawData(new StyleDrawContext(
             Guid.Empty, 0, "body", StyleMaterialRole.Body, [],
             Vector4.One, Vector3.Zero, 1f, Vector3.Zero, -1, -1, 0, -1, -1, false,
-            -Vector3.UnitZ, Vector3.One, new Vector3(0, 0, -5), null, null, ef.DefaultFaceEye, StyleGlobalParameters: emptyGlobals)));
+            -Vector3.UnitZ, Vector3.One, new Vector3(0, 0, -5), null, null, ef.DefaultFaceEye, StyleGlobalParameters: emptyGlobals), StyleV2SemanticRole.Body)!.StylizedShadingOverride);
 
         var extremeGlobals = new StyleMaterialBindingData(
             "endfield", "global",
@@ -1133,10 +1133,10 @@ public sealed class T2_F16_StylePluginGpuNegativeTests
                 ["rimStrength"] = 99.0,
                 ["shadowStrength"] = 99.0
             });
-        var draw = ef.BuildMaterialDrawData(new StyleDrawContext(
+        var draw = Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(ef).BuildV2MaterialDrawData(new StyleDrawContext(
             Guid.Empty, 0, "body", StyleMaterialRole.Body, [],
             Vector4.One, Vector3.Zero, 1f, Vector3.Zero, -1, -1, 0, -1, -1, false,
-            -Vector3.UnitZ, Vector3.One, new Vector3(0, 0, -5), null, null, ef.DefaultFaceEye, StyleGlobalParameters: extremeGlobals));
+            -Vector3.UnitZ, Vector3.One, new Vector3(0, 0, -5), null, null, ef.DefaultFaceEye, StyleGlobalParameters: extremeGlobals), StyleV2SemanticRole.Body);
         Assert.NotNull(draw?.StylizedShadingOverride);
         var clamped = draw!.StylizedShadingOverride!;
         Assert.Equal(0.5f, clamped.Brightness);

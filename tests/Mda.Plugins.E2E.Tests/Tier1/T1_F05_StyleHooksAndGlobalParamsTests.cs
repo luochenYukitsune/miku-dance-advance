@@ -116,12 +116,6 @@ public sealed class T1_F05_StyleHooksAndGlobalParamsTests
             new StyleParameterDescriptor("shadowTint", LocalizedText.From("Shadow Tint"), StyleParameterKind.Color3, DefaultVector: [0.9f, 0.8f, 0.9f])
         ];
 
-        public override IReadOnlyList<StyleShaderModule> GetShaderModules()
-            => [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
-
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("default");
-
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules()
         {
             var list = new List<StyleV2ShaderModule>

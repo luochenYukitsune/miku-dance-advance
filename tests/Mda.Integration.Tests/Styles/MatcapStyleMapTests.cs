@@ -51,7 +51,7 @@ public sealed class MatcapStyleMapTests
         var frame = Frame(); var binding = Binding(); var map = Map(binding, frame: frame);
         map.Validate(frame);
         Assert.Equal("matcap", map.CharacterMaterials[0].PluginDraw?.ShaderModuleId);
-        Assert.Contains(map.CharacterMaterials[0].PluginDraw!.BufferBindings!, static b => b.Kind == D3D12PluginBufferKind.MikkTangentCorners);
+        Assert.Equal(0, map.CharacterMaterials[0].PluginDraw!.SourceTangentUvChannel);
         Assert.Equal(frame.Surface.Snapshot.Materials[0].IndexCount, D3D12TangentCornerGeometry.Build(frame.Surface.Snapshot, 0, 0).Corners.Length);
         Assert.Throws<NotSupportedException>(() => new D3D12SurfaceStyleMap(["mmd"], [map.CharacterMaterials[0]], TestStylePlugins.AllPresetCatalog).Validate(frame));
         foreach (var family in new[] { "star-rail", "wuthering-waves" })
@@ -60,7 +60,7 @@ public sealed class MatcapStyleMapTests
             Assert.Throws<ArgumentOutOfRangeException>(() => Map(bad, frame: frame).Validate(frame));
         Assert.Throws<ArgumentException>(() => Map(Binding(uvChannel: 1), frame: frame).Validate(frame));
         Assert.Null(Map(null, frame: frame).CharacterMaterials[0].PluginDraw);
-        Assert.Equal("default", Map(null, frame: frame).ResolveShaderModule(0)?.ModuleId);
+        Assert.Contains(":default:", Map(null, frame: frame).ResolveSurface(0)!.ModuleId);
     }
 
     [Fact]

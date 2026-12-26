@@ -157,44 +157,6 @@ public static class StyleResourceLimits
     public const int MaxConstantBufferBytes = 4096;
 }
 
-/// <summary>Shader extension points and integration flags declared by a style module.</summary>
-[Flags]
-public enum StyleShaderHookMask
-{
-    None = 0,
-    LightResponse = 1 << 0,
-    PaletteFactor = 1 << 1,
-    Specular = 1 << 2,
-    AlbedoTransform = 1 << 3,
-    PrimarySurfacePost = 1 << 4,
-    FinalEntryPre = 1 << 5,
-    FinalEntryPost = 1 << 6,
-    AllowStylizedShadingWrapper = 1 << 7,
-    DisableStylizedSphereMaps = 1 << 8,
-    HasStyleShaderCode = 1 << 9,
-    RequiresOutlineColorScale = 1 << 10,
-    RequiresSkinShadeBlend = 1 << 11,
-    PreserveDirectLightPalette = 1 << 12,
-    VertexDeform = 1 << 13,
-    VertexCustomData = 1 << 14,
-    OutlineVertex = 1 << 15,
-    OutlineColor = 1 << 16
-}
-
-/// <summary>Additional per-vertex or per-primitive geometry inputs required by a style shader module.</summary>
-[Flags]
-public enum StyleGeometryRequirements
-{
-    None = 0,
-    SubTextureUv = 1 << 0,
-    FrontFace = 1 << 1,
-    PrimitiveId = 1 << 2,
-    MikkTangentCorners = 1 << 3,
-    RawRadialSeeds = 1 << 4,
-    ModelSpacePosition = 1 << 5,
-    ModelSpaceNormal = 1 << 6
-}
-
 public enum StyleTextureEncoding
 {
     Linear = 0,
@@ -249,20 +211,6 @@ public sealed record StyleBufferBinding(
     int ElementStrideBytes = 0,
     int ElementCount = 0,
     ReadOnlyMemory<byte> Data = default);
-
-/// <summary>GPU-neutral HLSL shader snippet and compilation metadata exposed by a rendering style.</summary>
-public sealed record StyleShaderModule(
-    string ModuleId,
-    string? HlslSource,
-    StyleShaderHookMask Hooks = StyleShaderHookMask.AllowStylizedShadingWrapper,
-    StyleGeometryRequirements GeometryRequirements = StyleGeometryRequirements.None,
-    IReadOnlyDictionary<string, string>? Defines = null,
-    string? CacheKeySuffix = null,
-    bool DisableStylizedSphereMaps = false)
-{
-    /// <summary>Shader ABI version targeted by this module. Defaults to <see cref="StyleShaderAbiVersion.V1"/> for legacy plugins.</summary>
-    public StyleShaderAbiVersion AbiVersion { get; init; } = StyleShaderAbiVersion.V1;
-}
 
 /// <summary>
 /// Builds a little-endian byte payload obeying HLSL <c>cbuffer</c> 16-byte register packing rules
@@ -608,19 +556,6 @@ public sealed record StyleDrawContext(
     StyleMaterialBindingData? StyleGlobalParameters = null,
     StyleToonResponseDefaults? CustomToonResponse = null);
 
-public sealed record StyleDrawData(
-    string ShaderModuleId,
-    ReadOnlyMemory<byte> ConstantBufferData = default,
-    IReadOnlyList<StyleTextureBinding>? TextureBindings = null,
-    IReadOnlyList<StyleBufferBinding>? BufferBindings = null,
-    StyleStylizedShadingParameters? StylizedShadingOverride = null,
-    StyleMaterialTreatmentParameters? TreatmentOverride = null,
-    StyleFaceEyeDefaults? FaceEyeOverride = null,
-    StyleShaderHookMask? HookMaskOverride = null,
-    bool? DisableStylizedSphereMaps = null,
-    Vector4? ExtraSurfaceParams = null,
-    bool? PreserveDirectLightPalette = null);
-
 /// <summary>Extension entry point registered by plugins declaring <see cref="PluginCapabilities.RenderingStyles"/>.</summary>
 public interface IRenderingStyleProvider
 {
@@ -644,13 +579,11 @@ public interface IRenderingStyleDefinition
     IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes { get; }
     IReadOnlyList<StyleParameterDescriptor> StyleParameters { get; }
 
-    IReadOnlyList<StyleShaderModule> GetShaderModules();
     StyleMaterialClassification ClassifyMaterial(StyleMaterialInspectionContext context);
     StyleValidationResult ValidateMaterial(StyleMaterialValidationContext context);
     IReadOnlyList<StyleSceneTextureRequest> GetSceneTextureRequests(StyleMaterialBindingContext context);
     bool RequiresSourceGeometry(StyleMaterialBindingContext context);
     StyleBoneTransformRequest? GetBoneTransformRequest(StyleMaterialBindingContext context);
-    StyleDrawData? BuildMaterialDrawData(StyleDrawContext context);
 }
 
 /// <summary>Base implementation of <see cref="IRenderingStyleDefinition"/> with sensible defaults and JP/CN/EN role guessing.</summary>
@@ -696,8 +629,6 @@ public abstract class RenderingStyleDefinitionBase : IRenderingStyleDefinition
     public virtual IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes => Array.Empty<StyleMaterialModeDescriptor>();
     public virtual IReadOnlyList<StyleParameterDescriptor> StyleParameters => Array.Empty<StyleParameterDescriptor>();
 
-    public virtual IReadOnlyList<StyleShaderModule> GetShaderModules() => Array.Empty<StyleShaderModule>();
-
     public virtual StyleMaterialClassification ClassifyMaterial(StyleMaterialInspectionContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -723,12 +654,6 @@ public abstract class RenderingStyleDefinitionBase : IRenderingStyleDefinition
     }
 
     public virtual StyleBoneTransformRequest? GetBoneTransformRequest(StyleMaterialBindingContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        return null;
-    }
-
-    public virtual StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         return null;

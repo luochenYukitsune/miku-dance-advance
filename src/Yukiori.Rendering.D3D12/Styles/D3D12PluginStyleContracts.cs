@@ -4,59 +4,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-using System.Buffers.Binary;
 using System.Collections.ObjectModel;
-using System.Numerics;
-using System.Security.Cryptography;
-using System.Text;
 using Yukiori.Core;
 
 namespace Yukiori.Rendering.D3D12;
 
-/// <summary>Fixed universal resource limits for plugin surface shaders using space2 bindings.</summary>
+/// <summary>Limits for material resources during scene preparation.</summary>
 public static class D3D12PluginResourceLimits
 {
     public const int MaxTextureSlots = 12;
     public const int MaxStructuredBufferSlots = 4;
     public const int MaxConstantBufferBytes = 4096;
-}
-
-/// <summary>Well-defined HLSL hook points and behavioral flags declared by a plugin shader module.</summary>
-[Flags]
-public enum D3D12StyleShaderHookMask
-{
-    None = 0,
-    LightResponse = 1 << 0,
-    PaletteFactor = 1 << 1,
-    Specular = 1 << 2,
-    AlbedoTransform = 1 << 3,
-    PrimarySurfacePost = 1 << 4,
-    FinalEntryPre = 1 << 5,
-    FinalEntryPost = 1 << 6,
-    AllowStylizedShadingWrapper = 1 << 7,
-    DisableStylizedSphereMaps = 1 << 8,
-    HasStyleShaderCode = 1 << 9,
-    RequiresOutlineColorScale = 1 << 10,
-    RequiresSkinShadeBlend = 1 << 11,
-    PreserveDirectLightPalette = 1 << 12,
-    VertexDeform = 1 << 13,
-    VertexCustomData = 1 << 14,
-    OutlineVertex = 1 << 15,
-    OutlineColor = 1 << 16,
-}
-
-/// <summary>Optional vertex/pixel geometry streams and system-value inputs requested by a plugin shader.</summary>
-[Flags]
-public enum D3D12StyleGeometryRequirements
-{
-    None = 0,
-    SubTextureUv = 1 << 0,
-    FrontFace = 1 << 1,
-    PrimitiveId = 1 << 2,
-    MikkTangentCorners = 1 << 3,
-    RawRadialSeeds = 1 << 4,
-    ModelSpacePosition = 1 << 5,
-    ModelSpaceNormal = 1 << 6,
 }
 
 public enum D3D12PluginTextureEncoding
@@ -273,99 +231,6 @@ public sealed record D3D12PluginBufferBinding
             && a.Data.Span.SequenceEqual(b.Data.Span);
 }
 
-public sealed record D3D12PluginShaderModule(
-    string ModuleId,
-    string? HlslSource,
-    D3D12StyleShaderHookMask Hooks = D3D12StyleShaderHookMask.AllowStylizedShadingWrapper,
-    D3D12StyleGeometryRequirements GeometryRequirements = D3D12StyleGeometryRequirements.None,
-    IReadOnlyDictionary<string, string>? Defines = null,
-    string? CacheKeySuffix = null,
-    bool DisableStylizedSphereMaps = false,
-    string? ContentHash = null)
-{
-    private string? computedHash;
-
-    internal D3D12StyleShaderHookMask EffectiveHooks
-    {
-        get
-        {
-            var mask = Hooks;
-            if (DisableStylizedSphereMaps)
-                mask |= D3D12StyleShaderHookMask.DisableStylizedSphereMaps;
-            if (!string.IsNullOrWhiteSpace(HlslSource))
-                mask |= D3D12StyleShaderHookMask.HasStyleShaderCode;
-            return mask;
-        }
-    }
-
-    internal string EffectiveContentHash => !string.IsNullOrEmpty(ContentHash) ? ContentHash : (computedHash ??= ComputeContentHash());
-
-    public void Validate()
-    {
-        D3D12StylePresetDefinition.ValidateIdentifier(ModuleId, nameof(ModuleId));
-        var hooks = EffectiveHooks;
-        bool needsCode = (hooks & (
-            D3D12StyleShaderHookMask.LightResponse |
-            D3D12StyleShaderHookMask.PaletteFactor |
-            D3D12StyleShaderHookMask.Specular |
-            D3D12StyleShaderHookMask.AlbedoTransform |
-            D3D12StyleShaderHookMask.PrimarySurfacePost |
-            D3D12StyleShaderHookMask.FinalEntryPre |
-            D3D12StyleShaderHookMask.FinalEntryPost |
-            D3D12StyleShaderHookMask.HasStyleShaderCode |
-            D3D12StyleShaderHookMask.VertexDeform |
-            D3D12StyleShaderHookMask.VertexCustomData |
-            D3D12StyleShaderHookMask.OutlineVertex |
-            D3D12StyleShaderHookMask.OutlineColor)) != 0;
-        if (needsCode && string.IsNullOrWhiteSpace(HlslSource))
-            throw new ArgumentException($"Shader module '{ModuleId}' declares shader hooks without HlslSource.", nameof(HlslSource));
-        if (Defines is not null)
-        {
-            foreach (var (key, value) in Defines)
-            {
-                if (string.IsNullOrWhiteSpace(key) || key.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_') || char.IsAsciiDigit(key[0]))
-                    throw new ArgumentException($"Invalid shader macro identifier '{key}'.", nameof(Defines));
-                if (value is null || value.Contains('\n') || value.Contains('\r'))
-                    throw new ArgumentException($"Shader macro '{key}' value cannot be null or multiline.", nameof(Defines));
-            }
-        }
-    }
-
-    private string ComputeContentHash()
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        static void FeedString(IncrementalHash h, string? s)
-        {
-            byte[] bytes = s is null ? [] : Encoding.UTF8.GetBytes(s);
-            Span<byte> len = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(len, s is null ? -1 : bytes.Length);
-            h.AppendData(len);
-            if (bytes.Length > 0) h.AppendData(bytes);
-        }
-        static void FeedInt(IncrementalHash h, int value)
-        {
-            Span<byte> buf = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(buf, value);
-            h.AppendData(buf);
-        }
-
-        FeedString(hash, ModuleId);
-        FeedString(hash, HlslSource);
-        FeedInt(hash, (int)EffectiveHooks);
-        FeedInt(hash, (int)GeometryRequirements);
-        FeedString(hash, CacheKeySuffix);
-        if (Defines is not null)
-        {
-            foreach (var pair in Defines.OrderBy(static p => p.Key, StringComparer.Ordinal))
-            {
-                FeedString(hash, pair.Key);
-                FeedString(hash, pair.Value);
-            }
-        }
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
-}
-
 public sealed record D3D12PluginDrawData(
     string ShaderModuleId,
     ReadOnlyMemory<byte> ConstantBufferData = default,
@@ -373,16 +238,28 @@ public sealed record D3D12PluginDrawData(
     IReadOnlyList<D3D12PluginBufferBinding>? BufferBindings = null,
     D3D12StylizedShading? StylizedShadingOverride = null,
     D3D12PmxMaterialTreatment? TreatmentOverride = null,
-    D3D12StyleShaderHookMask? HookMaskOverride = null,
-    bool? DisableStylizedSphereMaps = null,
-    Vector4? ExtraSurfaceParams = null,
     bool? PreserveDirectLightPalette = null)
 {
-    internal bool IsShaderAbiV1 { get; init; }
+    public int? SourceTangentUvChannel { get; init; }
+    public bool TrackSourceRadialSeeds { get; init; }
+
+    internal ModernV2.ModernV2PluginMaterialOverride? SurfaceOverride { get; init; }
+    internal uint? FeatureOverride { get; init; }
+
+    internal IEnumerable<int> SourceTangentChannels()
+    {
+        if (SourceTangentUvChannel is int uv) yield return uv;
+        if (BufferBindings is null) yield break;
+        foreach (var binding in BufferBindings)
+            if (binding.Kind == D3D12PluginBufferKind.MikkTangentCorners && binding.Data.IsEmpty)
+                yield return D3D12TangentCornerGeometry.ResolveUvChannel(binding);
+    }
 
     public void Validate()
     {
         D3D12StylePresetDefinition.ValidateIdentifier(ShaderModuleId, nameof(ShaderModuleId));
+        if (SourceTangentUvChannel is < 0 or > 4)
+            throw new ArgumentOutOfRangeException(nameof(SourceTangentUvChannel));
         if (ConstantBufferData.Length > D3D12PluginResourceLimits.MaxConstantBufferBytes)
             throw new ArgumentOutOfRangeException(nameof(ConstantBufferData),
                 $"Plugin constant buffer exceeds {D3D12PluginResourceLimits.MaxConstantBufferBytes} bytes.");
@@ -420,9 +297,6 @@ public sealed record D3D12PluginDrawData(
         }
         StylizedShadingOverride?.Validate();
         TreatmentOverride?.Validate();
-        if (ExtraSurfaceParams is { } extra
-            && (!float.IsFinite(extra.X) || !float.IsFinite(extra.Y) || !float.IsFinite(extra.Z) || !float.IsFinite(extra.W)))
-            throw new ArgumentOutOfRangeException(nameof(ExtraSurfaceParams), "ExtraSurfaceParams must be finite.");
     }
 }
 
@@ -443,7 +317,6 @@ public sealed record D3D12PluginStyleRegistration(
     CharacterOutlineStyle? DefaultOutline = null,
     CharacterToonResponse? DefaultToonResponse = null,
     D3D12StylizedShading? DefaultStylizedShading = null,
-    IReadOnlyDictionary<string, D3D12PluginShaderModule>? ShaderModules = null,
     string? Diagnostic = null)
 {
     public bool RespectMaterialEdgeFlag { get; init; }
@@ -459,17 +332,6 @@ public sealed record D3D12PluginStyleRegistration(
         if (DefaultOutline is not null) CharacterOutlineMath.Validate(DefaultOutline);
         if (DefaultToonResponse is not null) CharacterToonMath.Validate(DefaultToonResponse);
         DefaultStylizedShading?.Validate();
-        if (ShaderModules is not null)
-        {
-            foreach (var (key, module) in ShaderModules)
-            {
-                if (module is null)
-                    throw new ArgumentException("ShaderModules cannot contain null values.", nameof(ShaderModules));
-                module.Validate();
-                if (!string.Equals(key, module.ModuleId, StringComparison.Ordinal))
-                    throw new ArgumentException($"Shader module dictionary key '{key}' must match ModuleId '{module.ModuleId}'.", nameof(ShaderModules));
-            }
-        }
     }
 
     internal static IReadOnlyDictionary<string, D3D12PluginStyleRegistration> BuildDictionary(IEnumerable<D3D12PluginStyleRegistration>? plugins)

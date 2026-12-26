@@ -32,9 +32,9 @@ public sealed class EndfieldSourceInputsShaderTests
             FacingBase:new(.65f),DirectionalShadow:new(Vector3.UnitX,.45f,3)).ToBinding();
         var draw=T8dTestHelpers.BuildEndfieldDrawData([matcap,palette,baseImg])!;
         var vecs=T8dTestHelpers.ReadCbvVectors(draw);
-        Assert.Equal(18,vecs.Length);
-        Assert.Equal(new Vector4(1,0,0,.45f),vecs[16]);
-        Assert.Equal(new Vector4(1,.65f,1,3),vecs[17]);
+        Assert.Equal(25, vecs.Length);
+        Assert.Equal(new Vector4(1,0,0,.45f),vecs[23]);
+        Assert.Equal(new Vector4(1,.65f,1,3),vecs[24]);
     }
 
     private static int Count(string source,string text)=>source.Split(text,StringSplitOptions.None).Length-1;

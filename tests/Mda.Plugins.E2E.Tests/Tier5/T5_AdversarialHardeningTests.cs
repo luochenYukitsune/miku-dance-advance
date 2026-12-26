@@ -1140,14 +1140,6 @@ public sealed class T5_AdversarialUiHardeningTests
                         [])
                 ];
 
-                public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-                [
-                    new StyleShaderModule(
-                        "default",
-                        null,
-                        StyleShaderHookMask.AllowStylizedShadingWrapper)
-                ];
-
                 public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
                 [
                     new StyleV2ShaderModule(

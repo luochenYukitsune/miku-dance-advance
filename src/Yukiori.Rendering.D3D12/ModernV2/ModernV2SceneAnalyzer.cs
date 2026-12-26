@@ -1522,7 +1522,7 @@ internal sealed class ModernV2SceneAnalyzer(D3D12GpuCache cache, ModernV2Texture
 
         if (styleRole is { } resolvedStyleRole)
         {
-            // Preserve finer Eyebrow/Eyelash semantics even when coarse V1 StylizedRoles groups brows under Face or lashes under Eye.
+            // Preserve finer Eyebrow/Eyelash semantics even when coarse StylizedRoles groups brows under Face or lashes under Eye.
             if (classified is MaterialSemanticRole.Eyebrow or MaterialSemanticRole.Eyelash
                 && resolvedStyleRole is D3D12CharacterMaterialRole.Face or D3D12CharacterMaterialRole.Eye)
             {

@@ -962,7 +962,6 @@ public sealed partial class D3D12FrameRenderer
         var v2Opts = state.Frame.Options?.ModernV2 ?? ModernV2Options.Default;
         var stats = new ModernV2.ModernV2FrameStatistics(
             Active: true,
-            UsedV1Fallback: false,
             FallbackReason: null,
             ToneMappingMode: v2Opts.ToneMapping,
             PcsmActive: pcsmActive,

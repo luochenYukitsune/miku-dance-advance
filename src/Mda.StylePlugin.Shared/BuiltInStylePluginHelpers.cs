@@ -66,14 +66,6 @@ internal static class BuiltInStylePluginHelpers
     // Embedded shader loaders & common V2 shader module factories
     // -------------------------------------------------------------------------
 
-    public static string LoadWithLineDirective(Assembly assembly, string resourceName)
-    {
-        using var stream = assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"Missing embedded shader resource '{resourceName}'.");
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return $"#line 1 \"Shaders/{resourceName}\"\n{reader.ReadToEnd().ReplaceLineEndings("\n")}";
-    }
-
     public static string LoadV2Embedded(Assembly assembly, string fileName)
     {
         string resourceName = "V2." + fileName;
@@ -82,9 +74,6 @@ internal static class BuiltInStylePluginHelpers
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return reader.ReadToEnd().ReplaceLineEndings("\n");
     }
-
-    public static IReadOnlyDictionary<string, string> CreateV1DefaultDefines()
-        => new Dictionary<string, string> { ["MDA_TOON_PRESERVE_CHROMA"] = "1" }.AsReadOnly();
 
     private const StyleV2SurfaceFeatures BaseV2SurfaceFeatures =
         StyleV2SurfaceFeatures.CustomSurfaceEval
@@ -733,7 +722,6 @@ internal static class BuiltInStylePluginHelpers
         StyleMaterialBindingData binding,
         bool strictRequiredSlots,
         bool filterNonFinite,
-        bool convertColorsToLinear,
         bool clampUvChannel)
     {
         float ReadFloat(string key, float fallback)
@@ -747,13 +735,8 @@ internal static class BuiltInStylePluginHelpers
         if (clampUvChannel)
             uvChannel = Math.Clamp(uvChannel, 0, 4);
 
-        var shadowColor = GetVector3(binding, "shadowColor", DefaultBodyShadowColor);
-        var rimColor = GetVector3(binding, "rimColor", DefaultBodyRimColor);
-        if (convertColorsToLinear)
-        {
-            shadowColor = SrgbToLinearV2(shadowColor);
-            rimColor = SrgbToLinearV2(rimColor);
-        }
+        var shadowColor = SrgbToLinearV2(GetVector3(binding, "shadowColor", DefaultBodyShadowColor));
+        var rimColor = SrgbToLinearV2(GetVector3(binding, "rimColor", DefaultBodyRimColor));
 
         return new BodyMatcapInputs(
             NormalStrength: ReadFloat("normalStrength", 1f),

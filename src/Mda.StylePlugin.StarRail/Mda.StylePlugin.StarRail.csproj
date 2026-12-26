@@ -8,7 +8,7 @@
 
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>1.0.0</Version>
+    <Version>2.0.0</Version>
     <GenerateDependencyFile>true</GenerateDependencyFile>
   </PropertyGroup>
   <ItemGroup>
@@ -16,7 +16,6 @@
     <ProjectReference Include="../../src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj" Private="false" />
     <Compile Include="../Mda.StylePlugin.Shared/BuiltInStylePluginHelpers.cs" Link="Shared/BuiltInStylePluginHelpers.cs" />
     <None Update="mda-plugin.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <EmbeddedResource Include="Shaders/*.hlsl" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="Shaders/V2/*.hlsli" LogicalName="V2.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
