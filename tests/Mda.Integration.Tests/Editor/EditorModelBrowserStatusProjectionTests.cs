@@ -5,7 +5,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Numerics;
+using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Mda.App;
 using Yukiori.Application;
 using Yukiori.Core;
@@ -19,6 +22,79 @@ public sealed class EditorModelBrowserStatusProjectionTests : IAsyncDisposable
 {
     private readonly HeadlessUnitTestSession session = HeadlessTestHost.Start(QualityLoadingAppBuilder.BuildAvaloniaApp);
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task WindowProjectsBoneAndMorphBadgesAfterFrameAndTabChanges() => await session.Dispatch(() =>
+    {
+        var (shell, _) = CreateShellWithFixture();
+        var window = new EditorWindow(false) { Width = 1480, Height = 940 };
+        window.FindControl<EditorViewportHost>("SceneViewport")!.IsSuspended = true;
+        try
+        {
+            window.DataContext = shell;
+            window.Show();
+            shell.Browser.IsHierarchyExpanded = true;
+            shell.Browser.HierarchyTab = 0;
+            shell.Browser.SelectedBoneIndex = 1;
+            shell.CurrentFrame = 4;
+            Flush();
+            var left = FindLeaf(shell.Browser.BoneGroups, 1);
+            Assert.Contains("ikEnabled", Badge(left, "IkBadge").Classes);
+            shell.CurrentFrame = 5;
+            shell.Animation.PositionX = 1.25m;
+            Flush();
+            Assert.DoesNotContain("ikEnabled", Badge(left, "IkBadge").Classes);
+            Assert.Contains("ikEnabled", Badge(FindLeaf(shell.Browser.BoneGroups, 2), "IkBadge").Classes);
+            Assert.True(Badge(left, "DraftBadge").IsEffectivelyVisible);
+            Assert.False(Badge(left, "KeyframeBadge").IsEffectivelyVisible);
+
+            shell.Browser.HierarchyTab = 1;
+            shell.Browser.SelectedMorphIndex = 1;
+            shell.Animation.MorphWeight = .65m;
+            Flush();
+            var blink = FindLeaf(shell.Browser.MorphGroups, 0);
+            var smile = FindLeaf(shell.Browser.MorphGroups, 1);
+            Assert.True(Badge(blink, "KeyframeBadge").IsEffectivelyVisible);
+            Assert.False(Badge(blink, "DraftBadge").IsEffectivelyVisible);
+            Assert.True(Badge(smile, "DraftBadge").IsEffectivelyVisible);
+            Assert.Equal("笑い", shell.MorphDock.Groups[1].Selected!.DisplayName);
+            if (Environment.GetEnvironmentVariable("MDA_WORKBENCH_LAYOUT_EVIDENCE") is { Length: > 0 } directory)
+            {
+                Directory.CreateDirectory(directory);
+                foreach (int width in new[] { 1480, 1100 })
+                {
+                    window.Width = width;
+                    window.Height = width == 1480 ? 940 : 720;
+                    Flush();
+                    using var frame = HeadlessTestHost.CaptureLayoutFrame(window);
+                    Assert.NotNull(frame);
+                    frame.Save(Path.Combine(directory, $"animation-badges-{width}.png"));
+                }
+            }
+
+            shell.CurrentFrame = 6;
+            Flush();
+            Assert.False(Badge(blink, "KeyframeBadge").IsEffectivelyVisible);
+            Assert.False(Badge(smile, "DraftBadge").IsEffectivelyVisible);
+        }
+        finally
+        {
+            window.DataContext = null;
+            window.Close();
+            shell.Dispose();
+            Dispatcher.UIThread.RunJobs();
+        }
+        return true;
+
+        Control Badge(EditorElementNode node, string name) => window.GetVisualDescendants().OfType<Control>()
+            .Single(control => control.Name == name && ReferenceEquals(control.DataContext, node));
+
+        void Flush()
+        {
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+        }
+    }, Token);
 
     [Fact]
     public async Task ProjectsHandCalculatedDraftKeyframeAndIkIndicatorsWithGroupRollups() => await session.Dispatch(() =>

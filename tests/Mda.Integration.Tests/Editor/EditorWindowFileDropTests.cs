@@ -8,6 +8,7 @@ using System.Numerics;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Input.Raw;
@@ -20,6 +21,8 @@ using Yukiori.Application;
 using Mda.App.Controls;
 using Yukiori.Core;
 using Yukiori.Formats;
+using Yukiori.ViewOutput;
+using Yukiori.ViewOutput.FFmpeg;
 using Xunit;
 
 namespace Mda.Integration.Tests;
@@ -62,6 +65,268 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
             finally { CloseEditor(window); }
             return true;
         }, Token).WaitAsync(TimeSpan.FromSeconds(25), Token);
+
+    [Fact]
+    public Task AnimationWorkspaceImportsPlaysKeysReopensAndPublishesTheEditedFrame()
+        => PublishAnimationAsync(null);
+
+    [Fact]
+    public Task AnimationWorkspacePublishesMotionToDecodableVideo()
+    {
+        string? ffmpeg = Environment.GetEnvironmentVariable("MMD_FFMPEG_PATH");
+        string? probe = Environment.GetEnvironmentVariable("MMD_FFPROBE_PATH");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(ffmpeg) || string.IsNullOrWhiteSpace(probe),
+            "Set MMD_FFMPEG_PATH and MMD_FFPROBE_PATH to exercise the editor's video output.");
+        return PublishAnimationAsync(new FfmpegToolchain(ffmpeg, probe));
+    }
+
+    private async Task PublishAnimationAsync(FfmpegToolchain? tools)
+        => await session.Dispatch(async () =>
+        {
+            var engine = new PoseCaptureEngine();
+            var (window, shell) = CreateEditor(engine, tools);
+            using (shell)
+            try
+            {
+                window.ExportDiagnosticLogRoot = Path.Combine(directory, "diagnostics");
+                window.ExportPowerPlatform = new RecordingPowerPlatform();
+                Assert.True(shell.IsAnimationWorkspace);
+                var model = MorphApplicationTests.Model([new PmxMorph
+                {
+                    Name = "blink", EnglishName = "", ControlPanel = 2, Type = PmxMorphType.Position,
+                    PositionOffsets = [new(0, Vector3.UnitY)]
+                }]);
+                string pmx = Path.Combine(directory, "actor.pmx");
+                string vmd = Path.Combine(directory, "actor.vmd");
+                var source = PmxWriter.ToBytes(model);
+                File.WriteAllBytes(pmx, source);
+                File.WriteAllBytes(vmd, VmdWriter.ToBytes(new()
+                {
+                    ModelName = model.Name,
+                    // The editor exports a half-open interval. Hold the keyed pose for its final sample.
+                    BoneKeyframes =
+                    [
+                        new() { BoneName = "root" },
+                        new() { BoneName = "root", Frame = 30, Translation = new(3, 0, 0) },
+                        new() { BoneName = "root", Frame = 31, Translation = new(3, 0, 0) }
+                    ]
+                }));
+
+                // Substitute OS file pickers and drive the editor buttons and import dialog.
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { pmx });
+                var browser = window.FindControl<EditorModelBrowser>("ModelBrowserSurface")!;
+                Press(browser.FindControl<Button>("LoadModelButton")!);
+                var purpose = await WaitForDialogAsync(window);
+                var character = Assert.Single(purpose.GetVisualDescendants().OfType<RadioButton>(),
+                    button => AutomationProperties.GetName(button) == EditorLocalization.Text("角色"));
+                character.IsChecked = true;
+                var import = Assert.Single(purpose.GetVisualDescendants().OfType<Button>(), b => b.Name == "ImportModelPurposeButton");
+                Assert.True(import.IsEffectivelyEnabled);
+                import.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await UntilAsync(() => !shell.IsBusy && shell.Browser.SelectedModel is not null);
+                Guid actor = shell.Browser.SelectedModel!.ObjectId;
+                Assert.Equal(ModelRole.Character, shell.Workspace.Session!.GetModelPurpose(actor).Role);
+
+                window.OpenFilePickerOverride = _ => Task.FromResult(new[] { vmd });
+                Press(window.FindControl<Button>("LoadMotionButton")!);
+                await UntilAsync(() => !shell.IsBusy && shell.Workspace.Motions.Single().Motion.BoneKeyframes.Count == 3);
+                var play = window.FindControl<Button>("PlayAnimationButton")!;
+                long now = 0;
+                shell.PlaybackClock = () => now;
+                Press(play);
+                Assert.True(shell.IsPlaying);
+                now += System.Diagnostics.Stopwatch.Frequency / 2;
+                shell.AdvancePlaybackForFrame();
+                Assert.Equal(15, shell.CurrentFrame);
+                Press(play);
+                Assert.False(shell.IsPlaying);
+
+                shell.CurrentFrame = 30;
+                Dispatcher.UIThread.RunJobs();
+                var dock = window.FindControl<EditorMorphDock>("MorphDockPanel")!;
+                var eyes = dock.Groups.Single(group => group.Selected?.Name == "blink");
+                var slider = dock.GetVisualDescendants().OfType<EditorValueSlider>().Single(control => control.DataContext == eyes);
+                slider.SetCurrentValue(EditorValueSlider.NumberProperty, .5m);
+                Dispatcher.UIThread.RunJobs();
+                Assert.True(eyes.HasDraft);
+                CheckWorkspaceRoundTrip(window, shell, actor, Press);
+                Assert.True(eyes.HasDraft);
+                Press(dock.FindControl<Button>("MorphDockRegisterNonZeroButton")!);
+                Assert.True(eyes.HasKeyframeAtCurrentFrame);
+                string package = Path.GetFullPath(Path.Combine(directory, "animation.pma"));
+                window.SaveFilePickerOverride = _ => Task.FromResult<string?>(package);
+                Press(window.FindControl<Button>("SaveProjectButton")!);
+                await UntilAsync(() => !shell.IsBusy && (shell.Workspace.ProjectPath is not null || window.OwnedWindows.Any()));
+                Assert.Equal(package, shell.Workspace.ProjectPath);
+                Assert.False(shell.Workspace.IsDirty);
+                var original = shell.Workspace.Session;
+                Assert.True(await window.ImportDroppedFilesAsync([package]).WaitAsync(Timeout, Token));
+                Assert.NotSame(original, shell.Workspace.Session);
+                var motion = Assert.Single(shell.Workspace.Motions).Motion;
+                Assert.Equal(3f, motion.BoneKeyframes.Single(key => key.Frame == 30).Translation.X);
+                var morph = Assert.Single(motion.MorphKeyframes);
+                Assert.Equal(("blink", 30u, .5f), (morph.MorphName, morph.Frame, morph.Weight));
+
+                Assert.True(Assert.Single(shell.Workspace.Motions).Model.Bones[0].Flags.HasFlag(PmxBoneFlags.Visible));
+                string output = Path.GetFullPath(Path.Combine(directory, tools is null ? "edited.png" : "edited.mp4"));
+                Press(window.FindControl<Button>("OutputSettingsButton")!);
+                var dialog = Assert.IsType<OutputSettingsWindow>(await WaitForDialogAsync(window));
+                var kind = tools is null ? OutputMediaKind.PngImage : OutputMediaKind.Video;
+                dialog.FindControl<ComboBox>("MediaKindBox")!.SelectedIndex = (int)kind;
+                if (tools is not null)
+                {
+                    dialog.FindControl<ComboBox>("EncoderBox")!.SelectedIndex = (int)VideoEncoder.H264Software;
+                    dialog.FindControl<EditorNumericUpDown>("FrameRateBox")!.Value = 30;
+                    dialog.FindControl<EditorNumericUpDown>("EndFrameBox")!.Value = 31;
+                }
+                dialog.FindControl<TextBox>("DestinationBox")!.Text = output;
+                dialog.FindControl<EditorNumericUpDown>("OutputWidthBox")!.Value = 64;
+                dialog.FindControl<EditorNumericUpDown>("OutputHeightBox")!.Value = 64;
+                dialog.FindControl<EditorNumericUpDown>("StartFrameBox")!.Value = tools is null ? 30 : 0;
+                dialog.FindControl<Button>("StartExportButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await UntilAsync(() => window.OwnedWindows.OfType<ExportRenderStatusWindow>().Any());
+                var status = Assert.Single(window.OwnedWindows.OfType<ExportRenderStatusWindow>());
+                await UntilAsync(() => status.ViewModel.CanClose);
+                Assert.True(status.ViewModel.State == ExportTaskState.Completed, status.ViewModel.ErrorText);
+                if (tools is null)
+                {
+                    Assert.Equal(1, status.ViewModel.CompletedFrames);
+                    // Vertex zero starts at (1,0,0). Motion adds (3,0,0), and blink adds (0,.5,0).
+                    Assert.Equal(new Vector3(4, .5f, 0), Assert.Single(engine.CapturedPositions));
+                    using var bitmap = new Avalonia.Media.Imaging.Bitmap(output);
+                    Assert.Equal(new PixelSize(64, 64), bitmap.PixelSize);
+                }
+                else
+                {
+                    Assert.Equal(31, status.ViewModel.CompletedFrames);
+                    Assert.Equal(31, engine.CapturedPositions.Count);
+                    Assert.Equal(1f, engine.CapturedPositions[0].X);
+                    Assert.Equal(new Vector3(4, .5f, 0), engine.CapturedPositions[^1]);
+                    await VerifyVideoAsync(tools, output);
+                }
+                Assert.Equal(source, File.ReadAllBytes(pmx));
+                status.Close();
+            }
+            finally { CloseEditor(window); }
+            return true;
+
+            void Press(Control button)
+            {
+                window.UpdateLayout();
+                Assert.True(button.IsEffectivelyVisible && button.IsEffectivelyEnabled, button.Name);
+                var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+                var target = window.InputHitTest(center) as Visual;
+                Assert.True(target == button || target?.GetVisualAncestors().Contains(button) == true,
+                    $"Expected {button.Name} at {center}, got {target}.");
+                window.MouseDown(center, MouseButton.Left);
+                window.MouseUp(center, MouseButton.Left);
+                Dispatcher.UIThread.RunJobs();
+            }
+        }, Token);
+
+    private static void CheckWorkspaceRoundTrip(EditorWindow window, EditorShellViewModel shell, Guid actor, Action<Control> press)
+    {
+        var workspace = shell.Workspace;
+        var document = workspace.DocumentId;
+        shell.Browser.SelectedBoneIndex = 0;
+        var morph = shell.Animation.SelectedMorphIndex;
+        var unchanged = Assert.Single(workspace.Motions).Model;
+        Assert.False(unchanged.Bones[0].Flags.HasFlag(PmxBoneFlags.Visible));
+        press(window.FindControl<ToggleButton>("WorkspaceModelEditingButton")!);
+        Assert.Equal(EditorWorkspaceMode.ModelEditing, shell.ActiveWorkspaceMode);
+        var dock = Assert.IsType<EditorCharacterAssetDock>(window.FindControl<ContentControl>("ModelEditingDockSlot")!.Content);
+        Assert.Equal(actor, dock.Character!.ObjectId);
+        window.UpdateLayout();
+        var inspector = window.FindControl<ScrollViewer>("ModelEditingWorkspaceHost")!;
+        inspector.Offset = new(0, inspector.Extent.Height);
+        // Let headless input see the newly scrolled visual tree before clicking.
+        using (var frame = HeadlessTestHost.CaptureLayoutFrame(window))
+        {
+            if (Environment.GetEnvironmentVariable("MDA_ANIMATION_EXPORT_EVIDENCE") is { Length: > 0 } evidence)
+                frame.Save(Path.Combine(Directory.CreateDirectory(evidence).FullName, actor + ".png"));
+        }
+        var visible = dock.FindControl<CheckBox>("BoneVisible")!;
+        press(visible);
+        Assert.True(visible.IsChecked);
+        press(dock.FindControl<Button>("ApplyEdit")!);
+        var edited = Assert.Single(workspace.Motions).Model;
+        Assert.True(edited.Bones[0].Flags.HasFlag(PmxBoneFlags.Visible), dock.FindControl<TextBlock>("Feedback")!.Text);
+        press(window.FindControl<ToggleButton>("WorkspaceSceneRenderingButton")!);
+        Assert.Equal(EditorWorkspaceMode.SceneAndRendering, shell.ActiveWorkspaceMode);
+        press(window.FindControl<ToggleButton>("WorkspaceAnimationButton")!);
+        Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
+        press(window.FindControl<Button>("ToolbarUndoButton")!);
+        Assert.Same(unchanged, Assert.Single(workspace.Motions).Model);
+        press(window.FindControl<Button>("ToolbarRedoButton")!);
+        Assert.Same(edited, Assert.Single(workspace.Motions).Model);
+        Assert.Equal(document, workspace.DocumentId);
+        Assert.Equal(actor, shell.Browser.SelectedModel!.ObjectId);
+        Assert.True(workspace.IsDirty);
+        Assert.Equal(30, shell.CurrentFrame);
+        Assert.Equal(0, shell.Browser.SelectedBoneIndex);
+        Assert.Equal(morph, shell.Animation.SelectedMorphIndex);
+        Assert.Equal(.5m, shell.Animation.MorphWeight);
+    }
+
+    private async Task VerifyVideoAsync(FfmpegToolchain tools, string path)
+    {
+        var result = await tools.ValidateAsync(path, new(64, 64, new(30), 0, 31, includeEndFrame: false),
+            new(path, VideoEncoder.H264Software), Token);
+        Assert.True(result.Decoded);
+        Assert.Equal(31, result.Frames);
+        var asset = SceneMediaAsset.FromBytes(await File.ReadAllBytesAsync(path, Token), "edited.mp4");
+        await using var decoder = await new FfmpegSceneVideoDecoder(tools).OpenAsync(asset, directory, Token);
+        using var first = await decoder.DecodeAsync(0, Token);
+        using var last = await decoder.DecodeAsync(TimeSpan.TicksPerSecond, Token);
+        // Sample well inside the projected triangle and in the empty half of the decoded image.
+        static bool Lit(SceneVideoFrame frame, int x) => frame.Pixels.Span[32 * frame.Stride + x * 4] > 127;
+        Assert.True(Lit(first, 14));
+        Assert.False(Lit(first, 50));
+        Assert.False(Lit(last, 14));
+        Assert.True(Lit(last, 50));
+        if (Environment.GetEnvironmentVariable("MDA_ANIMATION_EXPORT_EVIDENCE") is { Length: > 0 } evidence)
+            File.Copy(path, Path.Combine(Directory.CreateDirectory(evidence).FullName, "edited.mp4"));
+    }
+
+    // Project the three evaluated fixture vertices on the CPU, leaving output, encoding and publication intact.
+    private sealed class PoseCaptureEngine : IEditorRenderEngine, IEditorRenderBinding, IViewRenderer
+    {
+        public string Id => "test.animation-workspace";
+        public IEditorProjectPersistence Persistence => new EditorModernProjectPersistence(this);
+        public IEditorRenderEngine Engine => this;
+        public IEditorRenderBinding EmptyBinding => this;
+        public IEditorRenderBinding Bind(EditorProjectWorkspace workspace) => this;
+        public ExportRequest PrepareExport(ExportRequest request) => request;
+        public IViewRenderer CreateCapture(ViewRenderRequest request, Vector4 background) => this;
+        public IEditorViewportRenderer CreatePreview(nint window, ViewRenderRequest request) =>
+            throw new InvalidOperationException("The headless viewport must stay suspended.");
+        public ViewRendererCapabilities Capabilities => new(Id, 4096, 4096, true, false);
+        public List<Vector3> CapturedPositions { get; } = [];
+
+        public ValueTask<FrameBufferLease> CaptureAsync(OfflineFrame frame, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var vertices = frame.Scene.Surface.Snapshot.Vertices;
+            CapturedPositions.Add(vertices[0].Position);
+            var a = vertices[0].Position;
+            var b = vertices[1].Position;
+            var c = vertices[2].Position;
+            byte[] pixels = new byte[checked(frame.Width * frame.Height * 4)];
+            for (int y = 0; y < frame.Height; y++)
+            for (int x = 0; x < frame.Width; x++)
+            {
+                var point = new Vector3((x + .5f - 8) / 12, (44 - y - .5f) / 24, 0);
+                int offset = (y * frame.Width + x) * 4;
+                if (Vector3.Cross(b - a, point - a).Z >= 0 && Vector3.Cross(c - b, point - b).Z >= 0
+                    && Vector3.Cross(a - c, point - c).Z >= 0)
+                    pixels.AsSpan(offset, 3).Fill(255);
+                pixels[offset + 3] = 255;
+            }
+            return ValueTask.FromResult(new FrameBufferLease(frame.Width, frame.Height, frame.Width * 4, pixels));
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 
     [Fact]
     public async Task CancelingTheFirstModelPurposeStopsAReorderedModelAndMotionBatch()
@@ -806,19 +1071,22 @@ public sealed class EditorWindowFileDropTests : IAsyncDisposable
         return surface.TranslatePoint(new Point(surface.Bounds.Width / 2, surface.Bounds.Height / 2), window)!.Value;
     }
 
-    private (EditorWindow Window, EditorShellViewModel Shell) CreateEditor()
+    private (EditorWindow Window, EditorShellViewModel Shell) CreateEditor(IEditorRenderEngine? engine = null, FfmpegToolchain? tools = null)
     {
         Directory.CreateDirectory(directory);
         var preferences = new EditorPreferences
         {
             AutoSaveEnabled = false,
+            FfmpegPath = tools?.FfmpegPath ?? "",
+            FfprobePath = tools?.FfprobePath ?? "",
             RecoveryDirectory = Path.Combine(directory, "recovery")
         };
         var window = new EditorWindow(false, preferences);
         var viewport = window.FindControl<EditorViewportHost>("SceneViewport")!;
         viewport.IsVisible = false;
         viewport.IsSuspended = true;
-        var shell = new EditorShellViewModel();
+        var shell = engine is null ? new EditorShellViewModel() : new EditorShellViewModel(
+            new PmmCameraPose(new(0, 10, 0), Vector3.Zero, -45, 30, true), engine);
         shell.Workspace.PackageCacheDirectory = Path.Combine(directory, "editor-cache");
         window.DataContext = shell;
         window.Show();

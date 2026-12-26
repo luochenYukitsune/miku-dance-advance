@@ -66,6 +66,12 @@ public sealed partial class EditorProjectWorkspace
             if (reloadedAccessoryIds is not null)
                 workspace.portableUnbackedAccessories.ExceptWith(reloadedAccessoryIds);
 
+            void Rebind(bool undoing)
+            {
+                foreach (var item in preparedModels)
+                    workspace.RebindDrafts(item.ObjectId, item.OriginalModel, item.EffectiveModel, undoing);
+            }
+            Rebind(undoing: false);
             workspace.ProjectMetadata = candidateMetadata;
             workspace.history.Record(new SessionStep(
                 session,
@@ -74,7 +80,8 @@ public sealed partial class EditorProjectWorkspace
                 beforeMetadata,
                 candidateMetadata,
                 preservePoseDrafts: true,
-                preserveRenderBinding: false));
+                preserveRenderBinding: false,
+                beforeMarkChanged: Rebind));
             workspace.MarkChanged(preservePoseDrafts: true, preserveRenderBinding: false);
             if (workspace.RenderEngine is EditorModernRenderEngine)
                 workspace.StartShaderPrewarm();

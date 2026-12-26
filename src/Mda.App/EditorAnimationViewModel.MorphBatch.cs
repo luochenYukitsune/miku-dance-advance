@@ -12,6 +12,9 @@ namespace Mda.App;
 
 public sealed partial class EditorAnimationViewModel
 {
+    internal static decimal SampleMorphWeight(float value) => ToDecimal(value) ?? 0;
+    internal bool OwnsMorph(string name) => detachment?.MorphNames.Contains(name) != true;
+
     private bool HasInvalidMorphDrafts => objectId is { } id
         && actorDrafts.TryGetValue((id, CurrentFrame), out var pending)
         && pending.Morphs.Any(pair => !pair.Value.HasValue
