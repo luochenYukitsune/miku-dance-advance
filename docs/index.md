@@ -32,7 +32,7 @@ Windows x64 用户在 [v0.7.1-dev 预发行页](https://github.com/luochenYukits
 <div class="gh-article-grid">
   <a class="gh-article-card" href="guide/first-animation.html">
     <span class="gh-article-title">用主线 MDA 做第一段动画</span>
-    <span class="gh-article-desc">运行 Mda.App.exe，导入带贴图的角色。即使没有动作文件，也能登记两帧姿态，保存、重开并导出一段视频。</span>
+    <span class="gh-article-desc">运行 Mda.App.exe，导入带贴图的角色。手动登记姿态或载入动作，保存、重开工程并导出视频。</span>
   </a>
   <a class="gh-article-card" href="development/first-character.html">
     <span class="gh-article-title">用 Yukiori 读取姿态</span>
