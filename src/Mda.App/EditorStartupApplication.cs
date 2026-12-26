@@ -48,6 +48,8 @@ internal sealed partial class EditorStartupApplication
     private readonly CancellationToken token;
     private readonly EditorStartupWindow startup;
     private readonly EditorStartupConfiguration? configuration;
+    private readonly EditorUserDataPaths? productionPaths;
+    private readonly IOException? startupPathError;
     private readonly TimeProvider clock;
     private readonly EditorStartupMetricsRecorder metrics;
     private readonly TaskCompletionSource lifetimeExitedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -61,7 +63,8 @@ internal sealed partial class EditorStartupApplication
     private volatile Task metricsExportTask = Task.CompletedTask;
     private volatile Task shutdownTask = Task.CompletedTask;
 
-    private EditorStartupApplication(IEditorStartupLifetime desktop, EditorStartupConfiguration? configuration = null)
+    private EditorStartupApplication(IEditorStartupLifetime desktop, EditorStartupConfiguration? configuration,
+        EditorUserDataPaths? paths = null)
     {
         ArgumentNullException.ThrowIfNull(desktop);
         configuration?.Validate();
@@ -71,13 +74,21 @@ internal sealed partial class EditorStartupApplication
         token = cancellation.Token;
         originalShutdownMode = desktop.ShutdownMode;
         startup = new EditorStartupWindow(clock);
-        // Apply theme and language before showing the first startup frame so light-theme users
-        // never see an initial dark frame flash to light after asynchronous preference loading.
-        var initialPreferences = configuration is null
-            ? EditorPreferences.Load()
-            : configuration.Preferences;
-        if (initialPreferences is not null)
-            startup.ApplyPreferences(initialPreferences);
+        var initialPreferences = configuration?.Preferences;
+        if (configuration is null)
+        {
+            try
+            {
+                productionPaths = paths ?? EditorUserDataPaths.ResolveProduction();
+                initialPreferences = productionPaths.ReadStartupPreferences();
+            }
+            catch (Exception error) when (EditorLocalJsonStorage.IsStorageFailure(error) || error is System.Security.SecurityException)
+            {
+                // Use the normal startup failure surface, not an exception before Show.
+                startupPathError = new IOException(EditorLocalization.Text("Mda.Text.UserData.Unavailable"), error);
+            }
+        }
+        if (initialPreferences is not null) startup.ApplyPreferences(initialPreferences);
         metrics = new EditorStartupMetricsRecorder(clock, startup.RenderScaling);
         startup.FirstPaintCommitted += OnStartupFirstPaintCommitted;
         startup.ScalingChanged += OnStartupScalingChanged;
@@ -108,8 +119,9 @@ internal sealed partial class EditorStartupApplication
     internal static void Start(IClassicDesktopStyleApplicationLifetime desktop, EditorStartupConfiguration? configuration = null) =>
         Start(new ClassicDesktopLifetimeAdapter(desktop), configuration);
 
-    internal static void Start(IEditorStartupLifetime desktop, EditorStartupConfiguration? configuration = null) =>
-        Current = new EditorStartupApplication(desktop, configuration);
+    internal static void Start(IEditorStartupLifetime desktop, EditorStartupConfiguration? configuration = null,
+        EditorUserDataPaths? paths = null) =>
+        Current = new EditorStartupApplication(desktop, configuration, paths);
 
     private async void OnStartupOpened(object? sender, EventArgs args)
     {
@@ -125,13 +137,13 @@ internal sealed partial class EditorStartupApplication
             metrics.RecordReducedMotion(startup.IsReducedMotionActive);
             await YieldToStartupFrameAsync();
             // Controlled hosts/tests supply their own storage and never initialize real user data.
-            if (configuration is null) await Task.Run(EditorUserDataPaths.InitializeProduction, token);
+            if (startupPathError is not null) throw startupPathError;
+            if (productionPaths is not null) await Task.Run(productionPaths.InitializeProduction, token);
             SetPhase(EditorStartupPhase.LoadingPreferences);
             token.ThrowIfCancellationRequested();
             var preferences = configuration?.Preferences ?? await Task.Run(EditorPreferences.Load, token);
             token.ThrowIfCancellationRequested();
             startup.ApplyPreferences(preferences);
-            EditorLocalization.SetLanguage(preferences.Language);
             await YieldToStartupFrameAsync();
 
             if (!await ReviewStartupUpdateAsync(preferences)) return;
@@ -170,8 +182,7 @@ internal sealed partial class EditorStartupApplication
 
             SetPhase(EditorStartupPhase.CreatingEditor);
             token.ThrowIfCancellationRequested();
-            editor = configuration is null ? new EditorWindow()
-                : new EditorWindow(configuration.PersistPreferences, preferences);
+            editor = new EditorWindow(configuration?.PersistPreferences ?? true, preferences);
             AttachViewportMetricsHook(editor);
             configuration?.PrepareEditorForHost?.Invoke(editor);
             editor.ShowActivated = false;

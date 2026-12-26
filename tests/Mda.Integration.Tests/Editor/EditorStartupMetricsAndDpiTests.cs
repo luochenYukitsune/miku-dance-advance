@@ -38,6 +38,47 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
     private static readonly TimeSpan PumpTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public async Task InvalidInstallationMarkerUsesTheStartupFailureSurfaceWithoutPublishingOrMigrating() =>
+        await session.Dispatch(async () =>
+        {
+            string root = CreateTempDirectory("invalid-marker");
+            var paths = new EditorUserDataPaths(root, root);
+            var current = EditorUserDataPaths.Current;
+            var desktop = new TestDesktopLifetime();
+            EditorStartupApplication? app = null;
+            try
+            {
+                File.WriteAllText(paths.MarkerPath, "invalid");
+                EditorStartupApplication.Start(desktop, paths: paths);
+                app = EditorStartupApplication.Current!;
+                Assert.Null(app.LastError);
+                Assert.False(app.StartupWindow.IsVisible);
+                app.StartupWindow.Show();
+                await PumpUntilAsync(() => app.Phase == EditorStartupPhase.Failed, app.StartupWindow);
+                var error = Assert.IsType<IOException>(app.LastError);
+                Assert.Equal(EditorLocalization.Format("Mda.Text.UserData.InvalidMarker", root), error.InnerException?.Message);
+                Assert.True(app.StartupWindow.FindControl<StackPanel>("FailureContent")!.IsEffectivelyVisible);
+                Assert.Equal(EditorStartupInteractiveSource.StartupFailure, app.Metrics.FirstInteractiveSource);
+                Assert.Null(app.EditorWindow);
+                Assert.Equal(0, app.Metrics.GpuInitializationTriggerCount);
+                Assert.Same(current, EditorUserDataPaths.Current);
+                Assert.Equal("invalid", File.ReadAllText(paths.MarkerPath));
+                Assert.False(Directory.Exists(paths.ConfigDirectory));
+
+                app.StartupWindow.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.None, null);
+                await PumpUntilAsync(() => desktop.ShutdownCount == 1, app.StartupWindow);
+                Assert.False(app.StartupWindow.IsVisible);
+                Assert.Equal(EditorStartupPhase.Failed, app.Phase);
+            }
+            finally
+            {
+                CleanupStartup(app, desktop);
+                DeleteTempDirectory(root);
+            }
+            return true;
+        }, Token);
+
+    [Fact]
     public async Task FastStartupRecordsAllMilestonesAndHandsOffWithoutWaitingForBrandEntrance() =>
         await session.Dispatch(async () =>
         {
@@ -3041,29 +3082,6 @@ public sealed class EditorStartupMetricsAndDpiTests : IAsyncDisposable
     }
 
     public async ValueTask DisposeAsync() => await Task.Run(session.Dispose).ConfigureAwait(false);
-
-    private static class HeadlessScalingDriver
-    {
-        internal static void SetRenderScaling(Window window, double scale)
-        {
-            var impl = window.PlatformImpl ?? throw new InvalidOperationException("Window PlatformImpl is unavailable.");
-            var field = impl.GetType().GetField("<RenderScaling>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)
-                ?? throw new InvalidOperationException($"RenderScaling backing field not found on {impl.GetType().FullName}.");
-            field.SetValue(impl, scale);
-            var scalingChanged = impl.GetType()
-                .GetProperty("ScalingChanged", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                ?.GetValue(impl) as Action<double>
-                ?? impl.GetType()
-                    .GetField("<ScalingChanged>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)
-                    ?.GetValue(impl) as Action<double>;
-            Assert.NotNull(scalingChanged);
-            scalingChanged.Invoke(scale);
-            window.UpdateLayout();
-            Dispatcher.UIThread.RunJobs();
-            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
-            Dispatcher.UIThread.RunJobs();
-        }
-    }
 
     private sealed class RenderOrderProbeControl(Action onRender) : Control
     {

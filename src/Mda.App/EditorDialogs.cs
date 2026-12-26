@@ -219,7 +219,7 @@ internal static class EditorDialogs
             FontFamily = owner.FontFamily, FontSize = 14, UseLayoutRounding = true
         };
         EditorDialogTheme.Apply(dialog, owner);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        var buttons = new WrapPanel { ItemSpacing = 8, LineSpacing = 8, ItemsAlignment = WrapPanelItemsAlignment.End };
         for (int i = 0; i < choices.Count; i++)
         {
             int result = i;

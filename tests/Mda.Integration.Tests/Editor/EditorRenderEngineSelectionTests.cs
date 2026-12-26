@@ -119,6 +119,9 @@ public sealed class EditorRenderEngineSelectionWindowTests : IAsyncDisposable
     }, Token);
 
     [Theory]
+    [InlineData("en", "Original MMD resources",
+        "Importing PMM or creating a project needs toon textures from a local MMD installation; these resources are not bundled with MDA. A portable PMC already includes its resources and can be opened directly.",
+        "Choose the original MMD folder", "Open portable PMC only", "Cancel")]
     [InlineData("zh-CN", "原版 MMD 资源",
         "导入 PMM 或新建工程需要读取本机原版 MMD 的色阶贴图。请选择原版 MMD 文件夹；这些资源不随 MDA 提供。已包含完整资源的 PMC 工程可直接打开。",
         "选择原版 MMD 文件夹", "仅打开资源完整的 PMC", "取消")]
@@ -163,7 +166,22 @@ public sealed class EditorRenderEngineSelectionWindowTests : IAsyncDisposable
                 frame.Save(Path.Combine(directory, $"classic-startup-resources-{language}.png"));
             }
 
-            buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0, 1.0 })
+            {
+                HeadlessScalingDriver.SetRenderScaling(dialog, scale);
+                Assert.Equal(scale, dialog.RenderScaling);
+                foreach (var button in buttons)
+                {
+                    var rect = new Rect(button.TranslatePoint(default, dialog)!.Value, button.Bounds.Size);
+                    Assert.True(rect.Width > 0 && rect.Height > 0 && new Rect(dialog.ClientSize).Contains(rect),
+                        $"{language} {scale} {button.Content} extends outside {dialog.ClientSize}: {rect}");
+                    var hit = Assert.IsAssignableFrom<Visual>(dialog.InputHitTest(rect.Center));
+                    Assert.Contains(button, hit.GetSelfAndVisualAncestors());
+                }
+            }
+            var center = buttons[1].TranslatePoint(new Rect(buttons[1].Bounds.Size).Center, dialog)!.Value;
+            dialog.MouseDown(center, MouseButton.Left);
+            dialog.MouseUp(center, MouseButton.Left);
             var result = await operation;
             Assert.True(result.Proceed);
             Assert.Null(result.Resources);
@@ -174,6 +192,96 @@ public sealed class EditorRenderEngineSelectionWindowTests : IAsyncDisposable
             foreach (var child in owner.OwnedWindows.ToArray()) child.Close(2);
             owner.Close();
             EditorLocalization.SetLanguage(languageBefore);
+            Dispatcher.UIThread.RunJobs();
+        }
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(20), Token);
+
+    [Theory]
+    [InlineData("escape")]
+    [InlineData("close")]
+    [InlineData("cancel")]
+    public async Task EnglishClassicResourcePromptCancelsWithoutOpeningTheFolderPicker(string action) =>
+        await session.Dispatch(async () =>
+    {
+        string before = EditorLocalization.CurrentLanguage;
+        var owner = new EditorStartupWindow();
+        try
+        {
+            owner.ApplyPreferences(new EditorPreferences { Language = "en", ThemeIndex = 1 });
+            owner.Show();
+            var task = EditorClassicToonResourcePicker.ChooseForStartupAsync(owner, Token);
+            Dispatcher.UIThread.RunJobs();
+            var dialog = Assert.Single(owner.OwnedWindows);
+            using var frame = HeadlessTestHost.CaptureLayoutFrame(dialog);
+            var cancel = Assert.Single(dialog.GetVisualDescendants().OfType<Button>(), button => button.IsCancel);
+            Assert.Equal("Cancel", cancel.Content);
+            if (action == "escape") Press(dialog, Key.Escape);
+            else if (action == "close") dialog.Close();
+            else
+            {
+                var center = cancel.TranslatePoint(new Rect(cancel.Bounds.Size).Center, dialog)!.Value;
+                Assert.True(new Rect(dialog.ClientSize).Contains(center));
+                dialog.MouseDown(center, MouseButton.Left);
+                dialog.MouseUp(center, MouseButton.Left);
+            }
+            var result = await task;
+            Assert.False(result.Proceed);
+            Assert.Null(result.Resources);
+            Assert.Empty(owner.OwnedWindows);
+        }
+        finally
+        {
+            foreach (var child in owner.OwnedWindows.ToArray()) child.Close();
+            owner.Close();
+            EditorLocalization.SetLanguage(before);
+            Dispatcher.UIThread.RunJobs();
+        }
+        return true;
+    }, Token).WaitAsync(TimeSpan.FromSeconds(20), Token);
+
+    [Theory]
+    [InlineData("primary", 1)]
+    [InlineData("tab", 2)]
+    [InlineData("escape", 0)]
+    [InlineData("close", 0)]
+    public async Task WrappedSharedChoicesKeepKeyboardOrderAndSafeDismissal(string action, int expected) =>
+        await session.Dispatch(async () =>
+    {
+        var owner = new Window();
+        owner.Show();
+        try
+        {
+            var task = EditorDialogs.ChooseAsync(owner, "Project", "Save changes?",
+                ["Cancel", "Save a separate copy before continuing", "Discard all unsaved changes"],
+                primary: 1, danger: 2);
+            Dispatcher.UIThread.RunJobs();
+            var dialog = Assert.Single(owner.OwnedWindows);
+            using var frame = HeadlessTestHost.CaptureLayoutFrame(dialog);
+            var buttons = dialog.GetVisualDescendants().OfType<Button>().ToArray();
+            Assert.Equal(3, buttons.Length);
+            Assert.True(buttons[0].IsCancel);
+            Assert.True(buttons[1].IsDefault);
+            Assert.Contains("danger", buttons[2].Classes);
+            Assert.True(buttons[2].Bounds.Top > buttons[0].Bounds.Top);
+
+            if (action == "primary") Press(dialog, Key.Enter);
+            else if (action == "tab")
+            {
+                Assert.True(buttons[1].Focus());
+                Press(dialog, Key.Tab);
+                Assert.True(buttons[2].IsFocused);
+                Press(dialog, Key.Space);
+            }
+            else if (action == "escape") Press(dialog, Key.Escape);
+            else dialog.Close();
+            Assert.Equal(expected, await task);
+            Assert.Empty(owner.OwnedWindows);
+        }
+        finally
+        {
+            foreach (var child in owner.OwnedWindows.ToArray()) child.Close();
+            owner.Close();
             Dispatcher.UIThread.RunJobs();
         }
         return true;

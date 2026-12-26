@@ -23,6 +23,7 @@ public sealed record EditorPreferences
     public const float MinCameraSensitivity = 0.2f;
     public const float MaxCameraSensitivity = 3.0f;
     public const float DefaultCameraSensitivity = 1.0f;
+    internal const string FileName = "editor-preferences.json";
     private const int MaximumFileBytes = 512 * 1024;
     private static JsonSerializerOptions JsonOptions => EditorLocalJsonStorage.StrictJsonOptions;
 
@@ -134,7 +135,7 @@ public sealed record EditorPreferences
     [JsonIgnore]
     public static string DirectoryPath => EditorUserDataPaths.Current.ConfigDirectory;
     [JsonIgnore]
-    public static string DefaultPath => Path.Combine(DirectoryPath, "editor-preferences.json");
+    public static string DefaultPath => Path.Combine(DirectoryPath, FileName);
     [JsonIgnore]
     public static string DefaultOutputPath => Path.Combine(DirectoryPath, "editor-output.json");
     [JsonIgnore]

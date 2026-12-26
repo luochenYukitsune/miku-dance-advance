@@ -91,7 +91,10 @@ public sealed class EditorVpdImportTests : IAsyncDisposable
             Assert.Contains("Bone0 → " + CpLeft, message);
             if (shape == "split") Assert.Contains("Bone1 → " + UtfRight, message);
             File.WriteAllText(path, "replaced after inspection");
-            var buttons = Assert.IsType<StackPanel>(Assert.IsType<StackPanel>(prompt.Content).Children[1]);
+            var buttons = Assert.IsType<WrapPanel>(Assert.IsType<StackPanel>(prompt.Content).Children[1]);
+            var cancel = Assert.Single(buttons.Children.OfType<Button>(), b => b.IsCancel);
+            Assert.Same(buttons.Children[0], cancel);
+            Assert.Equal(EditorLocalization.Text("取消"), cancel.Content);
             var button = Assert.Single(buttons.Children.OfType<Button>(), b => Equals(b.Content, choice == 1 ? "UTF-8" : "CP932"));
             button.RaiseEvent(new(Button.ClickEvent));
             Assert.True(await import);
