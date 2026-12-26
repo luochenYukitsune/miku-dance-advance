@@ -115,9 +115,7 @@ public sealed partial class EditorProjectWorkspace
         var applyClearSceneDrafts = (clearCamera || clearLight) && HostBridge is not null
             ? HostBridge.PrepareClearSceneDrafts(clearCamera, clearLight)
             : null;
-        var applyClearShadow = registerSelfShadowDraft && HostBridge?.CaptureSelfShadowDraft() is { } shadow
-            ? HostBridge.PrepareSelfShadowDraft(shadow, clearDraft: true)
-            : null;
+        var applyClearShadow = registerSelfShadowDraft ? HostBridge?.PrepareClearSelfShadowDrafts() : null;
         Action<bool>? postRefresh = null;
         bool hasPostRefresh = applyClearSceneDrafts is not null || applyClearShadow is not null;
         Edit(edit =>
