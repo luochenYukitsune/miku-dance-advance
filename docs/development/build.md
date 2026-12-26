@@ -119,6 +119,7 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 
 - `scripts/ci-native-deps.ps1`：一次编译 Bullet 刚体／软体、MikkTSpace（静态链接 CRT）并下载校验 DXC；
 - `scripts/ci-windows-build.ps1`：构建包含原生物理库、DXC、固定版本 FFmpeg 与 .NET 自包含运行时的 Windows x64 发布目录；
+- `scripts/ci-development-notices.ps1` 在上传 `MDA-modern-development-win-x64` 之前，从同次自包含发布目录的依赖图、NuGet 缓存及仓内清单单独导出声明。两处总声明的本地链接须按大小写可达。核对 `licenses/dotnet-runtime` 的运行时原文、`licenses/NuGet` 和 `licenses/NuGet-upstream`、DXC 清单与原件、各组件声明，按同次安装清单逐件比对。保留开发调试符号和原有声明位置，拒绝冲突，不带入安装回执及发行说明。可先在 PowerShell 7 下运行 `./scripts/test-development-notices.ps1` 检查复制及拒绝路径。开发附件不作为发布凭据。
 - `scripts/ci-stage-upscalers.ps1` 与 `scripts/ci-stage-classic.ps1`：向发布目录装配 FSR／XeSS 超分组件与传统引擎组件（见 [Classic 原生目录](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.D3D9.Compatibility) 和 [MikkTSpace 目录](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.Mikktspace)）；
 - `scripts/ci-package-installer.ps1`：先调用 `scripts/check-native-portability.py` 检查发布目录内所有原生库的依赖与 x86-64 基线指令集，通过后调用 Inno Setup 编译 `installer/MDA.iss` 生成 `MDA-<版本>-win-x64-setup.exe`。
 

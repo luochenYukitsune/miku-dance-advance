@@ -121,8 +121,8 @@ public static partial class PmaProjectStore
             if (targetKind == PmaPackageKind.Classic)
                 ValidateContentSelection(convertedDocument, manifest, effectiveModern ?? ModernFeatures);
             var sources = files.Values.DistinctBy(file => file.Sha256)
-                .ToDictionary(file => file.Sha256, file => Path.Combine(stage, file.Path), StringComparer.Ordinal);
-            WriteArchive(temporary, manifest, sources, limits, targetKind, cancellationToken);
+                .ToDictionary(file => file.Sha256, file => new BlobSource(Path.Combine(stage, file.Path), file.Length), StringComparer.Ordinal);
+            WriteArchive(temporary, SerializeManifest(manifest, limits), sources, limits, targetKind, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporary, destination);
             published = true;

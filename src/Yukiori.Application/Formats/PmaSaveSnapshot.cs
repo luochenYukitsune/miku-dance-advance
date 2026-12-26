@@ -151,6 +151,19 @@ internal sealed class PmaSaveTargets
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SaveConcurrencyGuard> guards =
         new(AssetPathSafety.PathComparer);
 
+    // A single receipt bounds memory across Save As destinations. Only the exact guard token
+    // returned after publication can match. Concurrent saves may evict a hit, never manufacture one.
+    private sealed record Receipt(SaveTargetToken Token, string ManifestHash, long ExpandedLimit);
+    private volatile Receipt? lastPublication;
+
+    internal void RememberPublication(SaveTargetToken token, string manifestHash, long expandedLimit)
+        => lastPublication = new(token, manifestHash, expandedLimit);
+
+    internal bool CanReuse(SaveTargetToken expected, string manifestHash, PmaLoadOptions limits)
+        => lastPublication is { } receipt && ReferenceEquals(receipt.Token, expected)
+            && receipt.ManifestHash == manifestHash && expected.ExpectedLength <= limits.MaxPackageBytes
+            && receipt.ExpandedLimit <= limits.MaxExpandedBytes;
+
     private static SaveConcurrencyGuard FromToken(SaveTargetToken token)
     {
         var guard = new SaveConcurrencyGuard();
