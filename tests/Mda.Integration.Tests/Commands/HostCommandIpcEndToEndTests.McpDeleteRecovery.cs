@@ -105,6 +105,14 @@ public sealed partial class HostCommandIpcEndToEndTests
         Assert.Equal(new ProjectRevision(doc, 3), Received(done));
         Assert.Equal(prior, (await Rows()).GetArrayLength());
         await peer.CallAsync(tool, args, now, McpErrorCode.ConfirmationAlreadyConsumed);
+        var deletion = ws.TopUndoEntryId;
+        string restoreTool = "mda." + prefix + (motion ? ".set" : ".add");
+        session.UpdatePolicy(McpAuthorizationPolicy.CreateCustom(allowAllScopes: true, deniedTools: [restoreTool]));
+        await peer.CallAsync("scene.undo", meta: Target("back", new(doc, 3)), error: McpErrorCode.Unauthorized);
+        Assert.Equal(deletion, ws.TopUndoEntryId);
+        Assert.Equal(3, host.Coordinator.EventStream.LatestSequence);
+        Assert.Equal(prior, (await Rows()).GetArrayLength());
+        session.UpdatePolicy(McpAuthorizationPolicy.FullControl);
         var back = await ConfirmUndoAsync(peer, ws, "back", new(doc, 3));
         Assert.True(JsonElement.DeepEquals(snapshot, await Rows()));
         Assert.Equal(new ProjectRevision(doc, 4), Received(back));

@@ -493,7 +493,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         };
         var editor = new MotionEditor(actor.Motion);
         var plan = editor.PrepareRegister(new VmdMotion { IkKeyframes = [record] });
-        CheckRegistration(plan.Conflicts.Count, frameBound: false);
+        CheckRegistration(plan.Conflicts.Count, plan.InsertsNewAddress, frameBound: false);
         editor.Apply(plan, confirmOverwrite: true);
         edit.Motions[idx] = host.CaptureActorMotion(actor, editor.ExportMotion());
 
@@ -838,7 +838,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         var (vmd, _) = PluginAssetInterchangeConverters.ConvertMotionToVmd(neutralMotion, actorModelName);
         var editor = new MotionEditor(actor.Motion);
         var plan = editor.PrepareRegister(vmd!);
-        CheckRegistration(plan.Conflicts.Count);
+        CheckRegistration(plan.Conflicts.Count, plan.InsertsNewAddress);
         editor.Apply(plan, confirmOverwrite: true);
         edit.Motions[idx] = host.CaptureActorMotion(actor, editor.ExportMotion());
 
@@ -892,7 +892,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         var (vmd, _) = PluginAssetInterchangeConverters.ConvertMotionToVmd(neutralMotion, actorModelName);
         var editor = new MotionEditor(actor.Motion);
         var plan = editor.PrepareRegister(vmd!);
-        CheckRegistration(plan.Conflicts.Count);
+        CheckRegistration(plan.Conflicts.Count, plan.InsertsNewAddress);
         editor.Apply(plan, confirmOverwrite: true);
         edit.Motions[idx] = host.CaptureActorMotion(actor, editor.ExportMotion());
 
@@ -942,7 +942,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         {
             IkKeyframes = [new VmdIkKeyframe { Frame = keyframe.Frame, Visible = keyframe.Visible, Switches = switches }]
         });
-        CheckRegistration(plan.Conflicts.Count);
+        CheckRegistration(plan.Conflicts.Count, plan.InsertsNewAddress);
         editor.Apply(plan, confirmOverwrite: true);
         edit.Motions[idx] = host.CaptureActorMotion(actor, editor.ExportMotion());
 
@@ -956,11 +956,11 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
 
     internal Action<bool>? CheckOverwrite { get; set; }
     internal bool ReplacedKey { get; private set; }
-    internal bool RegisteredKey { get; private set; }
+    internal bool InsertedKey { get; private set; }
 
-    private void CheckRegistration(int conflictCount, bool frameBound = true)
+    private void CheckRegistration(int conflictCount, bool insertsKey, bool frameBound = true)
     {
-        RegisteredKey = true;
+        InsertedKey |= insertsKey;
         if (conflictCount == 0) return;
         CheckOverwrite?.Invoke(frameBound);
         ReplacedKey = true;
@@ -1117,7 +1117,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         var currentScene = edit.SceneMotion?.Motion ?? new VmdMotion { ModelName = "カメラ・照明" };
         var sceneEditor = new SceneTrackEditor(currentScene);
         var plan = sceneEditor.PrepareRegister(sceneVmd!);
-        CheckRegistration(plan.Conflicts.Count, frameBound);
+        CheckRegistration(plan.Conflicts.Count, plan.Conflicts.Count == 0, frameBound);
         sceneEditor.Apply(plan, confirmOverwrite: true);
         var nextMotion = sceneEditor.ExportMotion();
         edit.SceneMotion = SceneMotionAsset.FromMotion(

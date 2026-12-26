@@ -340,25 +340,40 @@ public sealed class McpJsonRpcDispatcher
     private static readonly CommandError NeedsEffectConfirmation =
         new(CommandErrorCode.Unauthorized, "The resolved edit requires confirmation.");
 
-    private void AuthorizeEffect(McpSession session, McpToolDescriptor requested,
-        string? command, bool sensitive, bool bound, bool confirmed)
+    private void AuthorizeEffect(McpSession session, McpToolDescriptor requested, CommandEditEffect effect, bool confirmed)
     {
-        if (!bound)
+        if (!effect.TargetBound)
             throw new CommandRejectedException(new CommandError(CommandErrorCode.InvalidPayload,
                 "Overwriting a key requires an explicit target frame."));
 
-        // A replay must also be permitted as the operation it actually performs.
-        var effect = command == requested.CommandName ? requested :
-            _catalog.ListAll().FirstOrDefault(candidate => candidate.CommandName == command);
-        if (session.State != McpSessionState.Ready || effect is null ||
-            session.AuthorizeTool(requested).Kind == McpAuthorizationDecisionKind.Denied ||
-            (sensitive && session.Policy.MaxRiskLevel < McpToolRiskLevel.Sensitive))
+        var policy = session.Policy;
+        if (session.State != McpSessionState.Ready ||
+            (effect.Sensitive && policy.MaxRiskLevel < McpToolRiskLevel.Sensitive))
             throw new UnauthorizedAccessException("The current session cannot perform this edit.");
-        var decision = session.AuthorizeTool(effect);
-        if (decision.Kind == McpAuthorizationDecisionKind.Denied)
-            throw new UnauthorizedAccessException(decision.Reason);
-        if (!confirmed && (sensitive || decision.Kind == McpAuthorizationDecisionKind.RequiresConfirmation))
+
+        // Evaluate every affected tool before offering a challenge. Granting confirmation
+        // can never supply a missing permission for another part of the same transaction.
+        bool needsConfirmation = effect.Sensitive;
+        Check(requested);
+        if (effect.CommandName != requested.CommandName)
+            Check(Resolve(effect.CommandName));
+        if (effect.AdditionalCommandName is { } additional)
+            Check(Resolve(additional));
+
+        if (!confirmed && needsConfirmation)
             throw new CommandRejectedException(NeedsEffectConfirmation);
+
+        McpToolDescriptor Resolve(string? command) =>
+            _catalog.ListAll().FirstOrDefault(candidate => candidate.CommandName == command)
+            ?? throw new UnauthorizedAccessException("The edit is not bound to a known tool.");
+
+        void Check(McpToolDescriptor tool)
+        {
+            var decision = policy.Evaluate(tool);
+            if (decision.Kind == McpAuthorizationDecisionKind.Denied)
+                throw new UnauthorizedAccessException(decision.Reason);
+            needsConfirmation |= decision.Kind == McpAuthorizationDecisionKind.RequiresConfirmation;
+        }
     }
 
     private string Challenge(JsonRpcId id, McpToolDescriptor tool,
@@ -554,8 +569,7 @@ public sealed class McpJsonRpcDispatcher
             payloadJson: argsDigest.CanonicalJson,
             issuedAtUtc: _timeProvider.GetUtcNow())
         {
-            EffectGuard = (command, sensitive, bound) =>
-                AuthorizeEffect(session, tool, command, sensitive, bound, metadata.Confirmation.HasValue)
+            EffectGuard = effect => AuthorizeEffect(session, tool, effect, metadata.Confirmation.HasValue)
         };
 
         CommandResultEnvelope commandResult;

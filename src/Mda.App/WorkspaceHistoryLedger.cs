@@ -148,7 +148,7 @@ internal abstract class WorkspaceHistoryEntry
     internal long EntryId { get; }
     internal string? CommandName { get; set; }
     internal bool ReplacedKey { get; set; }
-    internal bool RegisteredKey { get; set; }
+    internal bool InsertedKey { get; set; }
     internal string? UndoDescription { get; }
 
     private protected virtual bool PreservePoseDrafts => false;

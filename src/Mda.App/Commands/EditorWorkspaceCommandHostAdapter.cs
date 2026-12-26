@@ -63,7 +63,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         CommandHostHistoryToken currentToken = CaptureCurrentHistoryToken();
         var staged = transaction as WorkspacePluginStagedTransaction;
         if (staged is not null && Envelope is { } request)
-            staged.CheckOverwrite = bound => request.AuthorizeEffect(request.CommandName, sensitive: true, bound);
+            staged.CheckOverwrite = bound => request.AuthorizeEffect(new(request.CommandName, Sensitive: true, TargetBound: bound));
 
         if (onCommitted is not null)
         {
@@ -73,7 +73,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
                     entry.EntryId != currentToken.TopUndoEntryId)
                 {
                     entry.CommandName = Envelope?.CommandName;
-                    entry.RegisteredKey = staged?.RegisteredKey == true;
+                    entry.InsertedKey = staged?.InsertedKey == true;
                     entry.ReplacedKey = staged?.ReplacedKey == true;
                 }
                 onCommitted(new CommandHostHistoryToken(
@@ -162,17 +162,25 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
 
         // Resolve on the UI owner immediately before replay. Untagged local edits cannot
         // be attributed to an authorized tool and are left for the local editor.
-        string? effect = undoing ? entry.CommandName switch
-        {
-            CharacterCommandHandler.AddCommand => CharacterCommandHandler.RemoveCommand,
-            LightingCommandHandler.NativeAddCommand => LightingCommandHandler.NativeRemoveCommand,
-            LightingCommandHandler.GroupAddCommand => LightingCommandHandler.GroupRemoveCommand,
-            MotionCommandHandler.BoneSetCommand => MotionCommandHandler.BoneRemoveCommand,
-            MotionCommandHandler.MorphSetCommand => MotionCommandHandler.MorphRemoveCommand,
-            _ => entry.CommandName
-        } : entry.CommandName;
-        Envelope.AuthorizeEffect(effect, entry.ReplacedKey || (undoing && entry.RegisteredKey));
+        Envelope.AuthorizeEffect(undoing ? UndoEffect(entry) : new(entry.CommandName, Sensitive: entry.ReplacedKey));
     }
+
+    private static CommandEditEffect UndoEffect(WorkspaceHistoryEntry entry) => entry.CommandName switch
+    {
+        CharacterCommandHandler.AddCommand => new(CharacterCommandHandler.RemoveCommand),
+        LightingCommandHandler.NativeAddCommand => new(LightingCommandHandler.NativeRemoveCommand),
+        LightingCommandHandler.GroupAddCommand => new(LightingCommandHandler.GroupRemoveCommand),
+        CharacterCommandHandler.RemoveCommand => new(CharacterCommandHandler.AddCommand, Sensitive: true),
+        LightingCommandHandler.NativeRemoveCommand => new(LightingCommandHandler.NativeAddCommand, Sensitive: true),
+        LightingCommandHandler.GroupRemoveCommand => new(LightingCommandHandler.GroupAddCommand, Sensitive: true),
+        MotionCommandHandler.BoneRemoveCommand => new(MotionCommandHandler.BoneSetCommand, Sensitive: true),
+        MotionCommandHandler.MorphRemoveCommand => new(MotionCommandHandler.MorphSetCommand, Sensitive: true),
+        MotionCommandHandler.BoneSetCommand when entry.InsertedKey =>
+            new(MotionCommandHandler.BoneRemoveCommand, entry.ReplacedKey ? entry.CommandName : null),
+        MotionCommandHandler.MorphSetCommand when entry.InsertedKey =>
+            new(MotionCommandHandler.MorphRemoveCommand, entry.ReplacedKey ? entry.CommandName : null),
+        _ => new(entry.CommandName, Sensitive: entry.ReplacedKey || entry.InsertedKey)
+    };
 
     public Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
     {

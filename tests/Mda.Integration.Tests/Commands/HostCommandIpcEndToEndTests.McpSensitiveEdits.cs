@@ -175,6 +175,12 @@ public sealed partial class HostCommandIpcEndToEndTests
         var id = await Ask(peer, "character.remove", args, "drop", target);
         var result = await peer.CallAsync("character.remove", args, Target("drop", target, Permit(peer, id)));
         Assert.Equal(remaining.ToArray(), await Actors(1));
+        peer.Bridge.Session.UpdatePolicy(McpAuthorizationPolicy.CreateCustom(
+            allowAllScopes: true, deniedTools: ["mda.character.add"]));
+        await peer.CallAsync("scene.undo", meta: Target("back", Received(result)), error: McpErrorCode.Unauthorized);
+        Assert.Equal(remaining.ToArray(), await Actors(1));
+        Assert.Equal(1, host.Coordinator.EventStream.LatestSequence);
+        peer.Bridge.Session.UpdatePolicy(McpAuthorizationPolicy.FullControl);
         var back = await ConfirmUndoAsync(peer, ws, "back", Received(result));
         Assert.Equal(all, await Actors(2));
         var restored = new ProjectRevision(doc, 2);
@@ -284,5 +290,67 @@ public sealed partial class HostCommandIpcEndToEndTests
         await peer.CallAsync(tool, replacement, Target("stale", prior, token), McpErrorCode.RevisionConflict);
         Assert.Equal(3, host.Coordinator.EventStream.LatestSequence);
         Assert.Equal(3, state.Current.Revision);
+    }
+
+    [Theory]
+    [InlineData("motion.morph", false)]
+    [InlineData("motion.morph", true)]
+    [InlineData("motion.bone", false)]
+    [InlineData("motion.bone", true)]
+    public async Task Mcp_UndoChecksEachDistinctTrackEffectBeforeAskingForApproval(string track, bool mixed)
+    {
+        using var workspace = CreateWorkspace();
+        var objectId = SeedActor(workspace);
+        await using var listener = new InMemoryCommandTransportListener();
+        await using var host = HostCommandIpcService.CreateForWorkspace(workspace, listener);
+        await host.StartAsync(Ct);
+        await using var peer = new McpPeer(host, McpAuthorizationPolicy.AssistedAuthoring);
+        await peer.InitializeAsync();
+        var state = host.Coordinator.RevisionState;
+        string set = track + ".set";
+        object Key(int frame, float value) => track == "motion.bone"
+            ? new { boneName = "root", frame, translation = new[] { value, 0, 0 } }
+            : new { morphName = "smile", frame, weight = value };
+        object Payload(params object[] keyframes) => new { objectId, keyframes };
+        await peer.CallAsync(set, Payload(Key(13, .125f)), Target("seed", state.Current));
+        var prior = workspace.TopUndoEntryId;
+        var change = mixed ? Payload(Key(13, .625f), Key(29, .375f)) : Payload(Key(13, .625f));
+        object approval = Permit(peer, await Ask(peer, set, change, "change", state.Current));
+        await peer.CallAsync(set, change, Target("change", state.Current, approval));
+        var after = state.Current;
+        var top = workspace.TopUndoEntryId;
+        Assert.NotEqual(prior, top);
+
+        void Deny(string operation) => peer.Bridge.Session.UpdatePolicy(McpAuthorizationPolicy.CreateCustom(
+            CommandScopeSet.Of(McpScopes.MotionWrite, McpScopes.MotionRead, McpScopes.SceneWrite, McpScopes.SceneRead),
+            deniedTools: ["mda." + track + "." + operation]));
+
+        async Task CheckDenied()
+        {
+            await peer.CallAsync("scene.undo", meta: Target("back", after), error: McpErrorCode.Unauthorized);
+            Assert.Equal(after, state.Current);
+            Assert.Equal(top, workspace.TopUndoEntryId);
+            Assert.False(workspace.CanRedo);
+            Assert.Equal(2, host.Coordinator.EventStream.LatestSequence);
+        }
+
+        Deny("set");
+        await CheckDenied();
+        Deny("remove");
+        if (mixed)
+        {
+            await CheckDenied();
+            peer.Bridge.Session.UpdatePolicy(McpAuthorizationPolicy.AssistedAuthoring);
+        }
+        // A pure replacement restores a value without removing any address.
+        await ConfirmUndoAsync(peer, workspace, "back", after);
+        Assert.Equal(prior, workspace.TopUndoEntryId);
+        Assert.Equal(top, workspace.TopRedoEntryId);
+        var motion = Content(await peer.CallAsync("motion.get", new { objectId }));
+        bool bone = track == "motion.bone";
+        var key = Assert.Single(motion.GetProperty(bone ? "boneKeyframes" : "morphKeyframes").EnumerateArray());
+        Assert.Equal(13, key.GetProperty("frame").GetInt32());
+        Assert.Equal(.125f, (bone ? key.GetProperty("translation")[0] : key.GetProperty("weight")).GetSingle());
+        Assert.Equal(3, host.Coordinator.EventStream.LatestSequence);
     }
 }
