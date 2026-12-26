@@ -150,7 +150,26 @@ public partial class EditorWindow
         if (args.PropertyName == nameof(EditorSceneInspectorViewModel.ShowsPrimaryLightTrack)) ScheduleDockRefresh();
     }
 
-    private void OnDockWorkspaceChanged(object? sender, EventArgs args) => ScheduleDockRefresh();
+    private void OnDockWorkspaceChanged(object? sender, EventArgs args)
+    {
+        ScheduleDockRefresh();
+        ScheduleElementRefresh();
+    }
+
+    private bool elementRefreshPending;
+
+    private void ScheduleElementRefresh()
+    {
+        if (elementRefreshPending) return;
+        elementRefreshPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            elementRefreshPending = false;
+            if (_shell is not { } shell) return;
+            shell.MorphDock.Refresh();
+            shell.Browser.SyncStatusProjection(shell.Animation);
+        });
+    }
 
     private void ScheduleDockRefresh()
     {

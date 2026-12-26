@@ -12,7 +12,32 @@
              x:Class="Mda.App.EditorModelBrowser"
              x:DataType="local:EditorModelBrowserViewModel"
              Background="{DynamicResource EditorPanelSurface}">
+  <UserControl.Resources>
+    <TreeDataTemplate x:Key="BrowserElementTemplate" x:DataType="local:EditorElementNode" ItemsSource="{Binding Children}">
+      <Grid ColumnDefinitions="*,Auto" ToolTip.Tip="{Binding ToolTip}">
+        <TextBlock Text="{Binding DisplayName}" Classes.browserGroup="{Binding IsGroup}" TextTrimming="CharacterEllipsis" />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" Margin="6,0,0,0" VerticalAlignment="Center">
+          <StackPanel Name="DraftBadge" Orientation="Horizontal" Spacing="2" IsVisible="{Binding HasDraft}"
+                      ToolTip.Tip="{DynamicResource Mda.Text.Browser.BadgeDraft}">
+            <Ellipse Width="7" Height="7" Fill="{DynamicResource MdaWarning}" />
+            <TextBlock Text="{Binding DraftChildCount}" Classes="caption" IsVisible="{Binding IsGroup}" />
+          </StackPanel>
+          <StackPanel Name="KeyframeBadge" Orientation="Horizontal" Spacing="2" IsVisible="{Binding HasKeyframeAtCurrentFrame}"
+                      ToolTip.Tip="{DynamicResource Mda.Text.Browser.BadgeKeyframe}">
+            <Rectangle Width="7" Height="7" RenderTransform="rotate(45deg)" Fill="{DynamicResource EditorSelection}" />
+            <TextBlock Text="{Binding KeyframeChildCount}" Classes="caption" IsVisible="{Binding IsGroup}" />
+          </StackPanel>
+          <TextBlock Name="IkBadge" Text="{DynamicResource Mda.Text.Browser.Ik}" ToolTip.Tip="{DynamicResource Mda.Text.Browser.BadgeIk}"
+                     IsVisible="{Binding IsIkBone}" Classes="caption" Classes.ikEnabled="{Binding IsIkEnabledAtCurrentFrame, TargetNullValue=False}" />
+          <TextBlock Text="{Binding GroupCount}" Classes="caption" IsVisible="{Binding IsGroup}" />
+        </StackPanel>
+      </Grid>
+    </TreeDataTemplate>
+  </UserControl.Resources>
   <UserControl.Styles>
+    <Style Selector="TreeView.animationTree TextBlock.ikEnabled">
+      <Setter Property="Foreground" Value="{DynamicResource MdaAccentSoft}" />
+    </Style>
     <Style Selector="ListBox.models ListBoxItem">
       <Setter Property="Height" Value="30" /><Setter Property="MinHeight" Value="30" /><Setter Property="Padding" Value="12,3" />
     </Style>
@@ -130,20 +155,17 @@
                   IsVisible="{Binding IsHierarchyExpanded}">
         <TabItem Header="{DynamicResource Mda.Text.7fbaf8247802}">
           <Grid RowDefinitions="44,*">
-            <TextBox Name="BoneSearchBox" Classes="editorSearch" Margin="10,8" Watermark="{DynamicResource Mda.Text.d66190d341ec}"
-                     Text="{Binding BoneSearchText, Mode=TwoWay}" IsEnabled="{Binding HasSelectedModel}"
-                     ToolTip.Tip="{DynamicResource Mda.Text.f761ebd685c1}" />
+            <Grid ColumnDefinitions="*,Auto" Margin="10,8" ColumnSpacing="4">
+              <TextBox Name="BoneSearchBox" Classes="editorSearch" MinWidth="0" Watermark="{DynamicResource Mda.Text.d66190d341ec}"
+                       Text="{Binding BoneSearchText, Mode=TwoWay}" IsEnabled="{Binding HasSelectedModel}"
+                       ToolTip.Tip="{DynamicResource Mda.Text.f761ebd685c1}" />
+              <Button Grid.Column="1" Name="LocateBoneButton" Click="LocateElement" Content="{DynamicResource Mda.Text.Browser.LocateSelected}"
+                      MinHeight="24" Padding="7,0" IsEnabled="{Binding HasSelectedModel}" />
+            </Grid>
             <Grid Grid.Row="1">
               <TreeView Name="BoneTree" Classes="animationTree" ItemsSource="{Binding BoneGroups}"
                         SelectedItem="{Binding SelectedBoneNode, Mode=OneWay}" SelectionChanged="BoneSelectionChanged"
-                        SelectionMode="Single" AutoScrollToSelectedItem="True">
-                <TreeView.ItemTemplate><TreeDataTemplate x:DataType="local:EditorElementNode" ItemsSource="{Binding Children}">
-                  <Grid ColumnDefinitions="*,Auto" ToolTip.Tip="{Binding ToolTip}">
-                    <TextBlock Text="{Binding DisplayName}" Classes.browserGroup="{Binding IsGroup}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="1" Text="{Binding GroupCount}" Classes="caption" Margin="8,0,0,0" VerticalAlignment="Center" />
-                  </Grid>
-                </TreeDataTemplate></TreeView.ItemTemplate>
-              </TreeView>
+                        SelectionMode="Single" AutoScrollToSelectedItem="True" ItemTemplate="{StaticResource BrowserElementTemplate}" />
               <TextBlock Text="{Binding BoneEmptyPrompt}" Classes="caption" IsVisible="{Binding HasNoBoneResults}"
                          Margin="12,5,12,0" VerticalAlignment="Top" TextWrapping="Wrap" IsHitTestVisible="False" />
             </Grid>
@@ -151,20 +173,17 @@
         </TabItem>
         <TabItem Header="{DynamicResource Mda.Text.c762ed73d49b}">
           <Grid RowDefinitions="44,*">
-            <TextBox Name="MorphSearchBox" Classes="editorSearch" Margin="10,8" Watermark="{DynamicResource Mda.Text.273531987365}"
-                     Text="{Binding MorphSearchText, Mode=TwoWay}" IsEnabled="{Binding HasSelectedModel}"
-                     ToolTip.Tip="{DynamicResource Mda.Text.35dad6691a0e}" />
+            <Grid ColumnDefinitions="*,Auto" Margin="10,8" ColumnSpacing="4">
+              <TextBox Name="MorphSearchBox" Classes="editorSearch" MinWidth="0" Watermark="{DynamicResource Mda.Text.273531987365}"
+                       Text="{Binding MorphSearchText, Mode=TwoWay}" IsEnabled="{Binding HasSelectedModel}"
+                       ToolTip.Tip="{DynamicResource Mda.Text.35dad6691a0e}" />
+              <Button Grid.Column="1" Name="LocateMorphButton" Click="LocateElement" Content="{DynamicResource Mda.Text.Browser.LocateSelected}"
+                      MinHeight="24" Padding="7,0" IsEnabled="{Binding HasSelectedModel}" />
+            </Grid>
             <Grid Grid.Row="1">
               <TreeView Name="MorphTree" Classes="animationTree" ItemsSource="{Binding MorphGroups}"
                         SelectedItem="{Binding SelectedMorphNode, Mode=OneWay}" SelectionChanged="MorphSelectionChanged"
-                        SelectionMode="Single" AutoScrollToSelectedItem="True">
-                <TreeView.ItemTemplate><TreeDataTemplate x:DataType="local:EditorElementNode" ItemsSource="{Binding Children}">
-                  <Grid ColumnDefinitions="*,Auto" ToolTip.Tip="{Binding ToolTip}">
-                    <TextBlock Text="{Binding DisplayName}" Classes.browserGroup="{Binding IsGroup}" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="1" Text="{Binding GroupCount}" Classes="caption" Margin="8,0,0,0" VerticalAlignment="Center" />
-                  </Grid>
-                </TreeDataTemplate></TreeView.ItemTemplate>
-              </TreeView>
+                        SelectionMode="Single" AutoScrollToSelectedItem="True" ItemTemplate="{StaticResource BrowserElementTemplate}" />
               <TextBlock Text="{Binding MorphEmptyPrompt}" Classes="caption" IsVisible="{Binding HasNoMorphResults}"
                          Margin="12,5,12,0" VerticalAlignment="Top" TextWrapping="Wrap" IsHitTestVisible="False" />
             </Grid>

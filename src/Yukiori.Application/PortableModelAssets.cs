@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Yukiori.Core;
 using Yukiori.Formats;
+using Yukiori.Formats.Pmx.Editing;
 
 namespace Yukiori.Application;
 
@@ -197,28 +198,7 @@ internal static class PortableModelAssets
         if (replacement is not null || Path.GetExtension(path).Equals(".pmx", StringComparison.OrdinalIgnoreCase))
         {
             var model = replacement ?? PmxReader.Read(source, new() { MaxInputBytes = limits.FileBytes });
-            // Only textures a material binds are dependencies. An unreferenced table entry is never loaded
-            // by the renderer, so it must not be copied into a shareable package either: blank it to keep
-            // every material's texture index unchanged.
-            var referenced = new HashSet<int>();
-            foreach (var material in model.Materials)
-            {
-                // The renderer ignores the sphere slot when sphere mapping is off; another material binding
-                // the same texture still keeps it.
-                referenced.Add(material.TextureIndex);
-                if (material.SphereMode != PmxSphereMode.None) referenced.Add(material.SphereTextureIndex);
-                if (material.ToonMode == PmxToonMode.Separate) referenced.Add(material.ToonTextureIndex);
-            }
-            string[] textures = model.Textures.Select((name, index) => referenced.Contains(index) ? Copy(name) : "").ToArray();
-            var copy = new PmxModel
-            {
-                Header = model.Header, Name = model.Name, EnglishName = model.EnglishName,
-                Comment = model.Comment, EnglishComment = model.EnglishComment,
-                Vertices = model.Vertices, Faces = model.Faces, Textures = textures,
-                Materials = model.Materials, Bones = model.Bones, Morphs = model.Morphs,
-                DisplayFrames = model.DisplayFrames, RigidBodies = model.RigidBodies,
-                Joints = model.Joints, SoftBodies = model.SoftBodies,
-            };
+            var copy = PmxCharacterAssetExporter.RemapMaterialTextures(model, Copy);
             modelName = PmxName;
             string temporary = capture.ModelTemporary();
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))

@@ -480,7 +480,8 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     }
 
     private void Edit(Action<SceneProjectEdit> edit, Action? commitMappings, IReadOnlyList<(Guid ObjectId, int BoneIndex)>? preserveWorld = null,
-        bool preservePoseDrafts = false, bool preserveRenderBinding = false, Action<bool>? poseDraftHistory = null, Action<bool>? postRefreshDraftHistory = null)
+        bool preservePoseDrafts = false, bool preserveRenderBinding = false, Action<bool>? poseDraftHistory = null,
+        Action<bool>? postRefreshDraftHistory = null, bool inPlaceCharacterEdit = false)
     {
         RequireNoActivePluginTransaction();
         var session = Session ?? throw new InvalidOperationException(EditorLocalization.Text("请先载入模型。"));
@@ -490,7 +491,9 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         void Prepare(SceneProjectEdit candidate)
         {
             edit(candidate);
-            preparedMetadata = PrepareObjectEditMetadata(candidate);
+            preparedMetadata = inPlaceCharacterEdit && beforeMetadata is EditorClassicDocumentState classic
+                ? classic.WithEditedCharacter(candidate)
+                : PrepareObjectEditMetadata(candidate);
         }
         if (preserveWorld is { Count: > 0 }) session.EditWithWorldPreservation(Prepare, preserveWorld);
         else session.Edit(Prepare);
