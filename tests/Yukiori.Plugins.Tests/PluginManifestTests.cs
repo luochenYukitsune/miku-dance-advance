@@ -138,7 +138,7 @@ public sealed class PluginManifestTests
     }
 
     [Fact(Timeout = 15_000)]
-    public async Task Manifest_accepts_all_20_whitelisted_capabilities()
+    public async Task Manifest_accepts_all_21_whitelisted_capabilities()
     {
         var workspace = new ManifestWorkspace();
         workspace.WriteRawPlugin("all-caps", new
@@ -161,7 +161,7 @@ public sealed class PluginManifestTests
         Assert.True(refresh.Succeeded, refresh.Diagnostic);
         var plugin = Assert.Single(manager.Plugins);
         Assert.Equal(PluginState.Disabled, plugin.State);
-        Assert.Equal(20, plugin.Capabilities!.Count);
+        Assert.Equal(21, plugin.Capabilities!.Count);
     }
 
     private static PluginManager CreateAllCapabilitiesManager() => new(

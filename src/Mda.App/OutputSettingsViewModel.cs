@@ -41,6 +41,7 @@ public sealed record OutputSettingsDraft(ViewOutputPresetDefinition Preset, Expo
 {
     // Keep automatic intent distinct from both an explicit Off and null (inherit the scene).
     internal bool AutomaticAntialiasing { get; init; }
+    internal bool AllowPngOverwrite { get; init; } = true;
 
     public void Validate()
     {

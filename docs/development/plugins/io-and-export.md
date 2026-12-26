@@ -4,7 +4,7 @@ title: 导入导出与离线渲染
 
 # 格式导入导出与离线渲染钩子
 
-Domain 4 开放了四类与资产流通和出片相关的扩展点：`io.importers`、`io.exporters`、`export.frame_processors` 与 `export.sinks`。
+Domain 4 提供可选的单帧 PNG 请求服务，并开放四类与资产流通和出片相关的扩展点：`io.importers`、`io.exporters`、`export.frame_processors` 与 `export.sinks`。
 
 ---
 
@@ -105,3 +105,11 @@ public ValueTask ProcessFrameAsync(ExportFrameProcessorContext context, Cancella
   4. `AbortAsync(Exception? error, ct)` 与 `DisposeAsync()`：导出中途取消或报错时，务必删除未完成的临时文件并释放文件句柄和编码器进程。
 
 不要把 `ExportSinkFrame.RgbaPixels` 的底层内存切片缓存到方法返回之后再读取——宿主会复用像素缓冲区，需要在 `WriteFrameAsync` 返回前完成消费或拷贝。
+
+## 5. 请求宿主输出一帧 PNG
+
+在 API 3 清单中单独声明 `export.request_png`。进程内插件通过 `context.Services.TryGetService<IPluginPngExportService>(out var service)` 查找服务。旧宿主可能不支持此权限，未声明的插件即使可读工作区、导出资产或处理帧，也拿不到该服务。工作进程没有这项宿主服务。
+
+宿主须在 `HostCommandIpcService.CreateForWorkspace` 的选项中提供 `ApprovePluginPngAsync` 并启动服务。默认拒绝。每次调用 `await service.RequestAsync(requestId, frame, token)` 时，宿主核对插件标识、包摘要、文档、修订和帧，向用户展示所选目标及尺寸。取消时返回 null，批准时返回 `PluginPngApproval`。仅在用户明确同意覆盖该目标时设置 `AllowOverwrite`。插件拿不到路径，不能指定程序或编码器。
+
+宿主按原工程和修订依次调用 `export.validate` 和 `export.run`。同一请求重试沿用非空 GUID 和原参数，仍须授权。回执有效期内成功重放返回 `Replayed`，不会再出图。新操作使用新 GUID。发布产生一次导出事件，不更改工程修订或撤销历史。该机制约束宿主代办的导出，进程内插件仍有当前用户的进程权限。

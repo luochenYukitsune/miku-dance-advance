@@ -60,6 +60,12 @@ internal static class EditorTestHost
         return cache;
     }
 
+    internal static void RequireWorkerDirectory(string? cacheRoot, string workerRoot)
+    {
+        string cache = AbsoluteDirectory(cacheRoot, "ModernCacheRoot");
+        RequireChild(Path.Combine(cache, "editor-tests"), AbsoluteDirectory(workerRoot, nameof(workerRoot)));
+    }
+
     private static string AbsoluteDirectory(string? path, string name)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||

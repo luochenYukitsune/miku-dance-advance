@@ -52,6 +52,22 @@ public sealed class EditorTestHostTests
     }
 
     [Fact]
+    public void WorkerDirectoryRequiresANormalizedChildOfTheTestCache()
+    {
+        string mixed = EditorUserDataPaths.Current.RootDirectory + "/.modern";
+        string parent = Path.Combine(Path.GetFullPath(mixed), "editor-tests");
+        EditorTestHost.RequireWorkerDirectory(mixed, Path.Combine(parent, "worker"));
+        Assert.Throws<InvalidOperationException>(() => EditorTestHost.RequireWorkerDirectory(mixed, parent));
+        Assert.Throws<InvalidOperationException>(() => EditorTestHost.RequireWorkerDirectory(mixed,
+            Path.Combine(parent + "-other", "worker")));
+        Assert.Throws<InvalidOperationException>(() => EditorTestHost.RequireWorkerDirectory(mixed,
+            Path.Combine(parent, "worker", "..")));
+        Assert.Throws<InvalidOperationException>(() => EditorTestHost.RequireWorkerDirectory(mixed,
+            Path.Combine(parent, "..", "outside")));
+        Assert.Throws<InvalidOperationException>(() => EditorTestHost.RequireWorkerDirectory(mixed, "relative"));
+    }
+
+    [Fact]
     public void OutputAndWorkspaceMustAgreeOnTheCacheBoundary()
     {
         string workspace = EditorUserDataPaths.Current.RootDirectory;

@@ -30,18 +30,19 @@ public static class PluginCapabilities
     public const string RenderingPostProcess = "rendering.postprocess";
     public const string RenderingEnvironment = "rendering.environment";
 
-    // Domain 4: IO & Offline Export (4)
+    // Domain 4: IO & Offline Export (5)
     public const string IoImporters = "io.importers";
     public const string IoExporters = "io.exporters";
     public const string ExportFrameProcessors = "export.frame_processors";
     public const string ExportSinks = "export.sinks";
+    public const string RequestPng = "export.request_png";
 
     // Domain 5: Events & Persistence (3)
     public const string EditorEvents = "editor.events";
     public const string StorageSettings = "storage.settings";
     public const string StorageProject = "storage.project";
 
-    /// <summary>All 20 standard API 3 capabilities across Domains 1–5.</summary>
+    /// <summary>All 21 standard API 3 capabilities across Domains 1–5.</summary>
     public static IReadOnlyList<string> All { get; } = Array.AsReadOnly([
         WorkspaceRead,
         WorkspaceScene,
@@ -60,6 +61,7 @@ public static class PluginCapabilities
         IoExporters,
         ExportFrameProcessors,
         ExportSinks,
+        RequestPng,
         EditorEvents,
         StorageSettings,
         StorageProject

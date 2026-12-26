@@ -207,11 +207,21 @@ public sealed class CommandScopeSet : IEquatable<CommandScopeSet>
     public override string ToString() => string.Join(',', _scopes);
 }
 
+/// <summary>Actual workspace operation. A mixed history step may both restore and remove keys.</summary>
+public readonly record struct CommandEditEffect(
+    string? CommandName, string? AdditionalCommandName = null, bool Sensitive = false, bool TargetBound = true);
+
 /// <summary>
 /// Immutable incoming command request envelope carrying identity, authorization scopes, target revision, and JSON payload.
 /// </summary>
 public sealed class CommandEnvelope
 {
+    // Host-only guard. It is never a wire field or a permission supplied by a client.
+    internal Action<CommandEditEffect>? EffectGuard { get; init; }
+
+    /// <summary>Check the actual effect, once the workspace owner has resolved the edit or history entry.</summary>
+    public void AuthorizeEffect(CommandEditEffect effect) => EffectGuard?.Invoke(effect);
+
     public CommandProtocolVersion ProtocolVersion { get; }
     public string CommandId { get; }
     public string CommandName { get; }

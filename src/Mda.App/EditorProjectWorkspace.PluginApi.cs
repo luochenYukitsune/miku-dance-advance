@@ -60,6 +60,7 @@ public sealed partial class EditorProjectWorkspace
     internal SkyEnvironmentConfig SkyEnvironment => skyEnvironment;
     internal WorkspacePluginStorageBackend PluginStorageBackend { get; } = new();
     internal Func<Func<Task>, Task>? UiThreadMarshaler { get; set; }
+    internal Commands.PluginPngHost? PluginPngHost { get; set; }
     internal IWorkspaceHostBridge? HostBridge { get; set; }
 
     internal void SetPluginRenderingState(
@@ -135,6 +136,7 @@ public sealed partial class EditorProjectWorkspace
 
     internal int PluginEditRevision => pluginCoordinator.PluginEditRevision;
     internal long HistoryVersion => history.Version;
+    internal WorkspaceHistoryEntry? PeekHistory(bool undoing) => history.Peek(undoing);
     internal long TopUndoEntryId => history.TopUndoEntryId;
     internal long TopRedoEntryId => history.TopRedoEntryId;
     internal void AttachActivePluginEditCommitObserver(object origin, Action<PluginEditCommitSnapshot> observer)

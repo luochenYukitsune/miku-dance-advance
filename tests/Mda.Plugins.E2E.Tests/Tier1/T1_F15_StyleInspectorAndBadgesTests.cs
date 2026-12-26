@@ -445,6 +445,7 @@ public sealed class T1_F15_StyleInspectorAndBadgesTests
         PluginCapabilities.IoImporters => "Mda.Text.Plugins.Capability.IoImporters",
         PluginCapabilities.IoExporters => "Mda.Text.Plugins.Capability.IoExporters",
         PluginCapabilities.ExportFrameProcessors => "Mda.Text.Plugins.Capability.ExportFrameProcessors",
+        PluginCapabilities.RequestPng => "Mda.Text.Plugins.Capability.RequestPng",
         PluginCapabilities.ExportSinks => "Mda.Text.Plugins.Capability.ExportSinks",
         PluginCapabilities.EditorEvents => "Mda.Text.Plugins.Capability.EditorEvents",
         PluginCapabilities.StorageSettings => "Mda.Text.Plugins.Capability.StorageSettings",

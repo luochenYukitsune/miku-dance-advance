@@ -71,19 +71,19 @@ public sealed class ContractAssemblyNeutralityTests
     }
 
     [Fact]
-    public void PluginCapabilities_contains_all_20_domain_1_to_5_capabilities()
+    public void PluginCapabilities_contains_all_21_domain_1_to_5_capabilities()
     {
         string[] expected =
         [
             "workspace.read", "workspace.scene", "workspace.materials", "workspace.animation", "workspace.lighting", "workspace.settings",
             "editor.commands", "editor.menus", "editor.panels", "editor.ui",
             "rendering.styles", "rendering.postprocess", "rendering.environment",
-            "io.importers", "io.exporters", "export.frame_processors", "export.sinks",
+            "io.importers", "io.exporters", "export.frame_processors", "export.sinks", "export.request_png",
             "editor.events", "storage.settings", "storage.project"
         ];
 
-        Assert.Equal(20, PluginCapabilities.All.Count);
-        Assert.Equal(20, PluginCapabilities.All.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(21, PluginCapabilities.All.Count);
+        Assert.Equal(21, PluginCapabilities.All.Distinct(StringComparer.Ordinal).Count());
         foreach (var cap in expected)
             Assert.Contains(cap, PluginCapabilities.All);
     }

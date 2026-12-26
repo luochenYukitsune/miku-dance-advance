@@ -2247,6 +2247,7 @@
   "Mda.Text.Plugins.Capability.IoImporters": "アセットインポート",
   "Mda.Text.Plugins.Capability.IoExporters": "アセットエクスポート",
   "Mda.Text.Plugins.Capability.ExportFrameProcessors": "フレーム処理",
+  "Mda.Text.Plugins.Capability.RequestPng": "ホスト承認による単一フレーム PNG 出力の要求",
   "Mda.Text.Plugins.Capability.ExportSinks": "エクスポートシンク",
   "Mda.Text.Plugins.Capability.EditorEvents": "イベントバス",
   "Mda.Text.Plugins.Capability.StorageSettings": "設定ストレージ",

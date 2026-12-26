@@ -51,6 +51,22 @@ public sealed class MotionEditingTests
         Assert.False(editor.CanRedo);
     }
 
+    [Fact]
+    public void RegistrationClassifiesDistinctAddressesNotDuplicateRecords()
+    {
+        var editor = new MotionEditor(new VmdMotion { BoneKeyframes = [Bone("arm", 3, 1), Bone("arm", 3, 2)] });
+        MotionEditPlan Plan(params VmdBoneKeyframe[] keys) =>
+            editor.PrepareRegister(new VmdMotion { BoneKeyframes = keys });
+
+        var replacement = Plan(Bone("arm", 3, 5), Bone("arm", 3, 6));
+        Assert.Equal(2, Assert.Single(replacement.Conflicts).ExistingRecordCount);
+        Assert.False(replacement.InsertsNewAddress);
+        var mixed = Plan(Bone("arm", 3, 7), Bone("hand", 3, 8));
+        Assert.Equal(2, Assert.Single(mixed.Conflicts).ExistingRecordCount);
+        Assert.True(mixed.InsertsNewAddress);
+        Assert.True(Plan(Bone("arm", 5, 9)).InsertsNewAddress);
+    }
+
     private static VmdBoneKeyframe Bone(string name, uint frame, float x)
         => new() { BoneName = name, Frame = frame, Translation = new Vector3(x, 0, 0) };
 

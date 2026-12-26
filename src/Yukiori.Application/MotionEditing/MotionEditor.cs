@@ -64,11 +64,14 @@ public sealed class MotionEditPlan
     internal bool Changes { get; }
     public ulong Revision { get; }
     public IReadOnlyList<KeyframeConflict> Conflicts { get; }
+    /// <summary>True when registration or paste introduces at least one previously absent track address.</summary>
+    public bool InsertsNewAddress { get; }
     internal MotionEditPlan(Guid owner, ulong revision, VmdMotion candidate,
-        IEnumerable<KeyframeConflict> conflicts, bool changes)
+        IEnumerable<KeyframeConflict> conflicts, bool changes, int registrationTargets = 0)
     {
         Owner = owner; Revision = revision; Candidate = candidate; Changes = changes;
         Conflicts = Array.AsReadOnly(conflicts.ToArray());
+        InsertsNewAddress = registrationTargets > Conflicts.Count;
     }
 }
 
@@ -207,7 +210,7 @@ public sealed class MotionEditor
                 .Concat(records.IkKeyframes).ToArray()),
             Diagnostics = current.Diagnostics
         };
-        return new(owner, Revision, candidate, conflicts, true);
+        return new(owner, Revision, candidate, conflicts, true, targets.Count);
     }
 
     private VmdMotion InheritOriginalNames(VmdMotion records)
