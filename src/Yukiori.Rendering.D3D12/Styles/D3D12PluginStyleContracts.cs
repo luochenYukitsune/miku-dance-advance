@@ -428,6 +428,8 @@ public sealed record D3D12PluginDrawData(
 
 internal interface IModernV2MaterialSlotBridge
 {
+    ModernV2.ModernV2PluginSurfaceShaderSpec? FindSurface(string moduleId);
+
     ModernV2.ModernV2PluginMaterialDrawData? ResolveMaterial(
         OriginalFrameScene frame,
         D3D12SurfaceStyleMap surfaceStyles,

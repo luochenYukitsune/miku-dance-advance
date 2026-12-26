@@ -136,7 +136,14 @@ public sealed record StyleV2DrawData(
     ReadOnlyMemory<byte> ConstantBufferData = default,
     IReadOnlyList<StyleTextureBinding>? TextureBindings = null,
     IReadOnlyList<StyleBufferBinding>? BufferBindings = null,
-    StyleV2SurfaceFeatures? FeatureOverride = null);
+    StyleV2SurfaceFeatures? FeatureOverride = null)
+{
+    // Non-positional properties preserve the API 3 constructor and deconstruction signatures.
+    public StyleStylizedShadingParameters? StylizedShadingOverride { get; init; }
+    public StyleMaterialTreatmentParameters? TreatmentOverride { get; init; }
+    public StyleFaceEyeDefaults? FaceEyeOverride { get; init; }
+    public bool? PreserveDirectLightPalette { get; init; }
+}
 
 /// <summary>
 /// Optional opt-in contract implemented alongside <see cref="IRenderingStyleDefinition"/> by plugins supporting

@@ -655,11 +655,14 @@ public static class D3D12V2StylePluginAdapter
             throw new ArgumentException($"V2 Mikk tangent buffer slot {slotIndex} in style '{styleId}' must contain whole {stride}-byte corner records.");
     }
 
-    internal static IModernV2MaterialSlotBridge CreateSurfaceMapBridge(IModernV2RenderingStyleDefinition style)
-        => new SurfaceMapSlotBridge(CompileStyleEntry(style));
+    internal static IModernV2MaterialSlotBridge CreateSurfaceMapBridge(D3D12V2CompiledStyleEntry entry)
+        => new SurfaceMapSlotBridge(entry);
 
     private sealed class SurfaceMapSlotBridge(D3D12V2CompiledStyleEntry entry) : IModernV2MaterialSlotBridge
     {
+        public ModernV2PluginSurfaceShaderSpec? FindSurface(string moduleId)
+            => entry.SurfaceSpecsById.GetValueOrDefault(moduleId);
+
         public ModernV2PluginMaterialDrawData? ResolveMaterial(
             OriginalFrameScene frame,
             D3D12SurfaceStyleMap surfaceStyles,

@@ -45,12 +45,11 @@ public sealed class D3D12ViewStyleCatalog
             {
                 if (style is null)
                     throw new ArgumentException("Style catalog cannot contain null entries.", nameof(styles));
-                var registration = D3D12StylePluginAdapter.ToRegistration(style, displayLanguage);
+                var registration = D3D12StylePluginAdapter.ToRegistration(style, displayLanguage, out var compiled);
                 if (!styleMap.TryAdd(style.StyleId, style))
                     throw new ArgumentException($"Duplicate rendering style definition '{style.StyleId}'.", nameof(styles));
                 regMap.Add(registration.StyleId, registration);
-                if (style is IModernV2RenderingStyleDefinition { SupportedShaderAbi: StyleShaderAbiVersion.V2 } v2Style)
-                    v2Map.Add(style.StyleId, D3D12V2StylePluginAdapter.CompileStyleEntry(v2Style));
+                if (compiled is not null) v2Map.Add(style.StyleId, compiled);
                 styleList.Add(style);
                 regList.Add(registration);
             }
@@ -182,6 +181,10 @@ public static class D3D12StylePluginAdapter
         D3D12StyleGeometryRequirements.ModelSpaceNormal;
 
     public static D3D12PluginStyleRegistration ToRegistration(IRenderingStyleDefinition style, string? displayLanguage = null)
+        => ToRegistration(style, displayLanguage, out _);
+
+    internal static D3D12PluginStyleRegistration ToRegistration(IRenderingStyleDefinition style,
+        string? displayLanguage, out D3D12V2CompiledStyleEntry? compiled)
     {
         ArgumentNullException.ThrowIfNull(style);
         ArgumentNullException.ThrowIfNull(style.DisplayName);
@@ -205,29 +208,19 @@ public static class D3D12StylePluginAdapter
         if (string.IsNullOrWhiteSpace(resolvedName))
             resolvedName = style.DisplayName.DefaultText;
 
-        var rawModules = style.GetShaderModules() ?? Array.Empty<StyleShaderModule>();
-        var modules = new Dictionary<string, D3D12PluginShaderModule>(StringComparer.Ordinal);
-        foreach (var rawModule in rawModules)
-        {
-            if (rawModule is null)
-                throw new ArgumentException($"Style '{style.StyleId}' returned a null shader module.", nameof(style));
-            var converted = ToD3D12ShaderModule(rawModule);
-            if (!modules.TryAdd(converted.ModuleId, converted))
-                throw new ArgumentException($"Style '{style.StyleId}' declared duplicate shader module '{converted.ModuleId}'.", nameof(style));
-        }
+        compiled = style is IModernV2RenderingStyleDefinition { SupportedShaderAbi: StyleShaderAbiVersion.V2 } modern
+            ? D3D12V2StylePluginAdapter.CompileStyleEntry(modern)
+            : null;
 
         var registration = new D3D12PluginStyleRegistration(
             StyleId: style.StyleId,
             DisplayName: resolvedName,
             DefaultOutline: ToD3D12Outline(style.DefaultOutline),
             DefaultToonResponse: ToD3D12ToonResponse(style.DefaultToonResponse),
-            DefaultStylizedShading: ToD3D12StylizedShading(style.DefaultStylizedShading),
-            ShaderModules: modules.Count == 0 ? null : new ReadOnlyDictionary<string, D3D12PluginShaderModule>(modules))
+            DefaultStylizedShading: ToD3D12StylizedShading(style.DefaultStylizedShading))
         {
             RespectMaterialEdgeFlag = style.DefaultOutline.RespectMaterialEdgeFlag,
-            ModernV2Bridge = D3D12V2StylePluginAdapter.SupportsV2(style)
-                ? D3D12V2StylePluginAdapter.CreateSurfaceMapBridge((IModernV2RenderingStyleDefinition)style)
-                : null,
+            ModernV2Bridge = compiled is null ? null : D3D12V2StylePluginAdapter.CreateSurfaceMapBridge(compiled),
         };
         registration.Validate();
         return registration;
@@ -549,6 +542,23 @@ public static class D3D12StylePluginAdapter
             binding.ElementStrideBytes,
             binding.ElementCount,
             binding.Data.IsEmpty ? ReadOnlyMemory<byte>.Empty : binding.Data.ToArray());
+        result.Validate();
+        return result;
+    }
+
+    internal static D3D12PluginDrawData ToSurfaceDraw(StyleV2DrawData drawData)
+    {
+        ArgumentNullException.ThrowIfNull(drawData);
+        var result = new D3D12PluginDrawData(
+            drawData.ShaderModuleId,
+            drawData.ConstantBufferData.ToArray(),
+            drawData.TextureBindings is { Count: > 0 } textures
+                ? Array.AsReadOnly(textures.Select(ToD3D12TextureBinding).ToArray()) : null,
+            drawData.BufferBindings is { Count: > 0 } buffers
+                ? Array.AsReadOnly(buffers.Select(ToD3D12BufferBinding).ToArray()) : null,
+            StylizedShadingOverride: drawData.StylizedShadingOverride is { } shading ? ToD3D12StylizedShading(shading) : null,
+            TreatmentOverride: drawData.TreatmentOverride is { } treatment ? ToD3D12Treatment(treatment) : null,
+            PreserveDirectLightPalette: drawData.PreserveDirectLightPalette);
         result.Validate();
         return result;
     }

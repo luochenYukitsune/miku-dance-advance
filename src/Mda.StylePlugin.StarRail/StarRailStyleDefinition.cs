@@ -183,7 +183,7 @@ public sealed class StarRailStyleDefinition : RenderingStyleDefinitionBase, IMod
         return new StyleV2DrawData(
             ShaderModuleId: StarRailShaders.DefaultModuleId,
             SurfaceContract: BuildStarRailV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
-            ConstantBufferData: cb);
+            ConstantBufferData: cb) { StylizedShadingOverride = inputs.GlobalOverride };
     }
 
     private static StyleV2DrawData BuildV2FaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData face)

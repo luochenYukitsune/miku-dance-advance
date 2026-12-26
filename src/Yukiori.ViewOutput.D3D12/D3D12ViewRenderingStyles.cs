@@ -535,9 +535,18 @@ public static class D3D12ViewRenderingStyles
             StyleGlobalParameters: globalParams);
 
         resolvedDrawContext = drawContext;
-        var rawDrawData = style.BuildMaterialDrawData(drawContext);
+        var role = contractRole switch
+        {
+            StyleMaterialRole.Face => StyleV2SemanticRole.Face,
+            StyleMaterialRole.Eye => StyleV2SemanticRole.Eye,
+            StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
+            _ => StyleV2SemanticRole.Body,
+        };
+        var rawDrawData = ((IModernV2RenderingStyleDefinition)style).BuildV2MaterialDrawData(drawContext, role);
+        // The frame provider owns final constants, including analyzer role and transformed toon data.
+        // Retain the material resources needed for validation, caching and texture preparation.
         var pluginDraw = rawDrawData is not null
-            ? D3D12StylePluginAdapter.ToD3D12DrawData(rawDrawData)
+            ? D3D12StylePluginAdapter.ToSurfaceDraw(rawDrawData)
             : null;
 
         D3D12PmxMaterialTreatment? pmxTreatmentForStyle = ResolveCharacterMaterialTreatment(

@@ -222,7 +222,7 @@ public sealed partial class EndfieldStyleDefinition
         return new StyleV2DrawData(
             ShaderModuleId: EndfieldShaders.DefaultModuleId,
             SurfaceContract: BuildEndfieldV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f, allowDepthRim: allowDepthRim),
-            ConstantBufferData: cb);
+            ConstantBufferData: cb) { StylizedShadingOverride = inputs.GlobalOverride };
     }
 
     private static StyleV2DrawData BuildV2FaceSdfDrawData(StyleDrawContext context, ParsedFaceSdf face, StyleV2SemanticRole fallbackRole)

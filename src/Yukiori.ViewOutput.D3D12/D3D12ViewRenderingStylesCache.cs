@@ -244,8 +244,6 @@ internal sealed class D3D12ViewRenderingStylesCache
                 throw new NotSupportedException("Non-MMD surface shader styles require explicit modern frame options.");
 
             var snapshot = scene.Surface.Snapshot;
-            if (pf.NeedsAdditionalUvs && snapshot.AdditionalUvs is null)
-                throw new ArgumentException("Plugin shader requires SubTextureUv (UV1 stream), which is absent from the snapshot.", "frame");
             if (pf.MaxPluginTextureIndex >= snapshot.Textures.Count)
                 throw new ArgumentOutOfRangeException("CharacterMaterials",
                     $"Plugin texture index {pf.MaxPluginTextureIndex} is outside the actual frame texture table.");
@@ -928,7 +926,6 @@ internal sealed class D3D12ViewRenderingStylesCache
 
         public D3D12SurfaceStyleMap SurfaceStyles { get; }
         public IModernV2PluginStyleProvider? ModernV2PluginStyles { get; }
-        public bool NeedsAdditionalUvs { get; }
         public bool NeedsRawRadialSeeds { get; }
         public bool HasEmptyMikkBufferBinding { get; }
         public int MaxPluginTextureIndex { get; }
@@ -944,7 +941,6 @@ internal sealed class D3D12ViewRenderingStylesCache
             SceneInputSnapshot[] sceneInputSnapshots,
             D3D12SurfaceStyleMap surfaceStyles,
             IModernV2PluginStyleProvider? modernV2PluginStyles,
-            bool needsAdditionalUvs,
             bool needsRawRadialSeeds,
             bool hasEmptyMikkBufferBinding,
             int maxPluginTextureIndex,
@@ -959,7 +955,6 @@ internal sealed class D3D12ViewRenderingStylesCache
             this.sceneInputSnapshots = sceneInputSnapshots;
             SurfaceStyles = surfaceStyles;
             ModernV2PluginStyles = modernV2PluginStyles;
-            NeedsAdditionalUvs = needsAdditionalUvs;
             NeedsRawRadialSeeds = needsRawRadialSeeds;
             HasEmptyMikkBufferBinding = hasEmptyMikkBufferBinding;
             MaxPluginTextureIndex = maxPluginTextureIndex;
@@ -996,7 +991,6 @@ internal sealed class D3D12ViewRenderingStylesCache
             }
 
             var matSnapshots = new MaterialSnapshot[bs.PluginSlots.Length];
-            bool needsAdditionalUvs = false;
             bool needsRawRadialSeeds = false;
             bool hasEmptyMikkBufferBinding = false;
             int maxPluginTextureIndex = -1;
@@ -1020,8 +1014,7 @@ internal sealed class D3D12ViewRenderingStylesCache
                     mat.Diffuse.W < 1f || frameFlags.CullTransparentSurface);
 
                 var geom = surfaceStyles.EffectiveGeometryRequirements(frameIdx);
-                needsAdditionalUvs |= geom.HasFlag(D3D12StyleGeometryRequirements.SubTextureUv);
-                needsRawRadialSeeds |= geom.HasFlag(D3D12StyleGeometryRequirements.RawRadialSeeds);
+                needsRawRadialSeeds |= geom.HasFlag(ModernV2GeometryInputs.RawRadialSeeds);
                 if (surfaceStyles.GetPluginDraw(frameIdx) is { } draw)
                 {
                     if (draw.TextureBindings is { Count: > 0 } textures)
@@ -1062,7 +1055,6 @@ internal sealed class D3D12ViewRenderingStylesCache
                 inputSnapshots,
                 surfaceStyles,
                 modernV2PluginStyles,
-                needsAdditionalUvs,
                 needsRawRadialSeeds,
                 hasEmptyMikkBufferBinding,
                 maxPluginTextureIndex,

@@ -137,7 +137,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         return new StyleV2DrawData(
             ShaderModuleId: WutheringWavesShaders.DefaultModuleId,
             SurfaceContract: BuildWutheringV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
-            ConstantBufferData: cb);
+            ConstantBufferData: cb) { StylizedShadingOverride = inputs.GlobalOverride };
     }
 
     private static StyleV2DrawData BuildV2FaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData binding, StyleV2SemanticRole fallbackRole)
