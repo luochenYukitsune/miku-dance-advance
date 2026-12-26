@@ -104,36 +104,8 @@
     </ItemGroup>
     <Delete Files="@(_StrayTestPluginFiles)" />
   </Target>
-  <Target Name="_BuildClassicHostForTests"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
-    <PropertyGroup>
-      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
-      <_ClassicHostCacheRoot>$([System.IO.Path]::Combine('$(ModernCacheRoot)', 'classic-host-tests'))</_ClassicHostCacheRoot>
-      <_ClassicHostRestoreLockedMode Condition="'$(RestorePackagesWithLockFile)' != 'false'">true</_ClassicHostRestoreLockedMode>
-      <_ClassicHostRestoreLockedMode Condition="'$(RestorePackagesWithLockFile)' == 'false'">false</_ClassicHostRestoreLockedMode>
-    </PropertyGroup>
-    <MSBuild Condition="!Exists('$(_ClassicHostCacheRoot)/obj/Mda.ViewOutput.D3D9.Compatibility/project.assets.json')"
-             Projects="../../src/Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj"
-             Targets="Restore"
-             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot);RestorePackagesWithLockFile=$(RestorePackagesWithLockFile);RestoreLockedMode=$(_ClassicHostRestoreLockedMode)"
-             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
-             BuildInParallel="false" />
-    <MSBuild Projects="../../src/Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj"
-             Targets="Build"
-             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot)"
-             RemoveProperties="RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir"
-             BuildInParallel="false" />
-  </Target>
-  <Target Name="_StageClassicHostForTests"
-          AfterTargets="Build"
-          DependsOnTargets="_BuildClassicHostForTests"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
-    <PropertyGroup>
-      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
-      <_ClassicHostOutDir>$(_ClassicHostCacheRoot)/bin/Mda.ViewOutput.D3D9.Compatibility/$(_ClassicHostPlatformSegment)$(Configuration)/$(TargetFramework)/</_ClassicHostOutDir>
-    </PropertyGroup>
-    <Copy SourceFiles="$(_ClassicHostOutDir)Mda.ViewOutput.D3D9.Compatibility.dll;$(_ClassicHostOutDir)Mda.ViewOutput.D3D9.Compatibility.deps.json;$(_ClassicHostOutDir)Mda.Rendering.D3D9.Compatibility.dll"
-          DestinationFolder="$(TargetDir)classic-host"
-          SkipUnchangedFiles="true" />
-  </Target>
+  <PropertyGroup>
+    <_ClassicCacheName>classic-host-tests</_ClassicCacheName>
+  </PropertyGroup>
+  <Import Project="../../scripts/ClassicHost.targets" />
 </Project>

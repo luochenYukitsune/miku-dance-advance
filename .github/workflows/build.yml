@@ -223,7 +223,8 @@ jobs:
 
   sdk-verify:
     name: SDK 仓外契约验证
-    needs: build
+    # 本任务自行准备锁定包源与 Bullet，不读取 build-output。
+    needs: lint
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -310,9 +311,13 @@ jobs:
             projects: Mda.Rendering.D3D9.Compatibility.Tests Mda.ViewOutput.D3D9.Compatibility.Tests
             filter: Category!=Gpu
             required: true
-          - name: 编辑器与渲染（编辑器）
+          - name: 编辑器与渲染（编辑器·工程与窗口）
             projects: Mda.Integration.Tests
-            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor
+            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor&(FullyQualifiedName~EditorProject|FullyQualifiedName~EditorStartup|FullyQualifiedName~EditorWindow|FullyQualifiedName~EditorOutline|FullyQualifiedName~EditorCharacterAsset)
+            required: true
+          - name: 编辑器与渲染（编辑器·其余）
+            projects: Mda.Integration.Tests
+            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor&FullyQualifiedName!~EditorProject&FullyQualifiedName!~EditorStartup&FullyQualifiedName!~EditorWindow&FullyQualifiedName!~EditorOutline&FullyQualifiedName!~EditorCharacterAsset
             required: true
           - name: 编辑器与渲染（核心与渲染）
             projects: Mda.Integration.Tests
@@ -385,10 +390,21 @@ jobs:
         run: |
           $failed = @()
           foreach ($project in '${{ matrix.projects }}'.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+            $trx = "$project.${{ strategy.job-index }}.trx"
             dotnet test "tests/$project" -c Release --no-build --no-restore --filter '${{ matrix.filter }}' `
-              --logger "trx;LogFileName=$project.trx" --results-directory artifacts/tests `
+              --logger "trx;LogFileName=$trx" --results-directory artifacts/tests `
               --blame-hang-timeout 10m
-            if ($LASTEXITCODE) { $failed += $project }
+            if ($LASTEXITCODE) { $failed += $project; continue }
+            # VSTest 在零匹配时也可能成功退出。每个项目必须实际执行测试。
+            try {
+              [xml]$report = Get-Content -LiteralPath "artifacts/tests/$trx" -Raw -Encoding UTF8 -ErrorAction Stop
+              if ([int]$report.TestRun.ResultSummary.Counters.executed -lt 1) {
+                throw '执行数为零'
+              }
+            } catch {
+              Write-Output "::error::$project 测试结果缺失、损坏或执行数为零 ($trx)"
+              $failed += $project
+            }
           }
           if ($failed) { Write-Output "::error::以下测试项目有失败：$($failed -join '、')"; exit 1 }
       - uses: actions/upload-artifact@v4
@@ -396,6 +412,7 @@ jobs:
         with:
           name: 测试结果-${{ matrix.name }}
           path: artifacts/tests/
+          if-no-files-found: error
           retention-days: 14
 
   windows-build:

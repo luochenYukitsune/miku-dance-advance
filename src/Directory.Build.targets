@@ -1,0 +1,31 @@
+﻿<!--
+  Copyright (c) 2026 luochen Yukitsune.
+  SPDX-License-Identifier: MPL-2.0
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+
+<Project>
+  <!-- Only the two Classic producers can attest to fresh outputs. Keep the result in
+       MSBuild's project instance, never in a marker carried across builds. -->
+  <Target Name="_CheckClassicBuildInputs" BeforeTargets="PrepareForBuild"
+          Condition="'$(BuildingSolutionFile)' == 'true' and '$(SolutionFileName)' == 'Yukiori.slnx'
+                     and ('$(MSBuildProjectName)' == 'Mda.ViewOutput.D3D9.Compatibility'
+                          or '$(MSBuildProjectName)' == 'Mda.Rendering.D3D9.Compatibility')">
+    <PropertyGroup>
+      <_FreshClassicBuild Condition="!Exists('$(TargetPath)') and !Exists('$(IntermediateOutputPath)$(TargetFileName)')
+                                    and !Exists('$(ProjectDepsFilePath)')">true</_FreshClassicBuild>
+    </PropertyGroup>
+  </Target>
+  <Target Name="_GetFreshClassicOutputs" AfterTargets="Build"
+          Condition="'$(_FreshClassicBuild)' == 'true'" Returns="@(_FreshClassicOutputs)">
+    <ItemGroup>
+      <_ClassicProduct Include="$(TargetPath)" />
+      <_ClassicProduct Include="$(ProjectDepsFilePath)" Condition="'$(MSBuildProjectName)' == 'Mda.ViewOutput.D3D9.Compatibility'" />
+    </ItemGroup>
+    <GetFileHash Files="@(_ClassicProduct)" Condition="Exists('%(_ClassicProduct.Identity)')">
+      <Output TaskParameter="Items" ItemName="_FreshClassicOutputs" />
+    </GetFileHash>
+  </Target>
+</Project>
