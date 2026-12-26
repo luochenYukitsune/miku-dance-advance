@@ -29,6 +29,9 @@ public abstract class PngOutputSink : IFrameSink
     private long written;
     private enum SinkState { Ready, Writing, Faulted, Completed, Aborted, Disposed }
     private SinkState state;
+    /// <summary>Single images can opt out of replacement, including a race at the final move.</summary>
+    public bool AllowOverwrite { get; init; } = true;
+
     protected PngOutputSink(string outputPath, bool sequence)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
@@ -47,6 +50,8 @@ public abstract class PngOutputSink : IFrameSink
             this.request = request;
             string parent = Path.GetDirectoryName(destination) ?? throw new ArgumentException("Output must name a file or job directory.");
             if (!Directory.Exists(parent)) throw new DirectoryNotFoundException(parent);
+            if (!sequence && !AllowOverwrite && (File.Exists(destination) || Directory.Exists(destination)))
+                throw new IOException("The PNG destination already exists and replacement was not approved.");
             if (sequence && (Directory.Exists(destination) || File.Exists(destination))) throw new IOException("The PNG sequence destination already exists; choose a new job directory.");
             temporary = Path.Combine(parent, "." + Path.GetFileName(destination) + "." + Guid.NewGuid().ToString("N") + ".partial");
             if (sequence)
@@ -102,7 +107,7 @@ public abstract class PngOutputSink : IFrameSink
                 manifestStream!.Flush(flushToDisk: true); CloseManifest();
             }
             cancellationToken.ThrowIfCancellationRequested();
-            if (sequence) Directory.Move(temporary!, destination); else File.Move(temporary!, destination, overwrite: true);
+            if (sequence) Directory.Move(temporary!, destination); else File.Move(temporary!, destination, overwrite: AllowOverwrite);
             temporary = null; state = SinkState.Completed;
         }
         catch { MarkFaulted(); throw; }

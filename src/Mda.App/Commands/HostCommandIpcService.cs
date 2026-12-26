@@ -25,6 +25,8 @@ public sealed class HostCommandIpcServiceOptions
     public CanonicalJsonOptions? JsonOptions { get; init; }
     public TimeProvider? TimeProvider { get; init; }
     public PluginHostInfo? PluginHostInfo { get; init; }
+    /// <summary>Absent by default. The trusted host approves each request and selects its target.</summary>
+    public Func<PluginPngRequest, CancellationToken, ValueTask<PluginPngApproval?>>? ApprovePluginPngAsync { get; init; }
     public IExportCommandRunner? ExportRunner { get; init; }
 }
 
@@ -98,6 +100,8 @@ public sealed class HostCommandIpcService : IAsyncDisposable
             var service = CreateBoundService(coordinator, listener, effective, hostAdapter);
             service._workspace = workspace;
             service._editOrigin = hostAdapter.EditOrigin;
+            if (effective.ApprovePluginPngAsync is { } approve)
+                workspace.PluginPngHost = new PluginPngHost(service, workspace, approve);
             workspace.Changed += service.OnWorkspaceChanged;
             return service;
         }
@@ -255,7 +259,11 @@ public sealed class HostCommandIpcService : IAsyncDisposable
             return;
 
         if (_workspace is not null)
+        {
             _workspace.Changed -= OnWorkspaceChanged;
+            if (_workspace.PluginPngHost?.Owner == this)
+                _workspace.PluginPngHost = null;
+        }
         await Server.DisposeAsync().ConfigureAwait(false);
         if (_ownsCoordinator)
             Coordinator.Dispose();

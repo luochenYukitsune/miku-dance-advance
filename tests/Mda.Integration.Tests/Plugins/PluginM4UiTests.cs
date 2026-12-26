@@ -289,6 +289,7 @@ public sealed class PluginM4UiTests : IAsyncDisposable
         PluginCapabilities.IoImporters => "Mda.Text.Plugins.Capability.IoImporters",
         PluginCapabilities.IoExporters => "Mda.Text.Plugins.Capability.IoExporters",
         PluginCapabilities.ExportFrameProcessors => "Mda.Text.Plugins.Capability.ExportFrameProcessors",
+        PluginCapabilities.RequestPng => "Mda.Text.Plugins.Capability.RequestPng",
         PluginCapabilities.ExportSinks => "Mda.Text.Plugins.Capability.ExportSinks",
         PluginCapabilities.EditorEvents => "Mda.Text.Plugins.Capability.EditorEvents",
         PluginCapabilities.StorageSettings => "Mda.Text.Plugins.Capability.StorageSettings",
@@ -297,7 +298,7 @@ public sealed class PluginM4UiTests : IAsyncDisposable
     };
 
     [Fact]
-    public async Task EditorPluginsWindow_DisplaysAll20LocalizedCapabilities_AndRunsCommandWithFullContext()
+    public async Task EditorPluginsWindow_DisplaysAll21LocalizedCapabilities_AndRunsCommandWithFullContext()
     {
         await session.Dispatch<bool>(async () =>
         {

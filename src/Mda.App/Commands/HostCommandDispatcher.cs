@@ -473,7 +473,7 @@ public sealed class HostCommandDispatcher : ICommandExecutionTarget
         }
 
         var target = _host is EditorWorkspaceCommandHostAdapter editor && Revisions is not null
-            ? editor.ForRevision(Revisions, context.Envelope.ExpectedRevision)
+            ? editor.ForRevision(Revisions, context.Envelope)
             : _host;
         var execution = new HostCommandExecution(context.Envelope.CommandId, context.CurrentRevision.DocumentId, target);
         _activeExecution = execution;

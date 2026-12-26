@@ -483,7 +483,7 @@ public sealed partial class HostCommandIpcEndToEndTests
         await peer.CallAsync("motion.bone.set", Batch([4, 5, 6]), Target("corrected", prior));
         Assert.Equal(2, await CountAsync());
         Assert.Equal(2, service.Coordinator.EventStream.LatestSequence);
-        await peer.CallAsync("scene.undo", meta: Target("undo", state.Current));
+        await ConfirmUndoAsync(peer, workspace, "undo", state.Current);
         Assert.Equal(0, await CountAsync());
         Assert.Equal(history, workspace.TopUndoEntryId);
         Assert.Equal(3, service.Coordinator.EventStream.LatestSequence);
