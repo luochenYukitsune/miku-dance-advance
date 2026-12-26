@@ -493,6 +493,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         };
         var editor = new MotionEditor(actor.Motion);
         var plan = editor.PrepareRegister(new VmdMotion { IkKeyframes = [record] });
+        CheckRegistration(plan.Conflicts.Count, plan.InsertsNewAddress, frameBound: false);
         editor.Apply(plan, confirmOverwrite: true);
         edit.Motions[idx] = host.CaptureActorMotion(actor, editor.ExportMotion());
 
@@ -837,6 +838,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         var (vmd, _) = PluginAssetInterchangeConverters.ConvertMotionToVmd(neutralMotion, actorModelName);
         var editor = new MotionEditor(actor.Motion);
         var plan = editor.PrepareRegister(vmd!);
+        CheckRegistration(plan.Conflicts.Count, plan.InsertsNewAddress);
         editor.Apply(plan, confirmOverwrite: true);
         edit.Motions[idx] = host.CaptureActorMotion(actor, editor.ExportMotion());
 
@@ -890,6 +892,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         var (vmd, _) = PluginAssetInterchangeConverters.ConvertMotionToVmd(neutralMotion, actorModelName);
         var editor = new MotionEditor(actor.Motion);
         var plan = editor.PrepareRegister(vmd!);
+        CheckRegistration(plan.Conflicts.Count, plan.InsertsNewAddress);
         editor.Apply(plan, confirmOverwrite: true);
         edit.Motions[idx] = host.CaptureActorMotion(actor, editor.ExportMotion());
 
@@ -939,6 +942,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         {
             IkKeyframes = [new VmdIkKeyframe { Frame = keyframe.Frame, Visible = keyframe.Visible, Switches = switches }]
         });
+        CheckRegistration(plan.Conflicts.Count, plan.InsertsNewAddress);
         editor.Apply(plan, confirmOverwrite: true);
         edit.Motions[idx] = host.CaptureActorMotion(actor, editor.ExportMotion());
 
@@ -948,6 +952,18 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         LastAnimationObjectId = objectId;
         LastAnimationChangeKind = "register-ik";
         snapshotDirty = true;
+    }
+
+    internal Action<bool>? CheckOverwrite { get; set; }
+    internal bool ReplacedKey { get; private set; }
+    internal bool InsertedKey { get; private set; }
+
+    private void CheckRegistration(int conflictCount, bool insertsKey, bool frameBound = true)
+    {
+        InsertedKey |= insertsKey;
+        if (conflictCount == 0) return;
+        CheckOverwrite?.Invoke(frameBound);
+        ReplacedKey = true;
     }
 
     public void SetCameraPose(CameraSnapshot pose, bool registerKeyframe = false, uint? frame = null, ReadOnlyMemory<byte> interpolation = default)
@@ -975,6 +991,11 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         {
             var edit = RequireExistingEdit();
             uint targetFrame = frame ?? currentIntFrame;
+            // A pose-only replacement must preserve the incoming segment, including earlier edits in this transaction.
+            if (interpolation.IsEmpty &&
+                edit.SceneMotion?.Motion.CameraKeyframes.LastOrDefault(key => key.Frame == targetFrame) is { } previous)
+                interpolation = previous.Interpolation.ToArray();
+
             // VMD camera keyframes have no separate ViewOffset field; fold ViewOffset into LookAt
             // via PmmCameraPose.ToKeyframePose() so the registered keyframe preserves exact camera framing.
             var keyPose = pmmPose.ToKeyframePose();
@@ -990,7 +1011,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
                     keyPose.Fov,
                     keyPose.Perspective,
                     interpolation)]);
-            RegisterSceneTrackKeyframe(edit, neutral);
+            RegisterSceneTrackKeyframe(edit, neutral, frame.HasValue);
             if (targetFrame == currentIntFrame)
             {
                 StagedCameraDraftOverride = null;
@@ -1029,7 +1050,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
                 [],
                 [],
                 LightKeyframes: [new NeutralImportedLightKeyframe(targetFrame, pose.Color, pose.Direction)]);
-            RegisterSceneTrackKeyframe(edit, neutral);
+            RegisterSceneTrackKeyframe(edit, neutral, frame.HasValue);
             if (targetFrame == currentIntFrame)
             {
                 StagedMainLightDraftOverride = null;
@@ -1068,7 +1089,7 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
                 [],
                 [],
                 SelfShadowKeyframes: [new NeutralImportedSelfShadowKeyframe(targetFrame, pose.Mode, pose.Distance)]);
-            RegisterSceneTrackKeyframe(edit, neutral);
+            RegisterSceneTrackKeyframe(edit, neutral, frame.HasValue);
             if (targetFrame == currentIntFrame)
             {
                 StagedSelfShadowDraftOverride = null;
@@ -1090,12 +1111,13 @@ internal sealed class WorkspacePluginStagedTransaction : IWorkspaceTransaction
         snapshotDirty = true;
     }
 
-    private void RegisterSceneTrackKeyframe(SceneProjectEdit edit, NeutralImportedMotion neutral)
+    private void RegisterSceneTrackKeyframe(SceneProjectEdit edit, NeutralImportedMotion neutral, bool frameBound)
     {
         var (_, sceneVmd) = PluginAssetInterchangeConverters.ConvertMotionToVmd(neutral, "カメラ・照明");
         var currentScene = edit.SceneMotion?.Motion ?? new VmdMotion { ModelName = "カメラ・照明" };
         var sceneEditor = new SceneTrackEditor(currentScene);
         var plan = sceneEditor.PrepareRegister(sceneVmd!);
+        CheckRegistration(plan.Conflicts.Count, plan.Conflicts.Count == 0, frameBound);
         sceneEditor.Apply(plan, confirmOverwrite: true);
         var nextMotion = sceneEditor.ExportMotion();
         edit.SceneMotion = SceneMotionAsset.FromMotion(

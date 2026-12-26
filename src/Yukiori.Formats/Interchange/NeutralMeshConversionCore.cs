@@ -204,7 +204,10 @@ public sealed record NeutralMeshMorph(
 }
 
 /// <summary>Declares an upstream feature that has no direct PMX equivalent so pre-write diagnostics stay complete.</summary>
-/// <remarks>When RetainedInExtensions is true, FeatureId must identify the retained, nonempty extension payload.</remarks>
+/// <remarks>
+/// Fidelity describes the PMX output and cannot be Preserved for an unmapped feature.
+/// When RetainedInExtensions is true, FeatureId must identify the retained, nonempty extension payload.
+/// </remarks>
 public sealed record UnmappedFeatureDescriptor(
     ConversionDiagnosticCategory Category,
     string FeatureId,
@@ -2212,6 +2215,10 @@ public static class NeutralMeshConversionCore
                 throw new ArgumentOutOfRangeException(nameof(unmappedFeatures), $"UnmappedFeature[{i}] has unknown category {feature.Category}.");
             if (feature.Fidelity is < ConversionFidelity.Preserved or > ConversionFidelity.Lost)
                 throw new ArgumentOutOfRangeException(nameof(unmappedFeatures), $"UnmappedFeature[{i}] has unknown fidelity {feature.Fidelity}.");
+            if (feature.Fidelity == ConversionFidelity.Preserved)
+                throw new ArgumentException(
+                    $"UnmappedFeature '{feature.FeatureId}' cannot be preserved in PMX, even when its source extension is retained.",
+                    nameof(unmappedFeatures));
             if (feature.RetainedInExtensions &&
                 (sourceMetadata is null || !sourceMetadata.TryGetExtension(feature.FeatureId, out var payload) || payload is not { ByteLength: > 0 }))
             {

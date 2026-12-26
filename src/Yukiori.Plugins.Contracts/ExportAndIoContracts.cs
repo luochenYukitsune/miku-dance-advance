@@ -229,3 +229,12 @@ public interface IPluginExportSinkProvider
 
     IPluginExportSink CreateSink(ExportSinkCreateContext context);
 }
+
+/// <summary>Optional, scoped service for requesting a single host-approved PNG. No path is exposed.</summary>
+public interface IPluginPngExportService
+{
+    /// <summary>Reuse the same nonempty ID only when retrying the same frame of the same project revision.</summary>
+    ValueTask<PluginPngResult> RequestAsync(Guid requestId, uint frame, CancellationToken cancellationToken = default);
+}
+
+public enum PluginPngResult { Denied, Published, Replayed, Failed }

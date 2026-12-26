@@ -34,7 +34,7 @@ public sealed class PluginWorkspaceAndPersistenceTests : IDisposable
             new HashSet<string>(capabilities, StringComparer.Ordinal));
 
     [Fact]
-    public async Task EditorPluginService_ConfiguresApi2_All20Capabilities_SettingsDir_AndEventBus()
+    public async Task EditorPluginService_ConfiguresApi3_All21Capabilities_SettingsDir_AndEventBus()
     {
         string installDir = Path.Combine(_directory, "Plugins");
         string settingsDir = Path.Combine(installDir, "settings");

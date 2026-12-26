@@ -22,11 +22,12 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
     private readonly IExportCommandRunner? _exportRunner;
     private (ProjectRevisionState State, long? Expected)? RevisionGuard { get; init; }
     internal ProjectRevision? ObservedRevision { get; private set; }
+    private CommandEnvelope? Envelope { get; init; }
     internal object EditOrigin { get; private init; } = new();
 
     // Keep the target on this execution, including when UI dispatch is delayed or loses ExecutionContext.
-    internal EditorWorkspaceCommandHostAdapter ForRevision(ProjectRevisionState state, long? expected) =>
-        new(_workspace, _hostInfo, _exportRunner) { EditOrigin = EditOrigin, RevisionGuard = (state, expected) };
+    internal EditorWorkspaceCommandHostAdapter ForRevision(ProjectRevisionState state, CommandEnvelope envelope) =>
+        new(_workspace, _hostInfo, _exportRunner) { EditOrigin = EditOrigin, RevisionGuard = (state, envelope.ExpectedRevision), Envelope = envelope };
 
     public EditorWorkspaceCommandHostAdapter(
         EditorProjectWorkspace workspace,
@@ -60,9 +61,21 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         ArgumentNullException.ThrowIfNull(transaction);
         VerifyRevision();
         CommandHostHistoryToken currentToken = CaptureCurrentHistoryToken();
+        var staged = transaction as WorkspacePluginStagedTransaction;
+        if (staged is not null && Envelope is { } request)
+            staged.CheckOverwrite = bound => request.AuthorizeEffect(new(request.CommandName, Sensitive: true, TargetBound: bound));
+
         if (onCommitted is not null)
         {
             _workspace.AttachActivePluginEditCommitObserver(EditOrigin, snapshot =>
+            {
+                if (_workspace.PeekHistory(true) is { } entry && entry.EntryId == snapshot.TopUndoEntryId &&
+                    entry.EntryId != currentToken.TopUndoEntryId)
+                {
+                    entry.CommandName = Envelope?.CommandName;
+                    entry.InsertedKey = staged?.InsertedKey == true;
+                    entry.ReplacedKey = staged?.ReplacedKey == true;
+                }
                 onCommitted(new CommandHostHistoryToken(
                     snapshot.DocumentId,
                     snapshot.HistoryVersion,
@@ -71,7 +84,8 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
                     HasExactHistoryIdentity: true,
                     EditRollbackCheckpoint: snapshot.RollbackCheckpoint is { } checkpoint
                         ? new CommandHostEditRollbackCheckpoint(checkpoint)
-                        : null)));
+                        : null));
+            });
         }
 
         return new CommandHostEditBaseline(
@@ -141,6 +155,33 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
         }, cancellationToken);
     }
 
+    private void AuthorizeHistory(bool undoing)
+    {
+        if (Envelope is null || _workspace.PeekHistory(undoing) is not { } entry)
+            return;
+
+        // Resolve on the UI owner immediately before replay. Untagged local edits cannot
+        // be attributed to an authorized tool and are left for the local editor.
+        Envelope.AuthorizeEffect(undoing ? UndoEffect(entry) : new(entry.CommandName, Sensitive: entry.ReplacedKey));
+    }
+
+    private static CommandEditEffect UndoEffect(WorkspaceHistoryEntry entry) => entry.CommandName switch
+    {
+        CharacterCommandHandler.AddCommand => new(CharacterCommandHandler.RemoveCommand),
+        LightingCommandHandler.NativeAddCommand => new(LightingCommandHandler.NativeRemoveCommand),
+        LightingCommandHandler.GroupAddCommand => new(LightingCommandHandler.GroupRemoveCommand),
+        CharacterCommandHandler.RemoveCommand => new(CharacterCommandHandler.AddCommand, Sensitive: true),
+        LightingCommandHandler.NativeRemoveCommand => new(LightingCommandHandler.NativeAddCommand, Sensitive: true),
+        LightingCommandHandler.GroupRemoveCommand => new(LightingCommandHandler.GroupAddCommand, Sensitive: true),
+        MotionCommandHandler.BoneRemoveCommand => new(MotionCommandHandler.BoneSetCommand, Sensitive: true),
+        MotionCommandHandler.MorphRemoveCommand => new(MotionCommandHandler.MorphSetCommand, Sensitive: true),
+        MotionCommandHandler.BoneSetCommand when entry.InsertedKey =>
+            new(MotionCommandHandler.BoneRemoveCommand, entry.ReplacedKey ? entry.CommandName : null),
+        MotionCommandHandler.MorphSetCommand when entry.InsertedKey =>
+            new(MotionCommandHandler.MorphRemoveCommand, entry.ReplacedKey ? entry.CommandName : null),
+        _ => new(entry.CommandName, Sensitive: entry.ReplacedKey || entry.InsertedKey)
+    };
+
     public Task<CommandHostHistoryStepResult> UndoAsync(Guid expectedDocumentId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -151,6 +192,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
             Guid documentIdBefore = _workspace.DocumentId;
             ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
+            AuthorizeHistory(undoing: true);
             bool applied = _workspace.ReplayHistory(undoing: true, origin: EditOrigin);
             CommandHostHistoryToken token = CaptureCurrentHistoryToken();
             return Task.FromResult(new CommandHostHistoryStepResult(
@@ -172,6 +214,7 @@ public sealed class EditorWorkspaceCommandHostAdapter : ICommandHostAdapter
             Guid documentIdBefore = _workspace.DocumentId;
             ThrowIfDocumentMismatch(documentIdBefore, expectedDocumentId);
 
+            AuthorizeHistory(undoing: false);
             bool applied = _workspace.ReplayHistory(undoing: false, origin: EditOrigin);
             CommandHostHistoryToken token = CaptureCurrentHistoryToken();
             return Task.FromResult(new CommandHostHistoryStepResult(

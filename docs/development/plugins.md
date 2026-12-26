@@ -81,7 +81,7 @@ title: 插件开发总览（API 3）
 
 ---
 
-## 三、五大能力域与 20 项标准权限
+## 三、五大能力域与 21 项标准权限
 
 宿主通过 `IPluginContext.Services` 实施严格的能力门控：如果没在 `mda-plugin.json` 的 `capabilities` 里声明对应能力，调用 `GetService<T>()` 或 `RegisterExtension` 会直接抛出异常。同时插件管理窗口会把申请的能力用徽章展示给用户。
 
@@ -103,6 +103,7 @@ title: 插件开发总览（API 3）
 | **Domain 4：导入导出与离线钩子** | `io.importers` | 注册 `IPluginAssetImporter`（产出中立网格/动作/姿势/灯光包） |
 | | `io.exporters` | 注册 `IPluginAssetExporter`（读取只读快照导出文件） |
 | | `export.frame_processors` | 注册 `IPluginExportFrameProcessor`（离线逐帧像素缓冲与场景元数据） |
+| | `export.request_png` | 通过可选服务请求宿主批准单帧 PNG 输出 |
 | | `export.sinks` | 注册 `IPluginExportSinkProvider`（自定义离线输出格式封装器） |
 | **Domain 5：事件与持久化** | `editor.events` | 获取 `IPluginEventBus`（订阅 11 类编辑器事件） |
 | | `storage.settings` | 获取 `IPluginSettingsStorage`（`Plugins-v3/settings/<id>.json` 全局设置） |
