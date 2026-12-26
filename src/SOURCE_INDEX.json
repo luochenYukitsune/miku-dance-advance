@@ -1,6 +1,6 @@
 ﻿{
     "schemaVersion":  1,
-    "generatedAtUtc":  "2026-12-25T23:23:58.3965226Z",
+    "generatedAtUtc":  "2026-12-26T00:46:11.6911538Z",
     "repositoryRoot":  ".",
     "productModules":  [
                            "MMD核心",
@@ -4510,8 +4510,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "project",
-                      "bytes":  16447,
-                      "sha256":  "6b8be6045d5f9d5c061e9caca9ba679c4357cd7eb3b3f012807f8831d29b6365",
+                      "bytes":  12965,
+                      "sha256":  "4cae1d93c2ce9fd4da404b58f36e5d710a1afabefba4a3337f0e4187f729c237",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {
@@ -18581,8 +18581,8 @@
                                                     "GUI"
                                                 ],
                       "kind":  "project",
-                      "bytes":  11147,
-                      "sha256":  "a8b214708e3686e6f03bc0789d7143cf101502216668b18d8e85b5ea0cae8229",
+                      "bytes":  8530,
+                      "sha256":  "870be5863fb4c184ffd398dbcf9044e1dc6ab5d205ad7b85dbfc6696f9f22578",
                       "verificationStatus":  "source-hash-recorded; see-current-stage-for-tested-scope"
                   },
                   {

@@ -50,6 +50,8 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 
 首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下（默认 NuGet 包缓存位于 `../.dev-cache/modern-dotnet/packages`，自定义 `ModernCacheRoot` 时位于 `<ModernCacheRoot>/packages`），主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mda.App/Release/net10.0/`。构建或自包含发布 `Mda.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Yukiori.Plugins.Contracts.dll`）。
 
+在干净的 `Yukiori.slnx` 构建中，编辑器和集成测试可直接暂存本次生成的 Classic 宿主 DLL、依赖清单和渲染 DLL。MSBuild 先构建宿主，再核对项目实例返回的文件摘要。已有旧产物、无法确认配置或文件不符时，各自回到独立目录编译。单独构建项目和发布也保留独立路径。要验证冷构建与旧文件回退，可在仓库根用 PowerShell 7 运行 `./scripts/test-classic-host.ps1 -CacheRoot <新的绝对缓存目录>`。
+
 三个官方 API 3 示例插件可单独发布打包：
 
 ```powershell

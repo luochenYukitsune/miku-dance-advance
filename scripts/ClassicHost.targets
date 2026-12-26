@@ -1,0 +1,87 @@
+﻿<!--
+  Copyright (c) 2026 luochen Yukitsune.
+  SPDX-License-Identifier: MPL-2.0
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+
+<Project>
+  <PropertyGroup>
+    <_ClassicHostProject>$(MSBuildThisFileDirectory)../src/Mda.ViewOutput.D3D9.Compatibility/Mda.ViewOutput.D3D9.Compatibility.csproj</_ClassicHostProject>
+    <_ClassicRendererProject>$(MSBuildThisFileDirectory)../src/Mda.Rendering.D3D9.Compatibility/Mda.Rendering.D3D9.Compatibility.csproj</_ClassicRendererProject>
+    <_ClassicRemoveProperties>RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishDir;OutDir;OutputPath;TargetDir$(_ClassicExtraRemoveProperties)</_ClassicRemoveProperties>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_ClassicFileName Include="Mda.ViewOutput.D3D9.Compatibility.dll;Mda.ViewOutput.D3D9.Compatibility.deps.json;Mda.Rendering.D3D9.Compatibility.dll" />
+  </ItemGroup>
+
+  <Target Name="_TrySolutionClassicHost"
+          Condition="'$(BuildingSolutionFile)' == 'true' and '$(SolutionFileName)' == 'Yukiori.slnx'
+                     and ('$(Configuration)' == 'Release' or '$(Configuration)' == 'Debug')
+                     and '$([System.IO.Path]::IsPathRooted($(ModernCacheRoot)))' == 'true'
+                     and Exists('$(ModernCacheRoot)/obj/Mda.ViewOutput.D3D9.Compatibility/project.assets.json')
+                     and Exists('$(ModernCacheRoot)/obj/Mda.Rendering.D3D9.Compatibility/project.assets.json')
+                     and '$(BuildProjectReferences)' != 'false' and '$(Platform)' == 'AnyCPU'
+                     and '$(RuntimeIdentifier)' == '' and '$(SelfContained)' != 'true'
+                     and '$(_IsPublishing)' != 'true' and '$(NoBuild)' != 'true'">
+    <!-- Request the solution's Build with its original global properties. This orders
+         the app after Classic without adding a managed reference or a second writer.
+         The second request only reads cached target results. Removing an override
+         selects a different project instance, which has no fresh outputs to return. -->
+    <MSBuild Projects="$(_ClassicHostProject)" Targets="Build" />
+    <MSBuild Projects="$(_ClassicHostProject);$(_ClassicRendererProject)" Targets="_GetFreshClassicOutputs"
+             RemoveProperties="$(_ClassicRemoveProperties)" SkipNonexistentTargets="true">
+      <Output TaskParameter="TargetOutputs" ItemName="_SolutionClassicFiles" />
+    </MSBuild>
+    <!-- Verify the exact staged set, including the host's copy of the renderer. -->
+    <PropertyGroup>
+      <_BuiltClassicHashes>@(_SolutionClassicFiles->'%(FileHash)')</_BuiltClassicHashes>
+      <_SolutionHostDir>$(ModernCacheRoot)/bin/Mda.ViewOutput.D3D9.Compatibility/$(Configuration)/$(TargetFramework)/</_SolutionHostDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ClassicCandidates Include="@(_ClassicFileName->'$(_SolutionHostDir)%(Identity)')" />
+      <_MissingClassicFile Include="@(_ClassicCandidates)" Condition="!Exists('%(Identity)')" />
+    </ItemGroup>
+    <GetFileHash Files="@(_ClassicCandidates)"
+                 Condition="'@(_SolutionClassicFiles->Count())' == '@(_ClassicFileName->Count())' and '@(_MissingClassicFile)' == ''">
+      <Output TaskParameter="Items" ItemName="_VerifiedClassicFiles" />
+    </GetFileHash>
+    <PropertyGroup>
+      <_CurrentClassicHashes>@(_VerifiedClassicFiles->'%(FileHash)')</_CurrentClassicHashes>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_CurrentClassicHashes)' != '' and '$(_CurrentClassicHashes)' == '$(_BuiltClassicHashes)'">
+      <_ClassicHostFiles Include="@(_VerifiedClassicFiles)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_BuildClassicHost" DependsOnTargets="_TrySolutionClassicHost;_BuildIsolatedClassicHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'" />
+
+  <Target Name="_BuildIsolatedClassicHost" Condition="'@(_ClassicHostFiles)' == ''">
+    <PropertyGroup>
+      <_ClassicHostPlatformSegment Condition="'$(Platform)' != '' and '$(Platform)' != 'AnyCPU' and '$(Platform)' != 'Any CPU'">$(Platform)/</_ClassicHostPlatformSegment>
+      <_ClassicHostCacheRoot Condition="'$(ModernCacheRoot)' != ''">$([System.IO.Path]::Combine('$(ModernCacheRoot)', '$(_ClassicCacheName)'))</_ClassicHostCacheRoot>
+      <_ClassicHostCacheRoot Condition="'$(ModernCacheRoot)' == ''">$(MSBuildThisFileDirectory)../.dev-cache/modern-dotnet/$(_ClassicCacheName)</_ClassicHostCacheRoot>
+      <_ClassicHostRestoreLockedMode Condition="'$(RestorePackagesWithLockFile)' != 'false' and '$(_ClassicSkipLock)' != 'true'">true</_ClassicHostRestoreLockedMode>
+      <_ClassicHostRestoreLockedMode Condition="'$(_ClassicHostRestoreLockedMode)' == ''">false</_ClassicHostRestoreLockedMode>
+      <_ClassicHostOutDir>$(_ClassicHostCacheRoot)/bin/Mda.ViewOutput.D3D9.Compatibility/$(_ClassicHostPlatformSegment)$(Configuration)/$(TargetFramework)/</_ClassicHostOutDir>
+    </PropertyGroup>
+    <MSBuild Condition="!Exists('$(_ClassicHostCacheRoot)/obj/Mda.ViewOutput.D3D9.Compatibility/project.assets.json')"
+             Projects="$(_ClassicHostProject)" Targets="Restore"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot);RestorePackagesWithLockFile=$(RestorePackagesWithLockFile);RestoreLockedMode=$(_ClassicHostRestoreLockedMode)"
+             RemoveProperties="$(_ClassicRemoveProperties)" BuildInParallel="false" />
+    <MSBuild Projects="$(_ClassicHostProject)" Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform);ModernCacheRoot=$(_ClassicHostCacheRoot)"
+             RemoveProperties="$(_ClassicRemoveProperties)" BuildInParallel="false" />
+    <ItemGroup>
+      <_ClassicHostFiles Include="@(_ClassicFileName->'$(_ClassicHostOutDir)%(Identity)')" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="StageClassicHost" AfterTargets="Build" DependsOnTargets="_BuildClassicHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(MdaStageClassicHost)' == 'true'">
+    <Copy SourceFiles="@(_ClassicHostFiles)" DestinationFolder="$(TargetDir)classic-host" />
+  </Target>
+</Project>
