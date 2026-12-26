@@ -132,9 +132,12 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 
 1. **文案与清单检查**（Linux）：运行 `scripts/check-localization.py` 检查三语文案键、占位符与界面引用一致，验证 `tools/*/manifest.json` 格式并扫描潜在凭据文本。
 2. **编译与一致性校验**（Windows）：运行 `scripts/check-ci-test-matrix.ps1` 校验 CI 测试矩阵覆盖所有测试项目，执行只读的 `scripts/update-source-index.ps1 -Check` 验证 `src/SOURCE_INDEX.json` 无漂移，编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，并按 `--locked-mode` 还原与编译整个 `Yukiori.slnx`。
-3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式·插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染，以及 `Mda.Plugins.E2E.Tests` API 3 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行；`Mda.Integration.Tests` 同时通过 `Category!=Gpu&Category!=SlowShaderCompile` 跳过耗时的多宏组合着色器编译测试。
-4. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和 FSR／XeSS 两种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
-5. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
+3. **SDK 仓外契约验证**（Windows）：文案与清单检查通过后，与解决方案编译并行。此任务自行检验或编译 Bullet。NuGet 缓存未精确命中时，先运行 `dotnet restore Yukiori.slnx --locked-mode` 补齐离线包源。SDK 从当前检出和锁定包源构建，使用独立目录验证 CPU、Bepu、Bullet、插件、随包通知与模拟闭源游戏部署，无需下载 `build-output`。
+4. **非 GPU 测试门禁**（Windows）：编译成功后运行九组必过测试。所有组排除 `Category=Gpu`，集成测试沿用 `Category!=SlowShaderCompile`。插件端到端测试仍按 Tier1 与其余用例分组。每个项目写入独立的 `项目名.矩阵序号.trx`。命令失败、缺少结果或实际执行数为零均阻止通过，失败时仍上传各组测试附件。
+
+   `Mda.Integration.Tests` 保持 `FullyQualifiedName!~Editor` 的核心与渲染组。原编辑器组内，一组匹配 `EditorProject`、`EditorStartup`、`EditorWindow`、`EditorWorkspace`、`EditorOutline`、`EditorRecovery` 中任一片段，另一组排除这六个片段。调整时同步更新工作流和 `scripts/check-ci-test-matrix.ps1`，比对调整前后 TRX 的项目、完整用例名（含参数）、次数、结果与跳过原因。
+5. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和 FSR／XeSS 两种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
+6. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
 
 ### 5.2 发布 GitHub Release（`.github/workflows/release.yml`）
 
