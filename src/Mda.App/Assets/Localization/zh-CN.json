@@ -1468,6 +1468,7 @@
   "Mda.Text.Plugins.Disabled": "未启用",
   "Mda.Text.Plugins.Failed": "操作失败",
   "Mda.Text.Plugins.Incompatible": "不兼容",
+  "Mda.Text.Plugins.StyleMigration": "此画风使用旧契约。请安装基于 Yukiori.Plugins.Contracts 4.0.0 的新版插件。作者需实现 IModernV2RenderingStyleDefinition 并重编画风及依赖，清单保留 API 3。",
   "Mda.Text.Plugins.Select": "选择一个插件，查看详情。",
   "Mda.Text.Plugins.Working": "正在处理插件…",
   "Mda.Text.Plugins.Wait": "请等当前插件操作完成后再关闭。",

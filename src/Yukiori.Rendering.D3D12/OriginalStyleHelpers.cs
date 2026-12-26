@@ -185,7 +185,7 @@ internal static class OriginalStyleHelpers
         int pluginBaseSlot,
         out int totalPluginDescriptors)
     {
-        if (surfaceStyles is null || !surfaceStyles.HasAnyPluginSpace2)
+        if (surfaceStyles is null || !surfaceStyles.HasPluginStyles)
         {
             totalPluginDescriptors = 0;
             return null;

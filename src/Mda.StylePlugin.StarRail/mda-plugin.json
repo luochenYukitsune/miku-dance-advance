@@ -14,7 +14,7 @@
     "ja": "崩壊：スターレイルスタイル描画：通常PMXトゥーンシェーディング（顔の柔らかな陰影・冷暖色調・ハイライト強化）、GrayRed/Alpha FaceSDF、Star髪ハイライト、StarMcBody接線MatCap・リムライト、分区LightMap冷暖ランプに対応。"
   },
   "author": "MDA",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "entryAssembly": "Mda.StylePlugin.StarRail.dll",
   "entryType": "Mda.StylePlugin.StarRail.StarRailStylePlugin",
   "apiVersion": 3,

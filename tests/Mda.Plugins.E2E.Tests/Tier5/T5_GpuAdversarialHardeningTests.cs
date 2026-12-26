@@ -134,12 +134,6 @@ public sealed class T5_GpuAdversarialHardeningTests
         public override StyleOutlineDefaults DefaultOutline { get; } = new(Width: 2.5f, Color: new Vector4(0f, 0f, 0f, 1f), Enabled: true);
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 
-        public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-            [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
-
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("default");
-
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
             new StyleV2ShaderModule(

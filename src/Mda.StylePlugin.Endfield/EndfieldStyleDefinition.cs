@@ -81,14 +81,13 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
 
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> Modes = CreateMaterialModes();
     private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors = BuildStyleParameters();
-    private static readonly IReadOnlyList<StyleShaderModule> ShaderModules = EndfieldShaders.CreateModules();
     private static readonly IReadOnlyList<StyleV2ShaderModule> V2ShaderModules = EndfieldShaders.CreateV2Modules();
 
     public override string StyleId => CanonicalStyleId;
     public override LocalizedText DisplayName => StyleDisplayName;
     public override LocalizedText Description => StyleDescription;
     public override string Author => "MDA";
-    public override Version Version { get; } = new(1, 0, 0);
+    public override Version Version { get; } = new(2, 0, 0);
     public override bool SupportsMaterialRoleGuessing => true;
     public override StyleOutlineDefaults DefaultOutline => OutlineDefaults;
     public override StyleToonResponseDefaults DefaultToonResponse => ToonDefaults;
@@ -98,7 +97,6 @@ public sealed partial class EndfieldStyleDefinition : RenderingStyleDefinitionBa
     public override IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes => Modes;
     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters => StyleGlobalParameterDescriptors;
 
-    public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
 
     public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 

@@ -189,10 +189,10 @@ public sealed class EndfieldSourceInputsViewPmaTests
         var draw = result.SurfaceStyles.CharacterMaterials[obj.MaterialStart].PluginDraw!;
         Assert.Equal("matcap-palette-base", draw.ShaderModuleId);
         var cb = MemoryMarshal.Cast<byte, Vector4>(draw.ConstantBufferData.Span);
-        Assert.Equal(new Vector4(Vector3.Normalize(new(1, 0, 1)), .3f), cb[16]);
-        Assert.Equal(new Vector4(1f, .7f, 1f, 2f), cb[17]);
+        Assert.Equal(new Vector4(Vector3.Normalize(new(1, 0, 1)), .3f), cb[23]);
+        Assert.Equal(new Vector4(1f, .7f, 1f, 2f), cb[24]);
 
-        var texBySlot = draw.TextureBindings!.ToDictionary(static t => t.SlotIndex, static t => t.SceneTextureIndex);
+        var texBySlot = T8dTestHelpers.EndfieldTextures(draw);
         Assert.Equal(snapshot.SceneInputs[item.Id].TextureIndices[1], texBySlot[6]);
         Assert.Equal(snapshot.SceneInputs[item.Id].TextureIndices[4], texBySlot[7]);
         Assert.False(texBySlot.ContainsKey(8));
@@ -371,15 +371,15 @@ public sealed class EndfieldSourceInputsViewPmaTests
                     capture.RenderingStyles, mapped.CharacterMaterials, mapped.PluginBindings,
                     sceneInputs: capture.SceneInputs, styleCatalog: TestStylePlugins.AllViewCatalog);
                 var draw = Assert.Single(result.SurfaceStyles.CharacterMaterials).PluginDraw!;
-                var texBySlot = draw.TextureBindings!.ToDictionary(static t => t.SlotIndex, static t => t.SceneTextureIndex);
+                var texBySlot = T8dTestHelpers.EndfieldTextures(draw);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 5], texBySlot[4]);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 7], texBySlot[5]);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 1], texBySlot[6]);
                 Assert.Equal(capture.SceneInputs[item.Id].TextureIndices[offset + 4], texBySlot[7]);
                 Assert.False(texBySlot.ContainsKey(8));
                 var cb = MemoryMarshal.Cast<byte, Vector4>(draw.ConstantBufferData.Span);
-                Assert.Equal(new Vector4(Vector3.Normalize(new(1, 0, 1)), .3f), cb[16]);
-                Assert.Equal(new Vector4(1f, .7f, 1f, 2f), cb[17]);
+                Assert.Equal(new Vector4(Vector3.Normalize(new(1, 0, 1)), .3f), cb[23]);
+                Assert.Equal(new Vector4(1f, .7f, 1f, 2f), cb[24]);
                 Assert.Equal(expected, await Capture(loaded.Session, mapped));
                 PmaProjectStore.Save(resaved, loaded.Session, cancellationToken: Token);
             }

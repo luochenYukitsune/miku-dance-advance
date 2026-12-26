@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mda.style.custom-ink-cel",
   "name": "水墨赛璐璐（示例）",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "entryAssembly": "Mda.CustomStylePlugin.dll",
   "entryType": "Mda.CustomStylePlugin.CustomInkCelPlugin",
   "apiVersion": 3,

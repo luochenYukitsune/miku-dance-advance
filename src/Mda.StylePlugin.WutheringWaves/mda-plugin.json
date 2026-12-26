@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "mda.style.wuthering-waves",
   "name": "鸣潮",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "entryAssembly": "Mda.StylePlugin.WutheringWaves.dll",
   "entryType": "Mda.StylePlugin.WutheringWaves.WutheringWavesStylePlugin",
   "apiVersion": 3,

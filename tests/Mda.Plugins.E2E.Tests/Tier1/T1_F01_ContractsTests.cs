@@ -52,7 +52,7 @@ public sealed partial class T1_F01_ContractsTests
     {
         var contractsAssembly = typeof(IMdaPlugin).Assembly;
         var asmName = contractsAssembly.GetName();
-        Assert.Equal(new Version(3, 0, 0, 0), asmName.Version);
+        Assert.Equal(new Version(4, 0, 0, 0), asmName.Version);
 
         foreach (var reference in contractsAssembly.GetReferencedAssemblies())
         {

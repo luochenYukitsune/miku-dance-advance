@@ -154,7 +154,7 @@ def package_version(name, versions):
     if versions is not None:
         require(name in versions, f"missing package version for {name}")
         return versions[name]
-    return "3.0.0" if name == CONTRACT else "1.0.0"
+    return {CONTRACT: "4.0.0", RENDER: "2.0.0", PLUGINS: "2.0.0"}.get(name, "1.0.0")
 
 
 def resolve_direct_references(name, versions=None):

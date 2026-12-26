@@ -54,9 +54,9 @@ public sealed class PluginPackage
         };
     }
 
-    internal static PluginPackage Inspect(string directory, string entryPath, byte[] manifest, CancellationToken token)
+    internal static PluginPackage Inspect(string directory, string entryPath, byte[] manifest, bool providesStyles, CancellationToken token)
     {
-        var files = Inventory(directory, entryPath, token);
+        var files = Inventory(directory, entryPath, token, providesStyles);
         if (!files.TryGetValue(PluginManifest.FileName, out var hash) || hash != Convert.ToHexString(SHA256.HashData(manifest)))
             throw new InvalidDataException("The plugin manifest changed during discovery.");
         if (!files.ContainsKey(Relative(directory, entryPath)))
@@ -66,7 +66,7 @@ public sealed class PluginPackage
 
     private static string Relative(string root, string file) => Path.GetRelativePath(root, file).Replace('\\', '/');
 
-    private static Dictionary<string, string> Inventory(string directory, string? entryPath, CancellationToken token)
+    private static Dictionary<string, string> Inventory(string directory, string? entryPath, CancellationToken token, bool providesStyles = false)
     {
         var files = new Dictionary<string, string>(PluginPaths.Comparer);
         var pending = new Stack<string>();
@@ -92,7 +92,7 @@ public sealed class PluginPackage
                     (bytes += file.Length) > PluginPackageInstaller.MaximumExpandedBytes)
                     throw new InvalidDataException("Plugin package exceeds the size limit.");
                 if (entryPath is not null)
-                    CheckMetadata(file, PluginPaths.Comparer.Equals(path, entryPath));
+                    CheckMetadata(file, PluginPaths.Comparer.Equals(path, entryPath), providesStyles);
                 file.Position = 0;
                 files.Add(Relative(directory, path), Convert.ToHexString(SHA256.HashData(file)));
             }
@@ -100,7 +100,36 @@ public sealed class PluginPackage
         return files;
     }
 
-    private static void CheckMetadata(FileStream file, bool entry)
+    internal const string StyleMigration = "Modern V1 styles have been retired. Implement IModernV2RenderingStyleDefinition " +
+        "and rebuild the style and its dependencies with Yukiori.Plugins.Contracts 4.0.0 (manifest API 3).";
+    private static readonly Version PreviousContract = new(3, 0, 0, 0);
+
+    internal static bool AcceptsVersion(AssemblyName definition, Version? requested)
+        => requested == definition.Version ||
+           (definition.Name == Contract.Name && requested == PreviousContract);
+
+    // Inspect private libraries as well as the entry. A current manifest alone cannot
+    // make an assembly compiled against the retired shader interface safe to load.
+    private static void CheckStyleContract(MetadataReader metadata, AssemblyReferenceHandle contract,
+        Version version, bool declaresStyles)
+    {
+        if (version == PreviousContract && declaresStyles)
+            throw new InvalidDataException(StyleMigration);
+
+        foreach (var handle in metadata.TypeReferences)
+        {
+            var type = metadata.GetTypeReference(handle);
+            if (type.ResolutionScope != contract ||
+                !metadata.StringComparer.Equals(type.Namespace, typeof(IMdaPlugin).Namespace!)) continue;
+            string name = metadata.GetString(type.Name);
+            if (name is "StyleDrawData" or "StyleShaderModule" or "StyleShaderHookMask" or "StyleGeometryRequirements" ||
+                (version == PreviousContract && name is nameof(IRenderingStyleProvider) or nameof(RenderingStyleDefinitionBase)
+                    or nameof(IRenderingStyleDefinition) or nameof(IModernV2RenderingStyleDefinition)))
+                throw new InvalidDataException(StyleMigration);
+        }
+    }
+
+    private static void CheckMetadata(FileStream file, bool entry, bool providesStyles)
     {
         if (!entry && (file.ReadByte() != 'M' || file.ReadByte() != 'Z')) return;
         file.Position = 0;
@@ -123,10 +152,11 @@ public sealed class PluginPackage
                 if (StringComparer.OrdinalIgnoreCase.Equals(name, RetiredContractName))
                     throw new InvalidDataException(Rebuild);
                 if (!StringComparer.OrdinalIgnoreCase.Equals(name, Contract.Name)) continue;
-                if (referencesContract || reference.Version != Contract.Version ||
+                if (referencesContract || !AcceptsVersion(Contract, reference.Version) ||
                     !StringComparer.OrdinalIgnoreCase.Equals(metadata.GetString(reference.Culture), Contract.CultureName) ||
                     reference.Flags != 0 || !metadata.GetBlobBytes(reference.PublicKeyOrToken).SequenceEqual(Contract.GetPublicKeyToken() ?? []))
                     throw new InvalidDataException(Rebuild);
+                CheckStyleContract(metadata, handle, reference.Version, entry && providesStyles);
                 referencesContract = true;
             }
             if (entry && !referencesContract) throw new InvalidDataException(Rebuild);

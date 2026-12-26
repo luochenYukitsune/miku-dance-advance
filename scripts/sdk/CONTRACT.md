@@ -61,6 +61,7 @@ python -B -X utf8 -S ./verify.py (Join-Path $run "check")
 
 - 只有 kit 含相应包时才追加 `--also Bepu Bullet Plugin`，可按需选其中一项。Bepu 使用托管依赖，Bullet 需要匹配的 x64 `mmd_bullet.dll`。另选 `Modern` 需要 DXC 与 D3D12 硬件，串行运行，示例以自制材质采集 65×65 RGBA8。缺包先检查还原源和 NU1101。示例宿主发现部署缺件或摘要不符会在调用前报 `REJECT` 并退出 20，重新部署整组匹配文件。不要从编辑器目录补 DLL。
 - 本地 1.0.0 以列出的 C# 源码调用、签名及可观察行为作为升级基线。升级时替换整套包，在干净目录重新编译并重放旧场景。兼容更新须保留旧调用与默认值。破坏变更需显式区分契约版本、记录迁移步骤并保留旧预期作对照。未承诺任意程序集免重编替换、全部公开类型的二进制兼容或跨后端逐位一致。
-- MDA 插件版本与角色包独立。API 1、2 和引用旧 `Mmd.Modern.Plugins.Contracts` 的二进制不能直接加载。入口与用到契约的私有依赖改引 `Yukiori.Plugins.Contracts` 3.0.0 后重编。清单写 `apiVersion: 3`，核对入口类型、最低宿主版本和能力，保留 ID 与工程扩展键，不附带契约 DLL。保留缺插件时可安全往返的工程数据，重新确认启用授权。[Plugin.cs](sample/Plugin.cs) 展示可信插件执行、停用和卸载请求。
+- MDA 清单仍为 `apiVersion: 3`。API 1、2 和旧 `Mmd.Modern.Plugins.Contracts` 二进制不能直接加载。使用 `Yukiori.Plugins.Contracts` 3.0.0 的非画风 API 3 插件仍可使用。画风需改引 4.0.0，连同相关私有依赖重编，提供 `IModernV2RenderingStyleDefinition`，见[迁移说明](../../docs/development/plugins/migration-and-troubleshooting.md)。保留 ID 与工程扩展键，勿附带契约 DLL。缺席时保留可安全往返的数据，重装后重新确认授权。[Plugin.cs](sample/Plugin.cs) 展示执行、停用和卸载请求。
+- 本地包请整套重新生成和还原。`Yukiori.Plugins`、`Yukiori.Rendering.D3D12` 及配套视图输出程序集升至 2.0.0，三款随附画风和自定义画风示例也升至 2.0.0。单角色直调契约不变。实验类型 `ModernV2FrameStatistics` 移除了 `UsedV1Fallback` 属性，构造函数与 `Deconstruct` 均去掉原第二项。更新调用后重编，检查 `Active` 与 `FallbackReason`。硬件能力不足时处理显式失败，不能依赖旧管线回退。
 - 用 `--also Plugin` 运行 [Notes](sample/NotesPlugin.cs)。[清单](sample/notes.json) 声明 `editor.commands` 和 `storage.project`。插件只传相对键和路径，宿主按 ID 限定范围。样例先取消再执行，停用后核对 JSON 和二进制资源、服务关闭与命令撤回。此处使用内存后端，写资源和写扩展是两个独立调用。关闭时丢弃插件对象引用，示例只在验证进程里强制 GC 检查可回收性。
 - 本地验证沿用现行许可和第三方声明，不公开发包。Native AOT、裁剪、原生常驻宿主的跨线程回调与动态加载均未验证。可收集加载上下文收到卸载请求不保证立即回收，也不隔离崩溃。需要硬隔离时另行验证独立进程和通信边界。

@@ -28,9 +28,9 @@ public sealed class EndfieldLiveMaterialShaderTests
             highlightRange:new(.3f,.8f,new(Vector3.UnitX,.35f,1.5f)));
         var draw=T8dTestHelpers.BuildEndfieldDrawData([binding])!;
         var vecs=T8dTestHelpers.ReadCbvVectors(draw);
-        Assert.Equal(7,vecs.Length);
-        Assert.Equal(new Vector4(1,.3f,.8f,1.5f),vecs[4]);
-        Assert.Equal(new Vector4(1,0,0,.35f),vecs[5]);
+        Assert.Equal(25, vecs.Length);
+        Assert.Equal(new Vector4(1,.3f,.8f,1.5f),vecs[11]);
+        Assert.Equal(new Vector4(1,0,0,.35f),vecs[12]);
     }
 
     [Fact]

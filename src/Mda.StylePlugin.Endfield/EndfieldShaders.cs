@@ -28,13 +28,7 @@ internal static class EndfieldShaders
         (true, true, true)
     ];
 
-    private static string Load(string resourceName) => LoadWithLineDirective(ShaderAssembly, resourceName);
     private static string LoadV2(string fileName) => LoadV2Embedded(ShaderAssembly, fileName);
-
-    private static readonly string EndfieldLightCommonHlsl = Load("EndfieldLightCommon.hlsl");
-    private static readonly string DefaultHlsl = EndfieldLightCommonHlsl + "\n" + Load("Default.hlsl");
-    private static readonly string FaceSdfHlsl = EndfieldLightCommonHlsl + "\n" + Load("FaceSdf.hlsl");
-    private static readonly string ComposableSurfaceHlsl = EndfieldLightCommonHlsl + "\n" + Load("ComposableSurface.hlsl");
 
     internal static string ResolveModuleId(bool hair, bool rim, bool matcap, bool palette, bool baseImage)
     {
@@ -60,58 +54,6 @@ internal static class EndfieldShaders
         if (palette) defines["ENDFIELD_PALETTE"] = "1";
         if (baseImage) defines["ENDFIELD_BASE_IMAGE"] = "1";
         return new ReadOnlyDictionary<string, string>(defines);
-    }
-
-    internal static IReadOnlyList<StyleShaderModule> CreateModules()
-    {
-        var modules = new List<StyleShaderModule>
-        {
-            new(
-                ModuleId: DefaultModuleId,
-                HlslSource: DefaultHlsl,
-                Hooks: StyleShaderHookMask.LightResponse
-                    | StyleShaderHookMask.PrimarySurfacePost
-                    | StyleShaderHookMask.FinalEntryPost
-                    | StyleShaderHookMask.AllowStylizedShadingWrapper
-                    | StyleShaderHookMask.DisableStylizedSphereMaps
-                    | StyleShaderHookMask.RequiresOutlineColorScale
-                    | StyleShaderHookMask.RequiresSkinShadeBlend,
-                GeometryRequirements: StyleGeometryRequirements.FrontFace,
-                Defines: CreateV1DefaultDefines(),
-                DisableStylizedSphereMaps: true),
-            new(
-                ModuleId: FaceSdfModuleId,
-                HlslSource: FaceSdfHlsl,
-                Hooks: StyleShaderHookMask.LightResponse
-                    | StyleShaderHookMask.RequiresSkinShadeBlend,
-                GeometryRequirements: StyleGeometryRequirements.None)
-        };
-
-        foreach (bool hair in new[] { false, true })
-        foreach (bool rim in new[] { false, true })
-        foreach (var (matcap, palette, baseImage) in MatcapStages)
-        {
-            if (!hair && !rim && !matcap)
-                continue;
-
-            var hooks = StyleShaderHookMask.LightResponse | StyleShaderHookMask.RequiresSkinShadeBlend;
-            if (hair) hooks |= StyleShaderHookMask.PrimarySurfacePost;
-            if (rim || matcap) hooks |= StyleShaderHookMask.FinalEntryPost;
-
-            var geom = StyleGeometryRequirements.None;
-            if (hair) geom |= StyleGeometryRequirements.RawRadialSeeds;
-            if (rim) geom |= StyleGeometryRequirements.FrontFace;
-            if (matcap) geom |= StyleGeometryRequirements.FrontFace | StyleGeometryRequirements.PrimitiveId | StyleGeometryRequirements.MikkTangentCorners;
-
-            modules.Add(new StyleShaderModule(
-                ModuleId: ResolveModuleId(hair, rim, matcap, palette, baseImage),
-                HlslSource: ComposableSurfaceHlsl,
-                Hooks: hooks,
-                GeometryRequirements: geom,
-                Defines: BuildComposableDefines(hair, rim, matcap, palette, baseImage)));
-        }
-
-        return modules;
     }
 
     internal static IReadOnlyList<StyleV2ShaderModule> CreateV2Modules()

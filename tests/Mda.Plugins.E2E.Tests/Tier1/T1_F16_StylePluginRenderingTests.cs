@@ -443,11 +443,11 @@ public sealed class T1_F16_StylePluginRenderingTests
         var globals = new StyleMaterialBindingData(
             "endfield", "global",
             NumberValues: new Dictionary<string, double>(StringComparer.Ordinal) { ["brightness"] = 1.75, ["rimStrength"] = 0.9 });
-        var draw = ef.BuildMaterialDrawData(new StyleDrawContext(
+        var draw = Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(ef).BuildV2MaterialDrawData(new StyleDrawContext(
             Guid.Empty, 0, "clothes", StyleMaterialRole.Body, [],
             Vector4.One, Vector3.Zero, 1f, Vector3.Zero, -1, -1, 0, -1, -1, false,
             -Vector3.UnitZ, Vector3.One, new Vector3(0f, 0f, -5f),
-            null, null, ef.DefaultFaceEye, StyleGlobalParameters: globals));
+            null, null, ef.DefaultFaceEye, StyleGlobalParameters: globals), StyleV2SemanticRole.Body);
         Assert.NotNull(draw);
         Assert.Equal("default", draw!.ShaderModuleId);
         Assert.NotNull(draw.StylizedShadingOverride);
@@ -562,8 +562,8 @@ public sealed class T1_F16_StylePluginRenderingTests
     public async Task T1_A5_07_EndfieldOrdinaryPmxBackfaceDarkeningAndSpecularOffParity()
     {
         var ef = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.endfield", "endfield");
-        var defaultModule = Assert.Single(ef.GetShaderModules(), static m => string.Equals(m.ModuleId, "default", StringComparison.Ordinal));
-        Assert.False(defaultModule.Hooks.HasFlag(StyleShaderHookMask.Specular));
+        var defaultModule = Assert.Single(Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(ef).GetV2ShaderModules(), static m => string.Equals(m.ModuleId, "default", StringComparison.Ordinal));
+        Assert.False(defaultModule.Features.HasFlag(StyleV2SurfaceFeatures.CustomHairSpecular));
 
         var catalog = new D3D12ViewStyleCatalog([ef]);
         var fbScene = D3D12GpuHarness.CreateDoubleSidedLightScene();

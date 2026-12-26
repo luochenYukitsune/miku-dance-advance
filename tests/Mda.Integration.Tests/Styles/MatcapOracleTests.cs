@@ -114,7 +114,7 @@ public sealed class MatcapOracleTests
         Assert.True(T8dTestHelpers.ValidateEndfield(valid).IsValid);
         var draw = T8dTestHelpers.BuildEndfieldDrawData([valid]);
         Assert.NotNull(draw);
-        Assert.Equal(new Vector4(Vector3.UnitZ, 0), T8dTestHelpers.ReadCbvVectors(draw)[3]);
+        Assert.Equal(new Vector4(Vector3.UnitZ, 0), T8dTestHelpers.ReadCbvVectors(draw)[10]);
         foreach (var bad in new[]
         {
             T8dTestHelpers.EndfieldMatcap(-1, 1, 2, T8dTestHelpers.EncodingSrgbRgb, 0, new(.2f), Vector3.Zero),

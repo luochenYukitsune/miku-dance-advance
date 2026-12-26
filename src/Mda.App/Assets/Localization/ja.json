@@ -1468,6 +1468,7 @@
   "Mda.Text.Plugins.Disabled": "無効",
   "Mda.Text.Plugins.Failed": "操作に失敗",
   "Mda.Text.Plugins.Incompatible": "非対応",
+  "Mda.Text.Plugins.StyleMigration": "このスタイルは旧契約を使用しています。Yukiori.Plugins.Contracts 4.0.0 対応版をインストールしてください。作者は IModernV2RenderingStyleDefinition を実装し、スタイルと依存ライブラリを再ビルドしてください。マニフェストは API 3 のままにします。",
   "Mda.Text.Plugins.Select": "プラグインを選択すると詳細が表示されます。",
   "Mda.Text.Plugins.Working": "プラグインを処理しています…",
   "Mda.Text.Plugins.Wait": "プラグインの操作が完了してから閉じてください。",

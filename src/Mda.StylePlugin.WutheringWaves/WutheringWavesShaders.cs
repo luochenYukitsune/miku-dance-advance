@@ -21,60 +21,7 @@ internal static class WutheringWavesShaders
     private const string V2CommonVirtualPath = "WutheringV2Common.hlsli";
     private static readonly Assembly ShaderAssembly = typeof(WutheringWavesShaders).Assembly;
 
-    private static string Load(string resourceName) => LoadWithLineDirective(ShaderAssembly, resourceName);
     private static string LoadV2(string fileName) => LoadV2Embedded(ShaderAssembly, fileName);
-
-    private static readonly string WutheringLightHelper = Load("WutheringLightHelper.hlsl");
-    private static readonly string WutheringCommonHlsl = WutheringLightHelper + "\n" + Load("WutheringCommon.hlsl");
-    private static readonly string DefaultHlsl = WutheringCommonHlsl + "\n" + Load("Default.hlsl");
-    private static readonly string FaceSdfHlsl = WutheringCommonHlsl + "\n" + Load("FaceSdf.hlsl");
-    private static readonly string HairHlsl = WutheringLightHelper + "\n" + Load("Hair.hlsl");
-    private static readonly string BodyHlsl = WutheringCommonHlsl + "\n" + Load("Body.hlsl");
-
-    internal static IReadOnlyList<StyleShaderModule> CreateModules() =>
-    [
-        new StyleShaderModule(
-            ModuleId: DefaultModuleId,
-            HlslSource: DefaultHlsl,
-            Hooks: StyleShaderHookMask.LightResponse
-                | StyleShaderHookMask.Specular
-                | StyleShaderHookMask.PrimarySurfacePost
-                | StyleShaderHookMask.FinalEntryPost
-                | StyleShaderHookMask.AllowStylizedShadingWrapper
-                | StyleShaderHookMask.DisableStylizedSphereMaps
-                | StyleShaderHookMask.RequiresOutlineColorScale
-                | StyleShaderHookMask.RequiresSkinShadeBlend,
-            GeometryRequirements: StyleGeometryRequirements.FrontFace,
-            Defines: CreateV1DefaultDefines(),
-            DisableStylizedSphereMaps: true),
-        new StyleShaderModule(
-            ModuleId: FaceSdfModuleId,
-            HlslSource: FaceSdfHlsl,
-            Hooks: StyleShaderHookMask.LightResponse
-                | StyleShaderHookMask.Specular
-                | StyleShaderHookMask.RequiresSkinShadeBlend,
-            GeometryRequirements: StyleGeometryRequirements.None),
-        new StyleShaderModule(
-            ModuleId: HairModuleId,
-            HlslSource: HairHlsl,
-            Hooks: StyleShaderHookMask.LightResponse
-                | StyleShaderHookMask.Specular
-                | StyleShaderHookMask.RequiresSkinShadeBlend,
-            GeometryRequirements: StyleGeometryRequirements.None),
-        new StyleShaderModule(
-            ModuleId: BodyModuleId,
-            HlslSource: BodyHlsl,
-            Hooks: StyleShaderHookMask.AlbedoTransform
-                | StyleShaderHookMask.LightResponse
-                | StyleShaderHookMask.PaletteFactor
-                | StyleShaderHookMask.Specular
-                | StyleShaderHookMask.FinalEntryPre
-                | StyleShaderHookMask.FinalEntryPost
-                | StyleShaderHookMask.RequiresSkinShadeBlend,
-            GeometryRequirements: StyleGeometryRequirements.FrontFace
-                | StyleGeometryRequirements.PrimitiveId
-                | StyleGeometryRequirements.MikkTangentCorners)
-    ];
 
     internal static IReadOnlyList<StyleV2ShaderModule> CreateV2Modules()
     {

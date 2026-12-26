@@ -62,7 +62,7 @@ public sealed record SceneMaterial(string Name, int StartIndex, int IndexCount, 
     /// <summary>Nonnegative linear secondary radiance; the original raster surface has no general emission term.</summary>
     public Vector3 Emission { get; init; } = Vector3.Zero;
     /// <summary>PMX 2.1 material flag (0x20) requesting per-vertex color modulation from <see cref="SceneSnapshot.VertexColors"/>
-    /// (or UV1 fallback). Defaults to false to keep V1 shading unchanged.</summary>
+    /// (or UV1 fallback). Defaults to false for scenes without an authored stream.</summary>
     public bool UseVertexColor { get; init; }
     /// <summary>Optional full multi-band toon ramp metadata preserved for Modern V2 rendering.</summary>
     public SceneToonRampMetadata? ToonRamp { get; init; }

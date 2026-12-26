@@ -51,9 +51,9 @@ internal static class EditorBundledPluginsProbe
 
         Version contractVersion = typeof(IMdaPlugin).Assembly.GetName().Version
             ?? throw new InvalidOperationException("Plugin contract assembly has no version.");
-        if (contractVersion != new Version(3, 0, 0, 0))
+        if (contractVersion != new Version(4, 0, 0, 0))
         {
-            Console.Error.WriteLine($"FAIL: Yukiori.Plugins.Contracts version mutated to {contractVersion} (expected 3.0.0.0).");
+            Console.Error.WriteLine($"FAIL: Yukiori.Plugins.Contracts version mutated to {contractVersion} (expected 4.0.0.0).");
             return 1;
         }
 
@@ -155,6 +155,13 @@ internal static class EditorBundledPluginsProbe
                 return 1;
             }
 
+            if (matched is not IModernV2RenderingStyleDefinition { SupportedShaderAbi: StyleShaderAbiVersion.V2 } modern ||
+                modern.GetV2ShaderModules().Count == 0 ||
+                matched.GetType().Assembly.GetManifestResourceNames().Any(name => name.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase)))
+            {
+                Console.Error.WriteLine($"FAIL: Bundled style '{expectedStyleId}' must ship only V2 modules.");
+                return 1;
+            }
             verifiedSummary.Add($"{pluginId}->{expectedStyleId}");
         }
 

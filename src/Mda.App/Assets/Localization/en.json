@@ -1468,6 +1468,7 @@
   "Mda.Text.Plugins.Disabled": "Disabled",
   "Mda.Text.Plugins.Failed": "Operation failed",
   "Mda.Text.Plugins.Incompatible": "Incompatible",
+  "Mda.Text.Plugins.StyleMigration": "This style uses an older contract. Install a version built with Yukiori.Plugins.Contracts 4.0.0. Authors must implement IModernV2RenderingStyleDefinition and rebuild the style and its dependencies. Keep API 3 in the manifest.",
   "Mda.Text.Plugins.Select": "Select a plugin to see its details.",
   "Mda.Text.Plugins.Working": "Working on plugins…",
   "Mda.Text.Plugins.Wait": "Wait for the current plugin operation to finish before closing.",

@@ -26,16 +26,14 @@ public sealed class D3D12EndfieldParityTests
     public void DefaultModuleCompilesAllVariantsWithoutSpecularHookAndKeepsNullStylizedGuard()
     {
         var style = TestStylePlugins.GetStyle(T8cTestHelpers.EndfieldStyleId);
-        var defaultModule = Assert.Single(style.GetShaderModules(), m => m.ModuleId == "default");
-        Assert.True(defaultModule.Hooks.HasFlag(StyleShaderHookMask.PrimarySurfacePost));
-        Assert.True(defaultModule.Hooks.HasFlag(StyleShaderHookMask.FinalEntryPost));
-        Assert.False(defaultModule.Hooks.HasFlag(StyleShaderHookMask.Specular));
-        Assert.True(defaultModule.GeometryRequirements.HasFlag(StyleGeometryRequirements.FrontFace));
-
         var v2 = (IModernV2RenderingStyleDefinition)style;
         var v2Modules = v2.GetV2ShaderModules();
         Assert.True(v2Modules.Count >= 5, $"Expected all Endfield V2 shader modules, got {v2Modules.Count}.");
         var v2Default = Assert.Single(v2Modules, m => m.ModuleId == "default");
+        Assert.True(v2Default.Features.HasFlag(StyleV2SurfaceFeatures.CustomSurfaceEval));
+        Assert.True(v2Default.Features.HasFlag(StyleV2SurfaceFeatures.PreserveV2AmbientFeedback));
+        Assert.False(v2Default.Features.HasFlag(StyleV2SurfaceFeatures.CustomHairSpecular));
+        Assert.True(v2Default.GeometryInputs.HasFlag(StyleV2GeometryInputs.FrontFace));
         Assert.Contains("MdaV2EvaluateSurface", v2Default.HlslSource);
         Assert.Contains("EndfieldV2LightResponse", v2Default.HlslSource);
         Assert.Contains("0.604", v2Default.HlslSource);
@@ -182,12 +180,12 @@ public sealed class D3D12EndfieldParityTests
             FaceEyeDefaults: style.DefaultFaceEye,
             StyleGlobalParameters: globals);
 
-        Assert.Null(style.BuildMaterialDrawData(MakeContext(null)));
-        Assert.Null(style.BuildMaterialDrawData(MakeContext(new StyleMaterialBindingData(T8cTestHelpers.EndfieldStyleId, "global"))));
+        Assert.Null(style.BuildSurfaceDraw(MakeContext(null))!.StylizedShadingOverride);
+        Assert.Null(style.BuildSurfaceDraw(MakeContext(new StyleMaterialBindingData(T8cTestHelpers.EndfieldStyleId, "global")))!.StylizedShadingOverride);
 
         // Inactive rim binding without global overrides remains equivalent to null draw override.
         var inactiveRim = T8cTestHelpers.EndfieldRimBinding(new Vector3(0.5f), Vector3.One, edgeStrength: 0f);
-        var inactiveRimDraw = style.BuildMaterialDrawData(MakeContext(null, bindings: [inactiveRim]));
+        var inactiveRimDraw = style.BuildSurfaceDraw(MakeContext(null, bindings: [inactiveRim]));
         Assert.NotNull(inactiveRimDraw);
         Assert.Equal("default", inactiveRimDraw!.ShaderModuleId);
         Assert.Null(inactiveRimDraw.StylizedShadingOverride);
@@ -203,7 +201,7 @@ public sealed class D3D12EndfieldParityTests
                 ["saturation"] = 5.0, // clamped to 2.0
                 ["contrast"] = double.NaN, // ignored
             });
-        var draw = style.BuildMaterialDrawData(MakeContext(globals));
+        var draw = style.BuildSurfaceDraw(MakeContext(globals));
         Assert.NotNull(draw);
         Assert.Equal("default", draw!.ShaderModuleId);
         Assert.NotNull(draw.StylizedShadingOverride);
@@ -213,7 +211,7 @@ public sealed class D3D12EndfieldParityTests
         Assert.Equal(2.0f, draw.StylizedShadingOverride.Saturation, 4);
         Assert.Equal(style.DefaultStylizedShading!.Contrast, draw.StylizedShadingOverride.Contrast, 4);
 
-        var eyeDraw = style.BuildMaterialDrawData(MakeContext(globals, StyleMaterialRole.Eye));
+        var eyeDraw = style.BuildSurfaceDraw(MakeContext(globals, StyleMaterialRole.Eye));
         Assert.Equal(0f, eyeDraw!.StylizedShadingOverride!.ShadowStrength, 4);
         Assert.Equal(1.55f, eyeDraw.StylizedShadingOverride.Brightness, 4);
     }

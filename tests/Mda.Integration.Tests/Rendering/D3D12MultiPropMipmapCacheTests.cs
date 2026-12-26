@@ -356,13 +356,7 @@ public sealed class D3D12MultiPropMipmapCacheTests
             options: new OriginalFrameOptions(OriginalAlphaBlendMode.Normal, true, false),
             materials: flags);
 
-        var plugin = new D3D12PluginStyleRegistration(
-            "custom-style",
-            "Custom Style",
-            ShaderModules: new Dictionary<string, D3D12PluginShaderModule>(StringComparer.Ordinal)
-            {
-                ["default"] = new D3D12PluginShaderModule("default", null, D3D12StyleShaderHookMask.AllowStylizedShadingWrapper),
-            });
+        var plugin = new D3D12PluginStyleRegistration("custom-style", "Custom Style");
 
         return (frame, plugin);
     }

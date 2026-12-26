@@ -8,12 +8,10 @@ namespace Yukiori.Plugins.Contracts;
 
 /// <summary>
 /// Shader ABI version targeted by a rendering style or shader module.
-/// <see cref="V1"/> preserves legacy FXC SM 5.1 monolithic assembly compatibility;
 /// <see cref="V2"/> targets Modern V2 DXC SM 6.0+ modular <c>#include</c> / <c>.hlsli</c> bindless shaders.
 /// </summary>
 public enum StyleShaderAbiVersion
 {
-    V1 = 1,
     V2 = 2,
 }
 
@@ -136,12 +134,21 @@ public sealed record StyleV2DrawData(
     ReadOnlyMemory<byte> ConstantBufferData = default,
     IReadOnlyList<StyleTextureBinding>? TextureBindings = null,
     IReadOnlyList<StyleBufferBinding>? BufferBindings = null,
-    StyleV2SurfaceFeatures? FeatureOverride = null);
+    StyleV2SurfaceFeatures? FeatureOverride = null)
+{
+    /// <summary>Validate and track the selected source UV tangent frame without uploading a shader buffer.</summary>
+    public int? SourceTangentUvChannel { get; init; }
+
+    /// <summary>Include authored or computed radial directions in validation and temporal history.</summary>
+    public bool TrackSourceRadialSeeds { get; init; }
+    public StyleStylizedShadingParameters? StylizedShadingOverride { get; init; }
+    public StyleMaterialTreatmentParameters? TreatmentOverride { get; init; }
+    public StyleFaceEyeDefaults? FaceEyeOverride { get; init; }
+    public bool? PreserveDirectLightPalette { get; init; }
+}
 
 /// <summary>
-/// Optional opt-in contract implemented alongside <see cref="IRenderingStyleDefinition"/> by plugins supporting
-/// <see cref="StyleShaderAbiVersion.V2"/>. Legacy V1-only plugins do not implement this interface and remain
-/// 100% binary- and runtime-compatible on V1.
+/// Modern rendering styles implement this contract to provide modular shaders and per-material resources.
 /// </summary>
 public interface IModernV2RenderingStyleDefinition : IRenderingStyleDefinition
 {

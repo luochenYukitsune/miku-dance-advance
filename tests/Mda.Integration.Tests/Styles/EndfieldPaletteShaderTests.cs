@@ -37,10 +37,10 @@ public sealed class EndfieldPaletteShaderTests
         var palette = new EndfieldPaletteSpec(new(.2f, .3f, .4f), .6f, .7f, .8f, .9f).ToBinding();
         var draw = T8dTestHelpers.BuildEndfieldDrawData([matcap, palette])!;
         var vecs = T8dTestHelpers.ReadCbvVectors(draw);
-        Assert.Equal(10, vecs.Length); // 7 matcap vectors + 3 palette vectors
-        Assert.Equal(new Vector4(.6f, .7f, .9f, 0), vecs[7]);
-        Assert.Equal(new Vector4(.2f, .3f, .4f, .8f), vecs[8]);
-        Assert.Equal(Vector4.Zero, vecs[9]);
+        Assert.Equal(25, vecs.Length);
+        Assert.Equal(new Vector4(.6f, .7f, .9f, 0), vecs[14]);
+        Assert.Equal(new Vector4(.2f, .3f, .4f, .8f), vecs[15]);
+        Assert.Equal(Vector4.Zero, vecs[16]);
     }
 
     [Fact]

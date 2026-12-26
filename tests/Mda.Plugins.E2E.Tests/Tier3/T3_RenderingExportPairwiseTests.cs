@@ -1120,10 +1120,6 @@ public sealed class T3_RenderingGpuPairwiseTests
         public override string StyleId => "e2e.vs-shift";
         public override LocalizedText DisplayName => LocalizedText.From("VS Shift");
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
-        public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-            [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("default");
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
             new StyleV2ShaderModule(
@@ -1148,10 +1144,6 @@ public sealed class T3_RenderingGpuPairwiseTests
         public override string StyleId => "e2e.char-diffuse-env";
         public override LocalizedText DisplayName => LocalizedText.From("Diffuse Env Opt-In");
         public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
-        public override IReadOnlyList<StyleShaderModule> GetShaderModules() =>
-            [new StyleShaderModule("default", null, StyleShaderHookMask.None)];
-        public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-            => new("default");
         public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules() =>
         [
             new StyleV2ShaderModule(

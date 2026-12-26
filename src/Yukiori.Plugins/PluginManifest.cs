@@ -101,10 +101,12 @@ internal sealed record PluginManifest(
         var localizedDescriptions = ReadOptionalLocalizedMap(root, "localizedDescriptions", maximumLength: 2048,
             requireNonEmptyValue: false, allowNewlines: true);
         var providedStyles = ReadOptionalStyleSlugs(root, "providesStyles");
-        if (providedStyles is { Count: > 0 } && !capabilities.Contains(PluginCapabilities.RenderingStyles))
+        bool declaresStyles = capabilities.Contains(PluginCapabilities.RenderingStyles);
+        if (providedStyles is { Count: > 0 } && !declaresStyles)
             throw new InvalidDataException("Manifest property 'providesStyles' requires the 'rendering.styles' capability.");
         return new PluginManifest(id, name, version, entryPath, entryType, apiVersion,
-            minimumHostVersion, dependencies.AsReadOnly(), capabilities, PluginPackage.Inspect(directory, entryPath, bytes, cancellationToken),
+            minimumHostVersion, dependencies.AsReadOnly(), capabilities,
+            PluginPackage.Inspect(directory, entryPath, bytes, declaresStyles, cancellationToken),
             description, author, providedStyles, localizedNames, localizedDescriptions);
     }
 

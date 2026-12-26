@@ -431,11 +431,11 @@ public sealed class T1_F16_StylePluginContractsAndCompatTests
                 ["brightness"] = 1.6,
                 ["saturation"] = 1.5
             });
-        var draw = style.BuildMaterialDrawData(new StyleDrawContext(
+        var draw = Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(style).BuildV2MaterialDrawData(new StyleDrawContext(
             Guid.Empty, 0, "clothes", StyleMaterialRole.Body, [],
             Vector4.One, Vector3.Zero, 1f, Vector3.Zero, -1, -1, 0, -1, -1, false,
             -Vector3.UnitZ, Vector3.One, new Vector3(0f, 0f, -5f),
-            null, null, style.DefaultFaceEye, StyleGlobalParameters: globals));
+            null, null, style.DefaultFaceEye, StyleGlobalParameters: globals), StyleV2SemanticRole.Body);
 
         Assert.NotNull(draw);
         Assert.Equal("default", draw!.ShaderModuleId);
@@ -508,7 +508,7 @@ public sealed class T1_F16_StylePluginContractsAndCompatTests
             ["face-sdf", "hair", "rim", "matcap", "palette", "base-image", "highlight-range"],
             style.MaterialModes.Select(static m => m.ModeId).ToArray());
         Assert.Equal(13, style.StyleParameters.Count);
-        Assert.NotEmpty(style.GetShaderModules());
+        Assert.NotEmpty(Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(style).GetV2ShaderModules());
 
         // Validate every Endfield mode still validates and builds texture requests cleanly through IRenderingStyleDefinition.
         var face = new StyleMaterialBindingData(

@@ -9,6 +9,7 @@ using Yukiori.Application;
 using Yukiori.Core;
 using Yukiori.Plugins.Contracts;
 using Yukiori.Rendering.D3D12;
+using Yukiori.Rendering.D3D12.ModernV2;
 using Yukiori.ViewOutput;
 using Yukiori.ViewOutput.D3D12;
 using Xunit;
@@ -118,23 +119,26 @@ public sealed class PluginSkyEnvironmentD3D12Tests
             $"Environment material should receive sky diffuse: baseG={baseRes.Rgba[envIdx + 1]}, skyG={skyRes.Rgba[envIdx + 1]}");
     }
 
-    [Fact, Trait("Category", "Gpu")]
-    public void CharacterDiffuseAmbientOptIn_SamplesMdaSampleSkyDiffuseOnlyWhenExplicitlyAllowed()
+    private sealed class SkyStyle : IModernV2PluginStyleProvider
     {
-        const string styleHlsl = """
-            float4 MdaStyleFinalEntryPost(SurfaceOutput v, uint primId, bool isFront, float4 color) {
-                float3 skyAmb = MdaSampleSkyDiffuse(normalize(v.Normal));
-                return float4(saturate(color.rgb + skyAmb), color.a);
+        private static readonly ModernV2PluginSurfaceShaderSpec Surface = new("sky-optin-mod", """
+            MdaV2SurfaceOutput MdaV2EvaluateSurface(MdaV2SurfaceInput input, DrawConstantsData drawData)
+            {
+                MdaV2SurfaceOutput o = MdaV2CreateDefaultSurfaceOutput(input);
+                o.ColorLinear = MdaV2ComputeLowFrequencyAmbient(normalize(input.WorldNormal), true, true);
+                o.Alpha = 1.0;
+                return o;
             }
-            """;
-        var module = new D3D12PluginShaderModule("sky-optin-mod", styleHlsl, D3D12StyleShaderHookMask.FinalEntryPost);
-        var reg = new D3D12PluginStyleRegistration("sky-optin-style", "Sky Opt-In Style",
-            ShaderModules: new Dictionary<string, D3D12PluginShaderModule> { [module.ModuleId] = module });
-        var styleMap = new D3D12SurfaceStyleMap(["sky-optin-style", "mmd"],
-            characterMaterials: [new D3D12CharacterMaterialStyle(PluginDraw: new D3D12PluginDrawData("sky-optin-mod")), new()],
-            registeredStyles: [reg]);
+            """);
 
-        using var session = new D3D12FrameSession();
+        public ModernV2PluginMaterialDrawData? ResolveMaterial(int materialIndex, MaterialSemanticRole defaultRole)
+            => materialIndex == 0 ? new(SurfaceShader: Surface) : null;
+    }
+
+    [Fact, Trait("Category", "Gpu")]
+    public void CharacterDiffuseAmbientOptIn_SamplesV2SkyDiffuseOnlyWhenExplicitlyAllowed()
+    {
+        using var session = new D3D12FrameSession { ModernV2PluginStyles = new SkyStyle() };
         var frame = TwoMaterialFrame();
         byte[] blueEq = [0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
 
@@ -149,8 +153,8 @@ public sealed class PluginSkyEnvironmentD3D12Tests
             MaterialRoles: [D3D12SkyMaterialRole.Character, D3D12SkyMaterialRole.Environment]);
         var skyAllowed = skyBlocked with { AllowCharacterDiffuseAmbient = true };
 
-        var blockedRes = session.Capture(frame, 64, 64, surfaceStyles: styleMap, skyEnvironment: skyBlocked);
-        var allowedRes = session.Capture(frame, 64, 64, surfaceStyles: styleMap, skyEnvironment: skyAllowed);
+        var blockedRes = session.Capture(frame, 64, 64, skyEnvironment: skyBlocked);
+        var allowedRes = session.Capture(frame, 64, 64, skyEnvironment: skyAllowed);
 
         int charIdx = (32 * 64 + 48) * 4;
         Assert.True(allowedRes.Rgba[charIdx + 2] > blockedRes.Rgba[charIdx + 2] + 15,

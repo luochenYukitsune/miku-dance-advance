@@ -209,10 +209,8 @@ public static class D3D12ViewRenderingStyles
             if (table.AssignSurfaceRange(instance, resolution, charMatMap, diagnostics) is not { } pipelineId)
                 continue;
 
-            var style = effectiveStyleCatalog.FindStyle(pipelineId);
-            D3D12V2CompiledStyleEntry? v2Entry = v2Slots is not null && effectiveStyleCatalog.TryGetV2Entry(pipelineId, out var compiledV2)
-                ? compiledV2
-                : null;
+            effectiveStyleCatalog.TryGetV2Entry(pipelineId, out var v2Entry);
+            var style = v2Entry?.Style;
             StyleMaterialBindingData? globalParams = detachedGlobals is not null && detachedGlobals.TryGetValue(pipelineId, out var gp)
                 ? gp
                 : null;
@@ -236,12 +234,6 @@ public static class D3D12ViewRenderingStyles
                     var fallbackStyle = BuildFallbackMaterialStyle(mat.Name, charMat, guessMaterialRoles);
                     table.SetMaterial(frameIdx, fallbackStyle);
                     continue;
-                }
-
-                if (!D3D12V2StylePluginAdapter.SupportsV2(style))
-                {
-                    throw new NotSupportedException(
-                        $"Style plugin '{pipelineId}' targets legacy Shader ABI v1 only and is not supported by Modern V2. Implement {nameof(IModernV2RenderingStyleDefinition)} ({nameof(StyleShaderAbiVersion.V2)}).");
                 }
 
                 var resolvedStyle = BuildPluginMaterialStyle(
@@ -377,7 +369,7 @@ public static class D3D12ViewRenderingStyles
     }
 
     internal static D3D12CharacterMaterialStyle BuildPluginMaterialStyle(
-        IRenderingStyleDefinition style,
+        IModernV2RenderingStyleDefinition style,
         Guid objectId,
         int localIdx,
         string pipelineId,
@@ -535,10 +527,17 @@ public static class D3D12ViewRenderingStyles
             StyleGlobalParameters: globalParams);
 
         resolvedDrawContext = drawContext;
-        var rawDrawData = style.BuildMaterialDrawData(drawContext);
-        var pluginDraw = rawDrawData is not null
-            ? D3D12StylePluginAdapter.ToD3D12DrawData(rawDrawData)
-            : null;
+        var role = contractRole switch
+        {
+            StyleMaterialRole.Face => StyleV2SemanticRole.Face,
+            StyleMaterialRole.Eye => StyleV2SemanticRole.Eye,
+            StyleMaterialRole.Hair => StyleV2SemanticRole.Hair,
+            _ => StyleV2SemanticRole.Body,
+        };
+        var rawDrawData = style.BuildV2MaterialDrawData(drawContext, role);
+        // The frame provider owns final constants, including analyzer role and transformed toon data.
+        // Retain the material resources needed for validation, caching and texture preparation.
+        var pluginDraw = D3D12StylePluginAdapter.ToSurfaceOverride(rawDrawData, activeBindings.Length != 0);
 
         D3D12PmxMaterialTreatment? pmxTreatmentForStyle = ResolveCharacterMaterialTreatment(
             d3dRole, charMat, classification, rawDrawData?.TreatmentOverride, style, contractRole, hasDedicatedBinding);
@@ -850,14 +849,6 @@ public static class D3D12ViewRenderingStyles
         List<string>? diagnostics = null)
     {
         D3D12ViewCharacterMaterials.ValidateObjects(selected, materials, diagnostics);
-        foreach (var instance in selected)
-        {
-            if (styles.FindStyle(instance.Preset.StableId) is { } style && !D3D12V2StylePluginAdapter.SupportsV2(style))
-            {
-                throw new NotSupportedException(
-                    $"Style plugin '{instance.Preset.StableId}' targets legacy Shader ABI v1 only and is not supported by Modern V2. Implement {nameof(IModernV2RenderingStyleDefinition)} ({nameof(StyleShaderAbiVersion.V2)}).");
-            }
-        }
         D3D12ViewPluginMaterialBindings.ValidateSceneObjects(scene, selected, pluginBindings, presets, styles, materials, guessMaterialRoles);
         D3D12ViewPluginMaterialBindings.Validate(materials, FilterVisibleBindings(selected, pluginBindings), styles);
         return ResolveAvailability(presets, selected);

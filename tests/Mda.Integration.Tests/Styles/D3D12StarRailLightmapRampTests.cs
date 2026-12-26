@@ -300,7 +300,7 @@ public sealed class D3D12StarRailLightmapRampTests
             FaceEyeDefaults: style.DefaultFaceEye,
             StyleGlobalParameters: globals);
 
-        var draw = style.BuildMaterialDrawData(context);
+        var draw = style.BuildSurfaceDraw(context);
         Assert.NotNull(draw);
         Assert.Equal("default", draw!.ShaderModuleId);
         Assert.NotNull(draw.StylizedShadingOverride);

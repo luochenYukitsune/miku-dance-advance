@@ -28,17 +28,18 @@ public sealed class EndfieldBaseImageShaderTests
     {
         var matcap=T8dTestHelpers.EndfieldMatcap(coupleEndfieldPalette:true);
         var palette=new EndfieldPaletteSpec(Vector3.Zero).ToBinding();
+        static float Linear(float c) => MathF.Pow((c + .055f) / 1.055f, 2.4f);
         var baseImg=new EndfieldBaseImageSpec(new(.1f,.2f,.3f),new(.4f,.5f,.6f),new(.7f,.8f,.9f),new(1,2,3),
             ShadowFactor:.2f,WarmTint:.3f,Contrast:.4f,Saturation:.5f,DetailBlue:.6f,ShadowStrength:.7f).ToBinding();
         var draw=T8dTestHelpers.BuildEndfieldDrawData([matcap,palette,baseImg])!;
         var vecs=T8dTestHelpers.ReadCbvVectors(draw);
-        Assert.Equal(18,vecs.Length); // 7 matcap + 3 palette + 8 base-image (128 bytes)
-        Assert.Equal(new Vector4(.1f,.2f,.3f,.4f),vecs[10]);
-        Assert.Equal(new Vector4(.4f,.5f,.6f,.2f),vecs[11]);
-        Assert.Equal(new Vector4(.7f,.8f,.9f,.3f),vecs[12]);
-        Assert.Equal(new Vector4(1,2,3,.5f),vecs[13]);
-        Assert.Equal(new Vector4(.6f,.7f,0,0),vecs[14]);
-        Assert.Equal(Vector4.Zero,vecs[15]);
+        Assert.Equal(25, vecs.Length);
+        Assert.Equal(new Vector4(.1f,.2f,.3f,.4f),vecs[17]);
+        Assert.Equal(new Vector4(Linear(.4f), Linear(.5f), Linear(.6f), .2f),vecs[18]);
+        Assert.Equal(new Vector4(Linear(.7f), Linear(.8f), Linear(.9f), .3f),vecs[19]);
+        Assert.Equal(new Vector4(1,2,3,.5f),vecs[20]);
+        Assert.Equal(new Vector4(.6f,.7f,0,0),vecs[21]);
+        Assert.Equal(Vector4.Zero,vecs[22]);
     }
 
     [Fact]

@@ -209,7 +209,7 @@ public sealed partial class D3D12FrameRenderer
         state.SurfaceStyles = state.SurfaceStyles?.CaptureResolvedInputs(state.Frame);
         state.Scene = state.Frame.Surface.Snapshot;
         ulong radialReservation = D3D12SsaaGiMemoryBudget.MeasureRadialSeeds(runtime, state.Scene,
-            state.SurfaceStyles?.HasGeometryRequirement(D3D12StyleGeometryRequirements.RawRadialSeeds) == true);
+            state.SurfaceStyles?.HasGeometryRequirement(ModernV2.ModernV2GeometryInputs.RawRadialSeeds) == true);
         ulong pluginStyleReservation = MeasurePluginStyleMemory(runtime, state.Scene, state.SurfaceStyles);
         // These request-only resets must not become the next AA configuration comparison.
         // Commit the requested GI settings and actual families only after successful Submit.
@@ -962,7 +962,6 @@ public sealed partial class D3D12FrameRenderer
         var v2Opts = state.Frame.Options?.ModernV2 ?? ModernV2Options.Default;
         var stats = new ModernV2.ModernV2FrameStatistics(
             Active: true,
-            UsedV1Fallback: false,
             FallbackReason: null,
             ToneMappingMode: v2Opts.ToneMapping,
             PcsmActive: pcsmActive,

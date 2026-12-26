@@ -78,7 +78,7 @@ public sealed class D3D12SurfaceStyleMap
     public bool IsDefaultStyle(int materialIndex)
         => string.Equals(StyleIds[materialIndex], DefaultStyleId, StringComparison.Ordinal);
 
-    internal bool HasAnyPluginSpace2 => Enumerable.Range(0, Count).Any(i => !IsDefaultStyle(i));
+    internal bool HasPluginStyles => Enumerable.Range(0, Count).Any(i => !IsDefaultStyle(i));
 
     internal D3D12PluginDrawData? GetPluginDraw(int materialIndex)
         => IsDefaultStyle(materialIndex) ? null : CharacterMaterials[materialIndex].PluginDraw;
@@ -87,64 +87,26 @@ public sealed class D3D12SurfaceStyleMap
         => IsDefaultStyle(materialIndex) ? null
             : RegisteredStyles.TryGetValue(StyleIds[materialIndex], out var reg) ? reg : null;
 
-    private static readonly D3D12PluginShaderModule DefaultStylizedHostModule = new(
-        ModuleId: "__host_stylized",
-        HlslSource: null,
-        Hooks: D3D12StyleShaderHookMask.AllowStylizedShadingWrapper
-            | D3D12StyleShaderHookMask.DisableStylizedSphereMaps
-            | D3D12StyleShaderHookMask.RequiresOutlineColorScale
-            | D3D12StyleShaderHookMask.RequiresSkinShadeBlend,
-        GeometryRequirements: D3D12StyleGeometryRequirements.None);
-
-    private static D3D12StyleShaderHookMask ResolveEffectiveHooks(
-        D3D12PluginShaderModule module,
-        D3D12PluginDrawData? drawData)
+    internal ModernV2.ModernV2PluginSurfaceShaderSpec? ResolveSurface(int materialIndex)
     {
-        var hooks = drawData?.HookMaskOverride ?? module.EffectiveHooks;
-        if (!string.IsNullOrWhiteSpace(module.HlslSource))
-            hooks |= D3D12StyleShaderHookMask.HasStyleShaderCode;
-        if (drawData?.DisableStylizedSphereMaps is { } disableSphere)
-        {
-            if (disableSphere) hooks |= D3D12StyleShaderHookMask.DisableStylizedSphereMaps;
-            else hooks &= ~D3D12StyleShaderHookMask.DisableStylizedSphereMaps;
-        }
-        else if (module.DisableStylizedSphereMaps && drawData?.HookMaskOverride is null)
-        {
-            hooks |= D3D12StyleShaderHookMask.DisableStylizedSphereMaps;
-        }
-        if (drawData?.PreserveDirectLightPalette == true)
-            hooks |= D3D12StyleShaderHookMask.PreserveDirectLightPalette;
-        else if (drawData?.PreserveDirectLightPalette == false)
-            hooks &= ~D3D12StyleShaderHookMask.PreserveDirectLightPalette;
-        return hooks;
-    }
-
-    internal D3D12PluginShaderModule? ResolveShaderModule(int materialIndex)
-    {
-        if (IsDefaultStyle(materialIndex)) return null;
-        var reg = ResolvePlugin(materialIndex);
-        if (CharacterMaterials[materialIndex].PluginDraw is { } draw)
-        {
-            if (reg?.ShaderModules is not null && reg.ShaderModules.TryGetValue(draw.ShaderModuleId, out var found))
-                return found;
+        var bridge = ResolvePlugin(materialIndex)?.ModernV2Bridge;
+        if (bridge is null) return null;
+        var draw = GetPluginDraw(materialIndex);
+        var surface = bridge.FindSurface(draw?.ShaderModuleId ?? "default");
+        if (surface is null && draw is not null)
             throw new NotSupportedException($"Shader module '{draw.ShaderModuleId}' is not registered for style '{StyleIds[materialIndex]}'.");
-        }
-        if (reg?.ShaderModules is not null && reg.ShaderModules.TryGetValue("default", out var defaultModule))
-            return defaultModule;
-        return DefaultStylizedHostModule;
+        return surface;
     }
 
-    internal D3D12StyleShaderHookMask EffectiveHookMask(int materialIndex)
-        => ResolveShaderModule(materialIndex) is { } module
-            ? ResolveEffectiveHooks(module, CharacterMaterials[materialIndex].PluginDraw)
-            : D3D12StyleShaderHookMask.None;
+    private bool UsesDefaultShading(int materialIndex)
+        => GetPluginDraw(materialIndex)?.ShaderModuleId is null or "default";
 
-    internal D3D12StyleGeometryRequirements EffectiveGeometryRequirements(int materialIndex)
-        => ResolveShaderModule(materialIndex) is { } module
-            ? module.GeometryRequirements
-            : D3D12StyleGeometryRequirements.None;
+    internal ModernV2.ModernV2GeometryInputs EffectiveGeometryRequirements(int materialIndex)
+        => (ResolveSurface(materialIndex)?.GeometryInputs ?? ModernV2.ModernV2GeometryInputs.None)
+            | (GetPluginDraw(materialIndex)?.TrackSourceRadialSeeds == true
+                ? ModernV2.ModernV2GeometryInputs.RawRadialSeeds : ModernV2.ModernV2GeometryInputs.None);
 
-    internal bool HasGeometryRequirement(D3D12StyleGeometryRequirements flag)
+    internal bool HasGeometryRequirement(ModernV2.ModernV2GeometryInputs flag)
         => Enumerable.Range(0, Count).Any(i => EffectiveGeometryRequirements(i).HasFlag(flag));
 
     public void Validate(OriginalFrameScene frame) => Validate(frame, null);
@@ -182,14 +144,9 @@ public sealed class D3D12SurfaceStyleMap
             if (!RegisteredStyles.ContainsKey(StyleIds[i]))
                 throw new NotSupportedException($"Surface style '{StyleIds[i]}' is not registered.");
 
-            var module = ResolveShaderModule(i)!;
-            var geom = module.GeometryRequirements;
+            var geom = EffectiveGeometryRequirements(i);
             var snapshot = frame.Surface.Snapshot;
-
-            if (geom.HasFlag(D3D12StyleGeometryRequirements.SubTextureUv) && snapshot.AdditionalUvs is null)
-                throw new ArgumentException("Plugin shader requires SubTextureUv (UV1 stream), which is absent from the snapshot.", nameof(frame));
-
-            if (geom.HasFlag(D3D12StyleGeometryRequirements.RawRadialSeeds))
+            if (geom.HasFlag(ModernV2.ModernV2GeometryInputs.RawRadialSeeds))
                 _ = D3D12TangentCornerGeometry.GetOrComputeRawRadialSeeds(snapshot, out _);
 
             if (material.PluginDraw is { } draw)
@@ -207,17 +164,8 @@ public sealed class D3D12SurfaceStyleMap
                     }
                 }
 
-                if (draw.BufferBindings is not null)
-                {
-                    foreach (var buf in draw.BufferBindings)
-                    {
-                        if (buf.Kind == D3D12PluginBufferKind.MikkTangentCorners && buf.Data.IsEmpty)
-                        {
-                            int uvChannel = D3D12TangentCornerGeometry.ResolveUvChannel(buf);
-                            _ = D3D12TangentCornerGeometry.Build(snapshot, i, uvChannel);
-                        }
-                    }
-                }
+                foreach (int channel in draw.SourceTangentChannels())
+                    _ = D3D12TangentCornerGeometry.Build(snapshot, i, channel);
             }
 
             if (EffectivePmxMaterialTreatment(i) is not null)
@@ -239,9 +187,7 @@ public sealed class D3D12SurfaceStyleMap
             return null;
 
         D3D12PmxMaterialTreatment? treatment = material.PluginDraw?.TreatmentOverride;
-        if (treatment is null
-            && (material.PluginDraw is null || material.PluginDraw.StylizedShadingOverride is not null)
-            && EffectiveHookMask(materialIndex).HasFlag(D3D12StyleShaderHookMask.AllowStylizedShadingWrapper))
+        if (treatment is null && UsesDefaultShading(materialIndex))
             treatment = material.PmxMaterialTreatment;
 
         return treatment is not null
@@ -256,7 +202,7 @@ public sealed class D3D12SurfaceStyleMap
         ArgumentOutOfRangeException.ThrowIfNegative(materialIndex);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(materialIndex, Count);
         if (IsDefaultStyle(materialIndex)) return null;
-        if (!EffectiveHookMask(materialIndex).HasFlag(D3D12StyleShaderHookMask.AllowStylizedShadingWrapper))
+        if (!UsesDefaultShading(materialIndex))
             return null;
         return ResolveStylizedShadingCandidate(materialIndex);
     }
@@ -279,14 +225,7 @@ public sealed class D3D12SurfaceStyleMap
     }
 
     internal D3D12StylizedShading? EffectiveOutlineStylizedShading(int materialIndex)
-    {
-        if (EffectiveStylizedShading(materialIndex) is { } surface)
-            return surface;
-        if (IsDefaultStyle(materialIndex)) return null;
-        if (!EffectiveHookMask(materialIndex).HasFlag(D3D12StyleShaderHookMask.RequiresOutlineColorScale))
-            return null;
-        return ResolveStylizedShadingCandidate(materialIndex);
-    }
+        => EffectiveStylizedShading(materialIndex);
 
     private D3D12StylizedShading? ResolveStylizedShadingCandidate(int materialIndex)
     {
@@ -314,8 +253,6 @@ public sealed class D3D12SurfaceStyleMap
         ArgumentOutOfRangeException.ThrowIfNegative(materialIndex);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(materialIndex, Count);
         if (IsDefaultStyle(materialIndex)) return 1;
-        if (!EffectiveHookMask(materialIndex).HasFlag(D3D12StyleShaderHookMask.RequiresSkinShadeBlend))
-            return 1;
         return CharacterMaterials[materialIndex].Role == D3D12CharacterMaterialRole.Face
             ? CharacterMaterials[materialIndex].FaceNormalShadeStrength
             : 1;
@@ -326,8 +263,6 @@ public sealed class D3D12SurfaceStyleMap
         ArgumentOutOfRangeException.ThrowIfNegative(materialIndex);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(materialIndex, Count);
         if (IsDefaultStyle(materialIndex)) return 1;
-        if (!EffectiveHookMask(materialIndex).HasFlag(D3D12StyleShaderHookMask.RequiresSkinShadeBlend))
-            return 1;
         var material = CharacterMaterials[materialIndex];
         return material.Role switch
         {
@@ -342,8 +277,6 @@ public sealed class D3D12SurfaceStyleMap
         if (IsDefaultStyle(materialIndex)) return frameFlag;
         if (CharacterMaterials[materialIndex].PluginDraw?.PreserveDirectLightPalette is { } explicitValue)
             return explicitValue;
-        if (EffectiveHookMask(materialIndex).HasFlag(D3D12StyleShaderHookMask.PreserveDirectLightPalette))
-            return true;
         return CharacterMaterials[materialIndex].PreserveDirectLightPalette;
     }
 
@@ -351,9 +284,8 @@ public sealed class D3D12SurfaceStyleMap
     {
         var snapshot = frame.Surface.Snapshot;
         bool hasTextures = Enumerable.Range(0, Count).Any(i => GetPluginDraw(i)?.TextureBindings is { Count: > 0 });
-        bool hasMikk = Enumerable.Range(0, Count).Any(i =>
-            GetPluginDraw(i)?.BufferBindings?.Any(static b => b.Kind == D3D12PluginBufferKind.MikkTangentCorners && b.Data.IsEmpty) == true);
-        bool hasRadial = HasGeometryRequirement(D3D12StyleGeometryRequirements.RawRadialSeeds);
+        bool hasMikk = Enumerable.Range(0, Count).Any(i => GetPluginDraw(i)?.SourceTangentChannels().Any() == true);
+        bool hasRadial = HasGeometryRequirement(ModernV2.ModernV2GeometryInputs.RawRadialSeeds);
         if (!hasTextures && !hasMikk && !hasRadial) return this;
 
         var captured = new D3D12SurfaceStyleMap(StyleIds, CharacterMaterials, RegisteredStyles)
@@ -383,17 +315,9 @@ public sealed class D3D12SurfaceStyleMap
             captured.capturedMikkFingerprints = new string?[Count][];
             for (int i = 0; i < Count; i++)
             {
-                if (GetPluginDraw(i)?.BufferBindings is not { Count: > 0 } buffers) continue;
-                var list = new string?[buffers.Count];
-                for (int j = 0; j < buffers.Count; j++)
-                {
-                    if (buffers[j].Kind == D3D12PluginBufferKind.MikkTangentCorners && buffers[j].Data.IsEmpty)
-                    {
-                        int uvChannel = D3D12TangentCornerGeometry.ResolveUvChannel(buffers[j]);
-                        list[j] = D3D12TangentCornerGeometry.Build(snapshot, i, uvChannel).AppearanceFingerprint;
-                    }
-                }
-                captured.capturedMikkFingerprints[i] = list;
+                if (GetPluginDraw(i) is not { } draw) continue;
+                captured.capturedMikkFingerprints[i] = draw.SourceTangentChannels()
+                    .Select(channel => D3D12TangentCornerGeometry.Build(snapshot, i, channel).AppearanceFingerprint).ToArray();
             }
         }
 
@@ -427,18 +351,9 @@ public sealed class D3D12SurfaceStyleMap
                 || a.CharacterMaterials[i].PreserveDirectLightPalette != b.CharacterMaterials[i].PreserveDirectLightPalette)
                 return false;
 
-            var modA = a.ResolveShaderModule(i);
-            var modB = b.ResolveShaderModule(i);
-            if (!ReferenceEquals(modA, modB))
-            {
-                if (modA is null || modB is null
-                    || !string.Equals(modA.ModuleId, modB.ModuleId, StringComparison.Ordinal)
-                    || !string.Equals(modA.EffectiveContentHash, modB.EffectiveContentHash, StringComparison.Ordinal))
-                    return false;
-            }
-
-            if (a.EffectiveHookMask(i) != b.EffectiveHookMask(i)
-                || a.EffectiveGeometryRequirements(i) != b.EffectiveGeometryRequirements(i))
+            var modA = a.ResolveSurface(i);
+            var modB = b.ResolveSurface(i);
+            if (modA?.ModuleId != modB?.ModuleId || modA?.GeometryInputs != modB?.GeometryInputs)
                 return false;
 
             if (!PluginDrawEquivalent(a, b, i))
@@ -454,26 +369,19 @@ public sealed class D3D12SurfaceStyleMap
         return true;
     }
 
-    private static bool IsBareDefaultDraw(D3D12PluginDrawData? draw, D3D12PluginStyleRegistration? reg)
+    private static bool IsBareDefaultDraw(D3D12PluginDrawData? draw)
     {
         if (draw is null) return true;
         if (!string.Equals(draw.ShaderModuleId, "default", StringComparison.Ordinal))
             return false;
-        if (!draw.ConstantBufferData.IsEmpty
+        if (!draw.ConstantBufferData.IsEmpty || draw.TrackSourceRadialSeeds || draw.SourceTangentUvChannel.HasValue
             || (draw.TextureBindings is { Count: > 0 })
             || (draw.BufferBindings is { Count: > 0 })
-            || draw.HookMaskOverride is not null
+            || draw.SurfaceOverride is not null || draw.FeatureOverride.HasValue
             || draw.StylizedShadingOverride is not null
             || draw.TreatmentOverride is not null
-            || draw.ExtraSurfaceParams is not null
             || draw.PreserveDirectLightPalette is not null)
             return false;
-        if (draw.DisableStylizedSphereMaps is { } explicitDisable)
-        {
-            var defaultModule = reg?.ShaderModules is not null && reg.ShaderModules.TryGetValue("default", out var m) ? m : null;
-            if (defaultModule is null || explicitDisable != defaultModule.DisableStylizedSphereMaps)
-                return false;
-        }
         return true;
     }
 
@@ -481,16 +389,17 @@ public sealed class D3D12SurfaceStyleMap
     {
         var drawA = a.GetPluginDraw(index);
         var drawB = b.GetPluginDraw(index);
-        if (IsBareDefaultDraw(drawA, a.ResolvePlugin(index))) drawA = null;
-        if (IsBareDefaultDraw(drawB, b.ResolvePlugin(index))) drawB = null;
+        if (IsBareDefaultDraw(drawA)) drawA = null;
+        if (IsBareDefaultDraw(drawB)) drawB = null;
         if (drawA is null || drawB is null) return ReferenceEquals(drawA, drawB);
 
         if (!ReferenceEquals(drawA, drawB))
         {
             if (!string.Equals(drawA.ShaderModuleId, drawB.ShaderModuleId, StringComparison.Ordinal)
-                || drawA.HookMaskOverride != drawB.HookMaskOverride
-                || drawA.DisableStylizedSphereMaps != drawB.DisableStylizedSphereMaps
-                || drawA.ExtraSurfaceParams != drawB.ExtraSurfaceParams
+                || drawA.SurfaceOverride != drawB.SurfaceOverride
+                || drawA.FeatureOverride != drawB.FeatureOverride
+                || drawA.TrackSourceRadialSeeds != drawB.TrackSourceRadialSeeds
+                || drawA.SourceTangentUvChannel != drawB.SourceTangentUvChannel
                 || drawA.PreserveDirectLightPalette != drawB.PreserveDirectLightPalette
                 || !drawA.ConstantBufferData.Span.SequenceEqual(drawB.ConstantBufferData.Span))
                 return false;
@@ -518,20 +427,11 @@ public sealed class D3D12SurfaceStyleMap
         var bufB = drawB.BufferBindings;
         int bufCountA = bufA?.Count ?? 0, bufCountB = bufB?.Count ?? 0;
         if (bufCountA != bufCountB) return false;
-        if (bufCountA > 0)
-        {
-            var capMikkA = a.capturedMikkFingerprints?[index];
-            var capMikkB = b.capturedMikkFingerprints?[index];
-            for (int j = 0; j < bufCountA; j++)
-            {
-                if (!D3D12PluginBufferBinding.Equivalent(bufA![j], bufB![j]))
-                    return false;
-                if (!string.Equals(capMikkA?[j], capMikkB?[j], StringComparison.Ordinal))
-                    return false;
-            }
-        }
+        for (int j = 0; j < bufCountA; j++)
+            if (!D3D12PluginBufferBinding.Equivalent(bufA![j], bufB![j]))
+                return false;
 
-        return true;
+        return (a.capturedMikkFingerprints?[index] ?? []).SequenceEqual(b.capturedMikkFingerprints?[index] ?? []);
     }
 
     internal ModernV2.IModernV2PluginStyleProvider? TryCreateModernV2Provider(OriginalFrameScene frame)

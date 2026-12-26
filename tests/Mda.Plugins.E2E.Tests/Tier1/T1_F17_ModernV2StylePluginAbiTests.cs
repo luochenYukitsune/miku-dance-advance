@@ -23,20 +23,55 @@ namespace Mda.Plugins.E2E.Tests.Tier1;
 public sealed class T1_F17_ModernV2StylePluginAbiTests
 {
     [Fact]
-    public async Task T1_V2_01_AllBundledStylePluginsImplementV2AbiAlongsideV1Compat()
+    public void V2CatalogAndMaterialResolutionNeverCallRetiredShaderCallbacks()
+    {
+        var style = new V2OnlyStyle();
+        var catalog = new D3D12ViewStyleCatalog([style]);
+        var resolved = D3D12ViewRenderingStyles.Resolve(
+            D3D12GpuHarness.CreateSphereScene(), catalog.ToD3D12PresetCatalog(),
+            [new SceneRenderingStyleBinding(Guid.NewGuid(), new RenderingPresetReference(style.StyleId),
+                ModelRole.Character, 0, 1, Visible: true)],
+            styleCatalog: catalog);
+
+        var draw = resolved.ModernV2PluginStyles!.ResolveMaterial(0, MaterialSemanticRole.Body);
+        Assert.NotNull(draw);
+        Assert.StartsWith("v2:only-v2:default:", draw.SurfaceShader!.ModuleId, StringComparison.Ordinal);
+        Assert.Equal(1, style.ModuleReads);
+    }
+
+    private sealed class V2OnlyStyle : RenderingStyleDefinitionBase, IModernV2RenderingStyleDefinition
+    {
+        public override string StyleId => "only-v2";
+        public override LocalizedText DisplayName => LocalizedText.From(StyleId);
+        public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
+        public int ModuleReads { get; private set; }
+
+        public IReadOnlyList<StyleV2ShaderModule> GetV2ShaderModules()
+        {
+            ModuleReads++;
+            return [new("default", "void MdaV2EvaluateSurface() {}")];
+        }
+
+        public StyleV2DrawData BuildV2MaterialDrawData(StyleDrawContext context, StyleV2SemanticRole semanticRole)
+            => new("default", new(SemanticRole: semanticRole));
+    }
+
+    [Fact]
+    public async Task T1_V2_01_AllBundledStylePluginsShipOnlyV2Modules()
     {
         var starRail = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.star-rail", "star-rail");
         var wuthering = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.wuthering-waves", "wuthering-waves");
         var endfield = await T1_F16_StylePluginContractsAndCompatTests.LoadBundledStyleAsync("mda.style.endfield", "endfield");
 
-        foreach (var (style, expectedV1Count, expectedV2Count) in new (IRenderingStyleDefinition Style, int V1, int V2)[]
+        foreach (var (style, expectedV2Count) in new (IRenderingStyleDefinition Style, int V2)[]
         {
-            (starRail, 5, 6),
-            (wuthering, 4, 5),
-            (endfield, 17, 18),
+            (starRail, 6),
+            (wuthering, 5),
+            (endfield, 18),
         })
         {
-            Assert.Equal(expectedV1Count, style.GetShaderModules().Count);
+            Assert.DoesNotContain(style.GetType().Assembly.GetManifestResourceNames(),
+                name => name.EndsWith(".hlsl", StringComparison.OrdinalIgnoreCase));
             Assert.True(D3D12V2StylePluginAdapter.SupportsV2(style));
 
             var v2 = Assert.IsAssignableFrom<IModernV2RenderingStyleDefinition>(style);

@@ -8,14 +8,6 @@ using Yukiori.Core;
 
 namespace Yukiori.Rendering.D3D12;
 
-public readonly record struct D3D12ShaderStyleWarmupVariant(
-    string StyleId,
-    D3D12PluginShaderModule Module,
-    D3D12StyleShaderHookMask? EffectiveHooksOverride = null,
-    D3D12StyleGeometryRequirements? EffectiveGeometryOverride = null,
-    bool CharacterToon = true,
-    bool PreserveDirectLightPalette = false);
-
 public sealed record D3D12ShaderWarmupSpec
 {
     public bool Gi { get; init; }

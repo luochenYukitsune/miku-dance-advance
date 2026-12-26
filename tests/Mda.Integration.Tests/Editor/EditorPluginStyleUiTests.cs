@@ -149,7 +149,7 @@ public sealed class EditorPluginStyleUiTests : IAsyncDisposable
                 Assert.Contains(workspace.Session.Objects.Single().Name, inspector.ModelStatus);
                 Assert.True(inspector.HasSelectedStyleMetadata);
                 Assert.Equal("MDA", inspector.SelectedStyleAuthor);
-                Assert.Equal("1.0.0", inspector.SelectedStyleVersion);
+                Assert.Equal("2.0.0", inspector.SelectedStyleVersion);
                 Assert.Equal(EditorLocalization.Text("Mda.Text.Context.Inspector.Style.Source.Bundled"), inspector.SelectedStyleSourceTag);
                 Assert.Contains("Honkai: Star Rail", inspector.SelectedStyleDescription);
 

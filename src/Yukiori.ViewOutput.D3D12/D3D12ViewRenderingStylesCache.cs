@@ -244,15 +244,13 @@ internal sealed class D3D12ViewRenderingStylesCache
                 throw new NotSupportedException("Non-MMD surface shader styles require explicit modern frame options.");
 
             var snapshot = scene.Surface.Snapshot;
-            if (pf.NeedsAdditionalUvs && snapshot.AdditionalUvs is null)
-                throw new ArgumentException("Plugin shader requires SubTextureUv (UV1 stream), which is absent from the snapshot.", "frame");
             if (pf.MaxPluginTextureIndex >= snapshot.Textures.Count)
                 throw new ArgumentOutOfRangeException("CharacterMaterials",
                     $"Plugin texture index {pf.MaxPluginTextureIndex} is outside the actual frame texture table.");
             if (pf.NeedsRawRadialSeeds)
                 _ = D3D12TangentCornerGeometry.GetOrComputeRawRadialSeeds(snapshot, out _);
 
-            bool validateGeometry = pf.HasEmptyMikkBufferBinding && !ReferenceEquals(snapshot, pf.LastValidatedSnapshot);
+            bool validateGeometry = pf.HasSourceTangents && !ReferenceEquals(snapshot, pf.LastValidatedSnapshot);
             var resultScene = bs.ResolveSceneMaterials(cfg, scene, pf.SurfaceStyles, validateGeometry);
             pf.LastValidatedSnapshot = snapshot;
 
@@ -454,7 +452,7 @@ internal sealed class D3D12ViewRenderingStylesCache
                 continue;
 
             requiresOptionsForSurface = true;
-            var style = cfg.StyleCatalog.FindStyle(pipelineId);
+            var style = cfg.StyleCatalog.FindV2Style(pipelineId);
             StyleMaterialBindingData? globalParams = cfg.Globals is not null && cfg.Globals.TryGetValue(pipelineId, out var gp)
                 ? gp
                 : null;
@@ -775,7 +773,7 @@ internal sealed class D3D12ViewRenderingStylesCache
         Guid objectId,
         int localMaterialIndex,
         string pipelineId,
-        IRenderingStyleDefinition style,
+        IModernV2RenderingStyleDefinition style,
         D3D12ViewCharacterMaterial? charMat,
         StyleMaterialBindingData[] activeBindings,
         StyleMaterialBindingData? globalParams)
@@ -784,7 +782,7 @@ internal sealed class D3D12ViewRenderingStylesCache
         public Guid ObjectId { get; } = objectId;
         public int LocalMaterialIndex { get; } = localMaterialIndex;
         public string PipelineId { get; } = pipelineId;
-        public IRenderingStyleDefinition Style { get; } = style;
+        public IModernV2RenderingStyleDefinition Style { get; } = style;
         public D3D12ViewCharacterMaterial? CharMat { get; } = charMat;
         public StyleMaterialBindingData[] ActiveBindings { get; } = activeBindings;
         public StyleMaterialBindingData? GlobalParams { get; } = globalParams;
@@ -928,9 +926,8 @@ internal sealed class D3D12ViewRenderingStylesCache
 
         public D3D12SurfaceStyleMap SurfaceStyles { get; }
         public IModernV2PluginStyleProvider? ModernV2PluginStyles { get; }
-        public bool NeedsAdditionalUvs { get; }
         public bool NeedsRawRadialSeeds { get; }
-        public bool HasEmptyMikkBufferBinding { get; }
+        public bool HasSourceTangents { get; }
         public int MaxPluginTextureIndex { get; }
         public SceneSnapshot LastValidatedSnapshot { get; set; }
 
@@ -944,9 +941,8 @@ internal sealed class D3D12ViewRenderingStylesCache
             SceneInputSnapshot[] sceneInputSnapshots,
             D3D12SurfaceStyleMap surfaceStyles,
             IModernV2PluginStyleProvider? modernV2PluginStyles,
-            bool needsAdditionalUvs,
             bool needsRawRadialSeeds,
-            bool hasEmptyMikkBufferBinding,
+            bool hasSourceTangents,
             int maxPluginTextureIndex,
             SceneSnapshot lastValidatedSnapshot)
         {
@@ -959,9 +955,8 @@ internal sealed class D3D12ViewRenderingStylesCache
             this.sceneInputSnapshots = sceneInputSnapshots;
             SurfaceStyles = surfaceStyles;
             ModernV2PluginStyles = modernV2PluginStyles;
-            NeedsAdditionalUvs = needsAdditionalUvs;
             NeedsRawRadialSeeds = needsRawRadialSeeds;
-            HasEmptyMikkBufferBinding = hasEmptyMikkBufferBinding;
+            HasSourceTangents = hasSourceTangents;
             MaxPluginTextureIndex = maxPluginTextureIndex;
             LastValidatedSnapshot = lastValidatedSnapshot;
         }
@@ -996,9 +991,8 @@ internal sealed class D3D12ViewRenderingStylesCache
             }
 
             var matSnapshots = new MaterialSnapshot[bs.PluginSlots.Length];
-            bool needsAdditionalUvs = false;
             bool needsRawRadialSeeds = false;
-            bool hasEmptyMikkBufferBinding = false;
+            bool hasSourceTangents = false;
             int maxPluginTextureIndex = -1;
 
             for (int i = 0; i < bs.PluginSlots.Length; i++)
@@ -1020,8 +1014,7 @@ internal sealed class D3D12ViewRenderingStylesCache
                     mat.Diffuse.W < 1f || frameFlags.CullTransparentSurface);
 
                 var geom = surfaceStyles.EffectiveGeometryRequirements(frameIdx);
-                needsAdditionalUvs |= geom.HasFlag(D3D12StyleGeometryRequirements.SubTextureUv);
-                needsRawRadialSeeds |= geom.HasFlag(D3D12StyleGeometryRequirements.RawRadialSeeds);
+                needsRawRadialSeeds |= geom.HasFlag(ModernV2GeometryInputs.RawRadialSeeds);
                 if (surfaceStyles.GetPluginDraw(frameIdx) is { } draw)
                 {
                     if (draw.TextureBindings is { Count: > 0 } textures)
@@ -1032,14 +1025,7 @@ internal sealed class D3D12ViewRenderingStylesCache
                                 maxPluginTextureIndex = textures[j].SceneTextureIndex;
                         }
                     }
-                    if (draw.BufferBindings is { Count: > 0 } buffers)
-                    {
-                        for (int j = 0; j < buffers.Count; j++)
-                        {
-                            if (buffers[j].Kind == D3D12PluginBufferKind.MikkTangentCorners && buffers[j].Data.IsEmpty)
-                                hasEmptyMikkBufferBinding = true;
-                        }
-                    }
+                    hasSourceTangents |= draw.SourceTangentChannels().Any();
                 }
             }
 
@@ -1062,9 +1048,8 @@ internal sealed class D3D12ViewRenderingStylesCache
                 inputSnapshots,
                 surfaceStyles,
                 modernV2PluginStyles,
-                needsAdditionalUvs,
                 needsRawRadialSeeds,
-                hasEmptyMikkBufferBinding,
+                hasSourceTangents,
                 maxPluginTextureIndex,
                 snapshot);
         }

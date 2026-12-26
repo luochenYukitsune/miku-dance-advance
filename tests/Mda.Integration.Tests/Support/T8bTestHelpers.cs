@@ -56,8 +56,8 @@ internal static class T8bTestHelpers
                 faceNormalShadeStrength,
                 faceGeometricShadowStrength,
                 eyeGeometricShadowStrength));
-        var raw = style.BuildMaterialDrawData(context);
-        return raw is null ? null : D3D12StylePluginAdapter.ToD3D12DrawData(raw);
+        var raw = style.BuildSurfaceDraw(context);
+        return D3D12StylePluginAdapter.ToSurfaceOverride(raw, context.Bindings.Any(b => b.StyleId == styleId));
     }
 
     internal static D3D12SurfaceStyleMap CreateDirectMap(params string[] styleIds)

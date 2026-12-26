@@ -112,23 +112,7 @@ internal sealed class D3D12PreviewAdaptiveSampling
             var material = styles.CharacterMaterials[index];
             var draw = styles.GetPluginDraw(index);
 
-            string? moduleId = draw?.ShaderModuleId;
-            string? moduleHash = null;
-            D3D12StyleShaderHookMask hooks = draw?.HookMaskOverride ?? D3D12StyleShaderHookMask.None;
-            D3D12StyleGeometryRequirements geom = D3D12StyleGeometryRequirements.None;
-
-            if (draw is null || (styles.RegisteredStyles.TryGetValue(styleId, out var reg)
-                && reg.ShaderModules is not null && reg.ShaderModules.ContainsKey(draw.ShaderModuleId)))
-            {
-                var module = styles.ResolveShaderModule(index);
-                if (module is not null)
-                {
-                    moduleId = module.ModuleId;
-                    moduleHash = module.EffectiveContentHash;
-                    hooks = styles.EffectiveHookMask(index);
-                    geom = styles.EffectiveGeometryRequirements(index);
-                }
-            }
+            var surface = styles.ResolveSurface(index);
 
             string drawLayoutFingerprint = ComputeDrawLayoutFingerprint(draw);
             bool hasTreatment = styles.EffectivePmxMaterialTreatment(index) is not null;
@@ -140,10 +124,8 @@ internal sealed class D3D12PreviewAdaptiveSampling
                 Active: true,
                 StyleId: styleId,
                 Role: material.Role,
-                ModuleId: moduleId,
-                ModuleHash: moduleHash,
-                Hooks: hooks,
-                Geometry: geom,
+                ModuleId: surface?.ModuleId ?? draw?.ShaderModuleId,
+                Geometry: surface?.GeometryInputs ?? ModernV2GeometryInputs.None,
                 DrawLayoutFingerprint: drawLayoutFingerprint,
                 HasTreatment: hasTreatment,
                 HasStylized: hasStylized,
@@ -172,8 +154,9 @@ internal sealed class D3D12PreviewAdaptiveSampling
 
             // Capture structural CBV length and binding slots/keys (not animated camera/bone floats).
             FeedInt(hash, draw.ConstantBufferData.Length);
-            FeedInt(hash, draw.DisableStylizedSphereMaps.HasValue ? (draw.DisableStylizedSphereMaps.Value ? 2 : 1) : 0);
-            FeedInt(hash, draw.ExtraSurfaceParams.HasValue ? 1 : 0);
+            FeedInt(hash, draw.SourceTangentUvChannel ?? -1);
+            FeedInt(hash, draw.TrackSourceRadialSeeds ? 1 : 0);
+            FeedInt(hash, (int?)draw.FeatureOverride ?? -1);
             FeedInt(hash, draw.PreserveDirectLightPalette.HasValue ? (draw.PreserveDirectLightPalette.Value ? 2 : 1) : 0);
 
             int texCount = draw.TextureBindings?.Count ?? 0;
@@ -226,9 +209,7 @@ internal sealed class D3D12PreviewAdaptiveSampling
         string? StyleId,
         D3D12CharacterMaterialRole Role,
         string? ModuleId,
-        string? ModuleHash,
-        D3D12StyleShaderHookMask Hooks,
-        D3D12StyleGeometryRequirements Geometry,
+        ModernV2GeometryInputs Geometry,
         string? DrawLayoutFingerprint,
         bool HasTreatment,
         bool HasStylized,

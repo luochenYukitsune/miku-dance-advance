@@ -74,14 +74,13 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
 
     private static readonly IReadOnlyList<StyleMaterialModeDescriptor> Modes = CreateMaterialModes();
     private static readonly IReadOnlyList<StyleParameterDescriptor> StyleGlobalParameterDescriptors = BuildStyleParameters();
-    private static readonly IReadOnlyList<StyleShaderModule> ShaderModules = WutheringWavesShaders.CreateModules();
     private static readonly IReadOnlyList<StyleV2ShaderModule> V2ShaderModules = WutheringWavesShaders.CreateV2Modules();
 
     public override string StyleId => CanonicalStyleId;
     public override LocalizedText DisplayName => StyleDisplayName;
     public override LocalizedText Description => StyleDescription;
     public override string Author => "MDA";
-    public override Version Version { get; } = new(1, 0, 0);
+    public override Version Version { get; } = new(2, 0, 0);
     public override bool SupportsMaterialRoleGuessing => true;
     public override StyleOutlineDefaults DefaultOutline => OutlineDefaults;
     public override StyleToonResponseDefaults DefaultToonResponse => ToonDefaults;
@@ -91,7 +90,6 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
     public override IReadOnlyList<StyleMaterialModeDescriptor> MaterialModes => Modes;
     public override IReadOnlyList<StyleParameterDescriptor> StyleParameters => StyleGlobalParameterDescriptors;
 
-    public override IReadOnlyList<StyleShaderModule> GetShaderModules() => ShaderModules;
 
     public StyleShaderAbiVersion SupportedShaderAbi => StyleShaderAbiVersion.V2;
 
@@ -137,7 +135,7 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
         return new StyleV2DrawData(
             ShaderModuleId: WutheringWavesShaders.DefaultModuleId,
             SurfaceContract: BuildWutheringV2SurfaceContract(role, isFaceSdf: false, customRimStrength: 0f),
-            ConstantBufferData: cb);
+            ConstantBufferData: cb) { StylizedShadingOverride = inputs.GlobalOverride };
     }
 
     private static StyleV2DrawData BuildV2FaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData binding, StyleV2SemanticRole fallbackRole)
@@ -179,12 +177,12 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
     private static StyleV2DrawData BuildV2BodyDrawData(StyleDrawContext context, StyleMaterialBindingData binding, StyleV2SemanticRole role)
     {
         var inputs = ReadBodyMatcapInputs(
-            context, binding, strictRequiredSlots: true, filterNonFinite: false, convertColorsToLinear: true, clampUvChannel: false);
+            context, binding, strictRequiredSlots: true, filterNonFinite: false, clampUvChannel: false);
         return new StyleV2DrawData(
             ShaderModuleId: WutheringWavesShaders.BodyModuleId,
             SurfaceContract: BuildWutheringV2SurfaceContract(role, isFaceSdf: false, customRimStrength: inputs.RimStrength),
             ConstantBufferData: BuildWutheringBodyConstantBuffer(inputs),
-            TextureBindings: inputs.Textures);
+            TextureBindings: inputs.Textures) { SourceTangentUvChannel = inputs.UvChannel };
     }
 
     private static StyleV2MaterialSurfaceContract BuildWutheringV2SurfaceContract(
@@ -319,80 +317,6 @@ public sealed class WutheringWavesStyleDefinition : RenderingStyleDefinitionBase
             return null;
 
         return TryCreateSelectedBoneRequest(binding.BoneBinding);
-    }
-
-    public override StyleDrawData? BuildMaterialDrawData(StyleDrawContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        var active = FilterBindings(context.Bindings, CanonicalStyleId);
-        if (active.Count == 0)
-        {
-            var stylizedOverride = ResolveGlobalStylizedOverride(context, StylizedDefaults);
-            return stylizedOverride is null
-                ? null
-                : new StyleDrawData(WutheringWavesShaders.DefaultModuleId, StylizedShadingOverride: stylizedOverride);
-        }
-
-        var binding = active[0];
-        return binding.ModeId switch
-        {
-            WutheringWavesShaders.FaceSdfModuleId => BuildFaceSdfDrawData(context, binding),
-            WutheringWavesShaders.HairModuleId => BuildHairDrawData(context, binding),
-            WutheringWavesShaders.BodyModuleId => BuildBodyDrawData(context, binding),
-            _ => new StyleDrawData(WutheringWavesShaders.DefaultModuleId, StylizedShadingOverride: ResolveGlobalStylizedOverride(context, StylizedDefaults))
-        };
-    }
-
-    private static StyleDrawData BuildFaceSdfDrawData(StyleDrawContext context, StyleMaterialBindingData binding)
-    {
-        if (context.FaceEyeDefaults is { FaceNormalShadeStrength: 0f })
-            return new StyleDrawData(WutheringWavesShaders.DefaultModuleId, StylizedShadingOverride: ResolveGlobalStylizedOverride(context, StylizedDefaults));
-
-        var primaryComposed = ResolveComposedTextureIndex(context, GetRequiredSlotOrThrow(binding, "primary"));
-        var (forward, right) = ResolveFaceBasisOrDefault(context, binding.BoneBinding);
-        var transition = (float)GetDouble(binding, "transition", 1.0);
-        var offset = (float)GetDouble(binding, "offset", 1.0);
-        var useAlpha = string.Equals(GetStringOrNull(binding, "encoding"), "Alpha", StringComparison.Ordinal) ? 1f : 0f;
-
-        var shading = ResolveGlobalStylizedOverride(context, StylizedDefaults)
-            ?? context.StylizedShading
-            ?? ResolveDefaultShadingForRole(context.ResolvedRole, StylizedDefaults);
-
-        var cb = new StyleConstantBufferBuilder()
-            .Write(new Vector4(forward, 0f))
-            .Write(new Vector4(right, 0f))
-            .Write(new Vector4(transition, offset, useAlpha, 0f))
-            .Write(new Vector4(shading.Saturation, shading.Contrast, shading.Brightness, 0f))
-            .ToArray();
-
-        return new StyleDrawData(
-            ShaderModuleId: WutheringWavesShaders.FaceSdfModuleId,
-            ConstantBufferData: cb,
-            TextureBindings: [PointTexture(0, primaryComposed)]);
-    }
-
-    private static StyleDrawData BuildHairDrawData(StyleDrawContext context, StyleMaterialBindingData binding)
-    {
-        var (cb, textures) = BuildHairDrawPayload(
-            context, binding, allowAlphaChannel: true, strictRequiredSlots: true, filterNonFinite: false);
-        return new StyleDrawData(
-            ShaderModuleId: WutheringWavesShaders.HairModuleId,
-            ConstantBufferData: cb,
-            TextureBindings: textures);
-    }
-
-    private static StyleDrawData BuildBodyDrawData(StyleDrawContext context, StyleMaterialBindingData binding)
-    {
-        var inputs = ReadBodyMatcapInputs(
-            context, binding, strictRequiredSlots: true, filterNonFinite: false, convertColorsToLinear: false, clampUvChannel: false);
-        return new StyleDrawData(
-            ShaderModuleId: WutheringWavesShaders.BodyModuleId,
-            ConstantBufferData: BuildWutheringBodyConstantBuffer(inputs),
-            TextureBindings: inputs.Textures,
-            BufferBindings:
-            [
-                new StyleBufferBinding(0, StyleBufferKind.MikkTangentCorners, $"uv{inputs.UvChannel}")
-            ]);
     }
 
     private static StyleValidationResult ValidateFaceSdf(StyleMaterialValidationContext context, StyleMaterialBindingData binding)
