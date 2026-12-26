@@ -1,3 +1,7 @@
+---
+title: 在命令宿主中接入 MCP
+---
+
 # 在现有 MDA 命令宿主上接入 MCP
 
 `Mda.App.Mcp.MdaMcpHostBridge` 接收已鉴别对端身份的两个流。每个对端单独创建一个桥，复用通过 `HostCommandIpcService.CreateForWorkspace` 创建并启动的服务。服务、工作区及身份的生命周期由宿主管理。下面的代码用于宿主已取得输入输出流、稳定的调用者标识和取消令牌之后。
@@ -33,4 +37,4 @@ MCP 撤销和重做在工作区执行前还会检查实际历史项的权限。�
 
 在通过 `CreateForWorkspace` 绑定的工作区中，本地编辑、撤销和重做分别产生 `scene.edited`、`scene.undo` 和 `scene.redo` 事件。它们与远程命令共用修订号。读操作、仅保存和空栈撤销不增加修订号。旧命令的重放回执保留原提交时的修订号，即使本地已经撤销该命令。通过最新事件或重新查询判断当前状态。
 
-实际消息序列及事件、撤销的验证见 [MCP 与 IPC 联测](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.Mcp.cs)和[六域读取时序验证](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.ReadCapture.cs)。
+实际消息序列及事件、撤销的验证见 [MCP 与 IPC 联测](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.Mcp.cs)和[六域读取时序验证](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.ReadCapture.cs)。

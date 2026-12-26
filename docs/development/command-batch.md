@@ -1,3 +1,7 @@
+---
+title: C# 无界面批处理
+---
+
 # 从 C# 无界面批处理调用工作区命令
 
 在已有的 `HostCommandIpcService` 上使用已通过 `ConnectAsync` 认证的 `YukioriCommandClient`。批处理不启动服务，不创建身份，也不改变 MDA 的默认启动行为。宿主应显式限制会话权限。每项还要指定非空的请求权限，服务端逐条核验。MCP 的对端授权与确认仍走原桥。
@@ -34,4 +38,4 @@ foreach (var result in results)
 | `Indeterminate` | 取消等待、失联、超帧或执行结果无法确认。保留原号，按原身份和权限查 `GetReceiptAsync` 与工作区状态。回执超帧、过期或服务重启后切勿盲目重发。 |
 | `NotSubmitted` | 本轮尚未发送。开始前已取消，或前项未成功。 |
 
-[集成测试](../../tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.Batch.cs) 使用同一宿主的真实命令、查询、事件和历史，演示撤权、断线及切档后的处理。
+[集成测试](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/tests/Mda.Integration.Tests/Commands/HostCommandIpcEndToEndTests.Batch.cs) 使用同一宿主的真实命令、查询、事件和历史，演示撤权、断线及切档后的处理。
