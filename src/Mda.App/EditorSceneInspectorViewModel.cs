@@ -26,6 +26,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     private PmmLightPose baseLight, lightPose;
     private PmmLightPose? surfaceLight;
     private VmdSelfShadowPose selfShadowPose;
+    private readonly Dictionary<int, VmdSelfShadowPose> deferredShadowRestores = [];
     private VmdMotion motion = new();
     private bool primaryLightTrackActive = true;
     private EditorSceneTimelineTrack cameraTimeline = new(SceneTrackKind.Camera, []);
@@ -121,6 +122,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     public bool HasLightDraft => lightDraft;
     internal VmdSelfShadowPose SelfShadowPose => selfShadowPose;
     internal bool HasSelfShadowDraft => selfShadowDraft;
+    internal bool HasAnySelfShadowDraft => selfShadowDraft || deferredShadowRestores.Count != 0;
     public bool HasDraft => IsCameraInspector ? HasCameraDraft : ShowsPrimaryLightTrack && HasLightDraft;
     public bool CanRevertDraft => !IsBusy && HasDraft;
     public bool CanRevertLightDraft => !IsBusy && HasLightDraft;
@@ -402,6 +404,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
 
     internal void DiscardSceneDrafts(bool includeSelfShadowDraft)
     {
+        if (includeSelfShadowDraft) deferredShadowRestores.Clear();
         if (IsBusy) return;
         contextRevision++;
         LoadCamera();
@@ -586,6 +589,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     }
     internal void SetSelfShadowDraft(VmdSelfShadowPose pose)
     {
+        if (deferredShadowRestores.ContainsKey(CurrentFrame)) deferredShadowRestores[CurrentFrame] = pose;
         selfShadowPose = pose;
         selfShadowDraft = true;
         contextRevision++;
@@ -593,6 +597,7 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     }
     internal void RestoreSelfShadowPoseWithoutDraft(VmdSelfShadowPose pose)
     {
+        deferredShadowRestores.Remove(CurrentFrame);
         selfShadowPose = pose;
         selfShadowDraft = false;
         contextRevision++;
@@ -600,13 +605,37 @@ public sealed partial class EditorSceneInspectorViewModel : INotifyPropertyChang
     }
     internal void ClearSelfShadowDraftFromPlugin()
     {
+        deferredShadowRestores.Remove(CurrentFrame);
         contextRevision++;
         LoadSelfShadow();
     }
+
+    // Registration and discard include pending undo restores, but the viewport
+    // and plugin pose always describe only the selected frame.
+    internal IReadOnlyList<VmdSelfShadowKeyframe> CaptureSelfShadowDrafts()
+    {
+        var keys = new List<VmdSelfShadowKeyframe>();
+        foreach (var (frame, pose) in deferredShadowRestores)
+            keys.Add(new() { Frame = (uint)frame, Mode = pose.Mode, Distance = pose.Distance });
+        if (selfShadowDraft && !deferredShadowRestores.ContainsKey(CurrentFrame))
+            keys.Add(new() { Frame = (uint)CurrentFrame, Mode = selfShadowPose.Mode, Distance = selfShadowPose.Distance });
+        keys.Sort((left, right) => left.Frame.CompareTo(right.Frame));
+        return keys;
+    }
+
+    // Visiting a frame is not a decision to register or discard its restored draft.
+    internal void RestoreRegisteredShadowDraft(int frame, VmdSelfShadowPose? draft)
+    {
+        contextRevision++;
+        if (draft is { } pose) deferredShadowRestores[frame] = pose;
+        else deferredShadowRestores.Remove(frame);
+        if (CurrentFrame == frame) LoadSelfShadow();
+    }
+
     private void LoadSelfShadow()
     {
-        selfShadowPose = tracks.SelfShadowAt(CurrentFrame) ?? new VmdSelfShadowPose(0, 0f);
-        selfShadowDraft = false;
+        selfShadowDraft = deferredShadowRestores.TryGetValue(CurrentFrame, out var restored);
+        selfShadowPose = selfShadowDraft ? restored : tracks.SelfShadowAt(CurrentFrame) ?? new VmdSelfShadowPose(0, 0f);
         PublishSelfShadow();
     }
     private void PublishSelfShadow()

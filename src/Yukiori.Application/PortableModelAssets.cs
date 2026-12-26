@@ -409,7 +409,7 @@ internal static class PortableModelAssets
         total += length;
     }
 
-    private static FileStream OpenInput(string path, long maximum)
+    internal static FileStream OpenInput(string path, long maximum)
     {
         RejectRedirects(path);
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);

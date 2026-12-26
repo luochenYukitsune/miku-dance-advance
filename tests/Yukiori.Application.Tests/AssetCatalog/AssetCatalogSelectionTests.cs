@@ -14,6 +14,46 @@ namespace Yukiori.Application.Tests.AssetCatalog;
 public sealed class AssetCatalogSelectionTests
 {
     [Fact]
+    public void MovingOnlyTheTextureCannotEraseTheOriginalModelDependencyDigest()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var ws = new TempCatalogWorkspace("texture-relocation");
+        var engine = new LocalAssetCatalogEngine(ws.CreateSubDirectory("db"));
+        string first = ws.CreateSubDirectory("first");
+        string second = ws.CreateSubDirectory("second");
+        string model = Path.Combine(first, "a.pmx");
+        string image = Path.Combine(first, "diffuse.bmp");
+        File.WriteAllBytes(model, AssetCatalogTestFixtures.CreateMinimalPmxBytes(textures: ["diffuse.bmp"]));
+        byte[] pixels = [66, 77, 1, 2, 3, 4];
+        File.WriteAllBytes(image, pixels);
+        var stamp = File.GetLastWriteTimeUtc(image);
+        var root = engine.AddLocalRoot(first, cancellationToken: ct);
+        engine.ScanLocalRoot(root.RootId, cancellationToken: ct);
+        var assets = engine.LoadSnapshot().Assets;
+        var texture = assets.Single(a => a.FullPath == image);
+        var actor = assets.Single(a => a.FullPath == model);
+        var before = engine.VerifySelection(actor.AssetId, ct);
+        Assert.True(before.Verification.IsHealthy);
+        Assert.Equal(texture.Digest, Assert.Single(before.Asset.Dependencies).ExpectedDigest);
+        File.Move(image, Path.Combine(second, "diffuse.bmp"));
+        var plan = engine.PlanAssetRelocation([texture.AssetId], new AssetRelocationScanOptions { SearchRoots = [second] }, ct);
+        var id = plan.StableIdsByAssetId[texture.AssetId];
+        var result = engine.CommitSelectionRelocation(plan, AssetRelocationConfirmation.ConfirmProposed(plan.Plan, [id]), ct);
+        Assert.True(result.CommitResult.Committed);
+        Assert.False(engine.VerifySelection(actor.AssetId, ct).Verification.IsHealthy);
+        var replacement = pixels.ToArray();
+        replacement[^1] ^= 1;
+        File.WriteAllBytes(image, replacement);
+        File.SetLastWriteTimeUtc(image, stamp);
+        var changed = engine.VerifySelection(actor.AssetId, ct);
+        Assert.True(Assert.Single(changed.Verification.DependencyResults).Result?.IsSameLengthHashMismatch);
+        Assert.False(changed.Verification.IsHealthy);
+        Assert.Equal(texture.Digest, Assert.Single(changed.Asset.Dependencies).ExpectedDigest);
+        File.WriteAllBytes(image, pixels);
+        Assert.True(engine.VerifySelection(actor.AssetId, ct).Verification.IsHealthy);
+    }
+
+    [Fact]
     public void IndexedDependencyReplacedWithSameSizeAndTimestampRejectsSelectionWithoutWriting()
     {
         var token = TestContext.Current.CancellationToken;
