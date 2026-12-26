@@ -1474,6 +1474,7 @@
   "Mda.Text.Plugins.Wait": "プラグインの操作が完了してから閉じてください。",
   "Mda.Text.Plugins.Done": "完了しました。",
   "Mda.Text.Plugins.RescanActive": "再スキャンの前に、すべてのプラグインを無効にしてください。",
+  "Mda.Text.Plugins.StorageChanged": "プロジェクトが切り替わったか、利用できません。現在のプロジェクトを確認してください。",
   "Mda.Text.Plugins.CommandUnavailable": "このコマンドは利用できなくなりました。プラグインが有効か確認してください。",
   "Mda.Text.Preview.FrameRate": "プレビュー {0:0.0} fps",
   "Mda.Text.Preview.FrameRateMeasuring": "プレビュー — fps",

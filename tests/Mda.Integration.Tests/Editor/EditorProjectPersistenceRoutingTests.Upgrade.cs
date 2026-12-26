@@ -218,7 +218,8 @@ public sealed partial class EditorProjectPersistenceRoutingTests
         Assert.True(await store.RemoveOptionalExtensionAsync(Note, Token));
         workspace.Save(copy, Token);
         workspace.Open(copy, Token);
-        Assert.Null(await store.ReadOptionalExtensionJsonAsync(Note, Token));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.ReadOptionalExtensionJsonAsync(Note, Token));
+        Assert.Null(await workspace.PluginStorageBackend.ReadOptionalExtensionJsonAsync(Note, Token));
     }
 
     [Theory]

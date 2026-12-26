@@ -41,7 +41,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         pluginCoordinator = new WorkspacePluginTransactionCoordinator(new PluginHostAdapter(this));
         materialReloader = new WorkspaceMaterialReloader(new MaterialReloadHostAdapter(this));
         saveCoordinator = new WorkspaceSaveCoordinator(new SaveHostAdapter(this));
-        PluginStorageBackend.OnMutated = () => { lock (dirtySync) { editVersion++; IsDirty = true; } };
+        pluginStorageBackend = CreateStorage();
     }
 
     internal IEditorRenderEngine RenderEngine { get; }
@@ -1033,7 +1033,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             && guessRolesJson.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False
             ? guessRolesJson.GetBoolean()
             : loaded.MaterialBindings.Count == 0 || loaded.MaterialBindings.Values.All(static p => p.GuessMaterialRoles);
-        PluginStorageBackend.LoadFromPackage(loaded.Package);
+
         if (loaded.Metadata is EditorModernProjectMetadata modernMetadata)
             SetPluginRenderingState(modernMetadata.StyleGlobalParameters, modernMetadata.PostProcessStack, modernMetadata.SkyEnvironment);
         lock (dirtySync)
@@ -1042,6 +1042,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             pendingUpgrade = UpgradeSourcePath is not null;
             IsDirty = recovered || pendingUpgrade;
             ProjectPath = IsDirty ? null : fullPath;
+            pluginStorageBackend = CreateStorage(loaded.Package);
             editVersion++;
         }
         InvalidateWorkspaceSnapshot();
@@ -1073,6 +1074,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             importedMotionCodePages.Add(id, candidate.Plan.Document.AnsiCodePage);
         lock (dirtySync)
         {
+            pluginStorageBackend = CreateStorage();
             ProjectPath = null;
             UpgradeSourcePath = candidate.Plan.ProjectPath;
             pendingUpgrade = IsDirty = true;
@@ -1197,7 +1199,15 @@ public sealed partial class EditorProjectWorkspace : IDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         RequireNoActivePluginTransaction();
-        CloseContent(); ProjectPath = null; lock (dirtySync) { editVersion++; IsDirty = false; } Changed?.Invoke(this, EventArgs.Empty);
+        CloseContent();
+        ProjectPath = null;
+        lock (dirtySync)
+        {
+            editVersion++;
+            IsDirty = false;
+            pluginStorageBackend = CreateStorage();
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
     }
     private void StartShaderPrewarm()
     {
@@ -1248,6 +1258,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
             UpgradeSourcePath = null;
             hadOpenDocument = Session is not null || package is not null;
         }
+        PluginStorageBackend.Retire();
         CancelShaderPrewarm(wait: false);
         var toDispose = new List<IDisposable>();
         foreach (var retained in standaloneSessions)
@@ -1265,7 +1276,7 @@ public sealed partial class EditorProjectWorkspace : IDisposable
         postProcessStack.Clear();
         skyEnvironment = new SkyEnvironmentConfig(Enabled: false);
         pluginRenderRevision++;
-        PluginStorageBackend.Reset();
+
         pluginCoordinator.ResetHeadlessState();
         ProjectMetadata = null; importedMotionCodePages.Clear();
         GuessMaterialRoles = true;

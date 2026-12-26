@@ -19,7 +19,7 @@ using Xunit;
 
 namespace Mda.Integration.Tests;
 
-public sealed class NotesProjectRoundTripTests : IDisposable
+public sealed partial class NotesProjectRoundTripTests : IDisposable
 {
     private const string Id = "sample.notes";
     private const string Key = "plugin.sample.notes.memo";

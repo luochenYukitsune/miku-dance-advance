@@ -12,13 +12,14 @@ using Yukiori.Plugins;
 namespace Mda.App;
 
 /// <summary>
-/// Thread-safe per-workspace storage backend bridging plugin optional JSON extensions and
+/// Thread-safe per-document storage backend bridging plugin optional JSON extensions and
 /// additional binary resources with the open PMA package and save pipeline.
 /// </summary>
-internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjectStorageBackend
+internal sealed class WorkspacePluginStorageBackend(PmaLoadedProject? package = null) : ITransactionalPluginProjectStorageBackend
 {
     private readonly object sync = new();
-    private PmaLoadedProject? retainedPackage;
+    private PmaLoadedProject? retainedPackage = package;
+    private bool retired;
     private readonly Dictionary<string, string> writtenExtensions = new(StringComparer.Ordinal);
     private readonly HashSet<string> removedExtensions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, byte[]> writtenResources = new(StringComparer.OrdinalIgnoreCase);
@@ -31,23 +32,20 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
     /// </summary>
     internal Action? OnMutated { get; set; }
 
-    internal void Reset()
+    private void RequireActive()
     {
-        lock (sync)
-        {
-            retainedPackage = null;
-            writtenExtensions.Clear();
-            removedExtensions.Clear();
-            writtenResources.Clear();
-            removedResources.Clear();
-        }
+        if (retired)
+            throw new InvalidOperationException(EditorLocalization.Text("Mda.Text.Plugins.StorageChanged"));
     }
 
-    internal void LoadFromPackage(PmaLoadedProject package)
+    // Serialize invalidation with the final read/commit. This instance never serves the next document.
+    internal void Retire()
     {
         lock (sync)
         {
-            retainedPackage = package;
+            retired = true;
+            retainedPackage = null;
+            OnMutated = null;
             writtenExtensions.Clear();
             removedExtensions.Clear();
             writtenResources.Clear();
@@ -63,6 +61,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
     {
         lock (sync)
         {
+            RequireActive();
             foreach (var removed in removedExtensions)
                 removedExts.Add(removed);
 
@@ -89,6 +88,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            RequireActive();
             if (writtenExtensions.TryGetValue(fullKey, out var written))
                 return Task.FromResult<string?>(written);
             if (removedExtensions.Contains(fullKey))
@@ -104,6 +104,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            RequireActive();
             removedExtensions.Remove(fullKey);
             writtenExtensions[fullKey] = json;
         }
@@ -118,6 +119,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         bool existed;
         lock (sync)
         {
+            RequireActive();
             existed = writtenExtensions.Remove(fullKey);
             if (retainedPackage?.OptionalExtensions.ContainsKey(fullKey) == true)
             {
@@ -135,6 +137,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            RequireActive();
             var keys = new HashSet<string>(StringComparer.Ordinal);
             if (retainedPackage is not null)
             {
@@ -156,6 +159,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            RequireActive();
             if (writtenResources.TryGetValue(fullPath, out var written))
                 return Task.FromResult<byte[]?>(written.ToArray());
             if (removedResources.Contains(fullPath))
@@ -171,6 +175,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            RequireActive();
             removedResources.Remove(fullPath);
             writtenResources[fullPath] = data.ToArray();
         }
@@ -185,6 +190,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         bool existed;
         lock (sync)
         {
+            RequireActive();
             existed = writtenResources.Remove(fullPath);
             if (retainedPackage is not null && retainedPackage.ResourcePaths.Any(p => string.Equals(p, fullPath, StringComparison.OrdinalIgnoreCase)))
             {
@@ -202,6 +208,7 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            RequireActive();
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (retainedPackage is not null)
             {
@@ -219,6 +226,9 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
     }
 
     public Task ApplyBatchAsync(PluginProjectStorageBatch batch, CancellationToken cancellationToken = default)
+        => ApplyBatchAsync(batch, null, cancellationToken);
+
+    internal Task ApplyBatchAsync(PluginProjectStorageBatch batch, Action? requireBinding, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(batch);
         cancellationToken.ThrowIfCancellationRequested();
@@ -228,6 +238,11 @@ internal sealed class WorkspacePluginStorageBackend : ITransactionalPluginProjec
         bool mutated = false;
         lock (sync)
         {
+            // A reattached workspace can already have a new manifest gate. Validate the old
+            // binding under the same lock that serializes reads and commits from both gates.
+            RequireActive();
+            requireBinding?.Invoke();
+            cancellationToken.ThrowIfCancellationRequested();
             foreach (var key in batch.ExtensionsToRemove)
             {
                 bool existed = writtenExtensions.Remove(key);

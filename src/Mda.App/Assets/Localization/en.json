@@ -1474,6 +1474,7 @@
   "Mda.Text.Plugins.Wait": "Wait for the current plugin operation to finish before closing.",
   "Mda.Text.Plugins.Done": "Done.",
   "Mda.Text.Plugins.RescanActive": "Disable all plugins before rescanning.",
+  "Mda.Text.Plugins.StorageChanged": "The current project has changed or is unavailable. Check the project before continuing.",
   "Mda.Text.Plugins.CommandUnavailable": "This plugin command is no longer available. Check that the plugin is still enabled.",
   "Mda.Text.Preview.FrameRate": "Preview {0:0.0} fps",
   "Mda.Text.Preview.FrameRateMeasuring": "Preview — fps",
