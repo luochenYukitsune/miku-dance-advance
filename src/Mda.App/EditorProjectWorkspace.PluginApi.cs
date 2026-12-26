@@ -41,6 +41,8 @@ internal interface IWorkspaceHostBridge
         => () => ApplyMainLightDraft(pose, clearDraft);
     Func<Action<bool>> PrepareSelfShadowDraft(SelfShadowSnapshot pose, bool clearDraft)
         => () => ApplySelfShadowDraft(pose, clearDraft);
+    Func<Action<bool>>? PrepareClearSelfShadowDrafts()
+        => CaptureSelfShadowDraft() is { } shadow ? PrepareSelfShadowDraft(shadow, clearDraft: true) : null;
     Func<Action<bool>> PrepareClearSceneDrafts(bool clearCamera, bool clearLight)
         => () => _ => { };
     Action<bool> ApplyCameraDraft(CameraSnapshot pose, bool clearDraft);

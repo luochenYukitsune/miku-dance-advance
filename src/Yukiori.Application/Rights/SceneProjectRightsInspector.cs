@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Security.Cryptography;
+using Yukiori.Core;
 using Yukiori.Formats;
 using Yukiori.Formats.Rights;
 
@@ -125,6 +126,7 @@ public static class SceneProjectRightsInspector
         var entries = PmaAssetRightsExtension.Entries(retained);
         var retainedModels = RetainedModels(retained, entries);
         var sources = new Dictionary<string, ModelCredit>(AssetPathSafety.PathComparer);
+        var convertedPmd = new Dictionary<string, string>(AssetPathSafety.PathComparer);
         foreach (var item in session.Objects)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -136,7 +138,7 @@ public static class SceneProjectRightsInspector
                     ? saved : new(source, source, source);
                 sources.Add(path, credit);
             }
-            if (byId.TryGetValue(item.Id, out var binding) && IsEditedPmx(item, binding.Model, credit.Source))
+            if (byId.TryGetValue(item.Id, out var binding) && HasModelEdit(path, binding.Model, credit.Source, convertedPmd))
             {
                 string edited = PortableKey(item, binding.Model, cancellationToken);
                 if (edited != credit.Source && edited != PortableKey(item, null, cancellationToken))
@@ -237,16 +239,32 @@ public static class SceneProjectRightsInspector
                 keys[version.OriginalModelPath]));
     }
 
-    // Detect a live PMX edit without retaining a second model-sized byte array. If the
-    // bytes differ, compare the actual portable encodings used by StagePma as well.
-    private static bool IsEditedPmx(EditableSceneObject item, PmxModel model, string source)
+    // Compare like formats. An unchanged PMD keeps its source credit until publication,
+    // but two different edits must be reviewed separately before the first save.
+    private static bool HasModelEdit(string path, PmxModel model, string source, Dictionary<string, string> convertedPmd)
     {
-        if (!Path.GetExtension(item.SourcePath).Equals(".pmx", StringComparison.OrdinalIgnoreCase)) return false;
+        string extension = Path.GetExtension(path);
+        if (extension.Equals(".pmd", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!convertedPmd.TryGetValue(path, out var converted))
+            {
+                using var input = PortableModelAssets.OpenInput(path, PortableModelAssets.MaxFileBytes);
+                converted = PmxKey(PmdPmxAdapter.Convert(PmdReader.Read(input), Path.GetDirectoryName(path)));
+                convertedPmd.Add(path, converted);
+            }
+            source = converted;
+        }
+        else if (!extension.Equals(".pmx", StringComparison.OrdinalIgnoreCase)) return false;
+        return PmxKey(model) != source;
+    }
+
+    private static string PmxKey(PmxModel model)
+    {
         using var hash = SHA256.Create();
         using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
         PmxWriter.Write(stream, model, new() { MaxOutputBytes = PortableModelAssets.MaxFileBytes });
         stream.FlushFinalBlock();
-        return Key(Convert.ToHexStringLower(hash.Hash!)) != source;
+        return Key(Convert.ToHexStringLower(hash.Hash!));
     }
 
     internal static string PortableKey(EditableSceneObject item, PmxModel? model, CancellationToken token)

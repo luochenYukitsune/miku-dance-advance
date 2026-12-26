@@ -492,7 +492,15 @@ public sealed class LocalAssetCatalogEngine
 
         updatedRootsList.Sort((a, b) => StringComparer.Ordinal.Compare(a.RootId, b.RootId));
 
-        var updatedAssets = current.Assets.Select(a => updatedByAssetId.GetValueOrDefault(a.AssetId, a)).ToList();
+        // An unmoved model can still reference a texture that is leaving its root.
+        // Freeze that expectation before the old index entry disappears.
+        var departing = relocatedAssetIds.Select(id => byId[id]).GroupBy(a => a.RootId)
+            .ToDictionary(group => group.Key, group => IndexByPath(group));
+        var updatedAssets = current.Assets.Select(a =>
+        {
+            if (updatedByAssetId.TryGetValue(a.AssetId, out var moved)) return moved;
+            return departing.TryGetValue(a.RootId, out var index) ? BindIndexedDependencies(index, a) : a;
+        }).ToList();
         updatedAssets.Sort((a, b) =>
         {
             int rootCmp = StringComparer.Ordinal.Compare(a.RootId, b.RootId);
@@ -765,20 +773,29 @@ public sealed class LocalAssetCatalogEngine
         };
     }
 
-    private static AssetRecord BindIndexedDependencies(AssetCatalogSnapshot snapshot, AssetRecord asset)
+    private static bool NeedsDigest(AssetDependencyRecord d) =>
+        d.Status is AssetDependencyStatus.Resolved or AssetDependencyStatus.Missing &&
+        !d.ExpectedDigest.HasValue && d.ResolvedFullPath is not null;
+
+    private static Dictionary<string, AssetContentFingerprint> IndexByPath(IEnumerable<AssetRecord> records) =>
+        records.ToDictionary(a => a.FullPath, a => a.Digest, AssetCatalogFileSystem.PathComparer);
+
+    private static AssetRecord BindIndexedDependencies(AssetCatalogSnapshot snapshot, AssetRecord asset) =>
+        asset.Dependencies.Any(NeedsDigest)
+            ? BindIndexedDependencies(IndexByPath(snapshot.Assets.Where(a => a.RootId == asset.RootId)), asset)
+            : asset;
+
+    private static AssetRecord BindIndexedDependencies(Dictionary<string, AssetContentFingerprint> indexed, AssetRecord asset)
     {
-        static bool NeedsDigest(AssetDependencyRecord d) =>
-            d.Status is AssetDependencyStatus.Resolved or AssetDependencyStatus.Missing &&
-            !d.ExpectedDigest.HasValue && d.ResolvedFullPath is not null;
-
-        if (!asset.Dependencies.Any(NeedsDigest)) return asset;
-        var indexed = new Dictionary<string, AssetContentFingerprint>(AssetCatalogFileSystem.PathComparer);
-        foreach (var record in snapshot.Assets)
-            if (record.RootId == asset.RootId) indexed.Add(record.FullPath, record.Digest);
-
-        var bound = asset.Dependencies.Select(d =>
-            NeedsDigest(d) && indexed.TryGetValue(d.ResolvedFullPath!, out var digest)
-                ? d with { ExpectedDigest = digest } : d).ToArray();
+        AssetDependencyRecord[]? bound = null;
+        for (int i = 0; i < asset.Dependencies.Count; i++)
+        {
+            var dependency = asset.Dependencies[i];
+            if (!NeedsDigest(dependency) || !indexed.TryGetValue(dependency.ResolvedFullPath!, out var digest)) continue;
+            bound ??= asset.Dependencies.ToArray();
+            bound[i] = dependency with { ExpectedDigest = digest };
+        }
+        if (bound is null) return asset;
         return asset with { Dependencies = bound, Metadata = asset.Metadata with { Dependencies = bound } };
     }
 
