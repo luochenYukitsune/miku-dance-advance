@@ -26,5 +26,9 @@
   items:
     - title: 用 Yukiori 接入第一个角色
       url: /development/first-character.html
+    - title: C# 无界面批处理
+      url: /development/command-batch.html
+    - title: 在命令宿主中接入 MCP
+      url: /development/mcp-command-host.html
     - title: 从源码构建
       url: /development/build.html

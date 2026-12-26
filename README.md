@@ -1,134 +1,58 @@
 # MikuDance Advance
 
-**Yukiori（雪织）**是面向虚拟角色与场景的通用技术底座（C# / .NET 10，首批面向 **Windows 10/11 64 位 x64**），支持**时间轴驱动**与**运行时驱动**；**MikuDance Advance（MDA）**是基于该底座的首个落地产品——MMD 动画制作与渲染编辑器。
+**MikuDance Advance（MDA）** 是 Windows x64 上的 MMD 动画编辑器。你可以给角色摆姿势、编排镜头，把动画导出成视频。编辑器使用的角色库 **Yukiori（雪织）** 也能单独接入 .NET 10 应用。
 
-按你的目标直接选路线：
+- **我想做动画。** 下载 [v0.7.1-dev Windows x64 安装器](https://github.com/luochenYukitsune/miku-dance-advance/releases/download/v0.7.1-dev/MDA-0.7.1-dev-win-x64-setup.exe)，用[预发行页](https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.7.1-dev)的 `SHA256SUMS.txt` 核对下载，再按[安装版的第一段动画教程](https://github.com/luochenYukitsune/miku-dance-advance/blob/fddc89f6e295bf2dc51ee08bc055114ba4e7b9a6/docs/guide/first-animation.md)操作。
+- **我想写程序。** 从[接入第一个角色](docs/development/first-character.md)开始。在仓库外用自己的时钟驱动角色，读出骨骼位置和表情变化。要给编辑器添加工具，转到[插件开发](docs/development/plugins.md)。
 
-- **做动画、摆灯光、出视频（创作者 · MDA）**：去 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe`（标 `Pre-release` 的是预发布版；注意基于当前主线标准 `MPL-2.0` 不附 Exhibit B 的正式公开 Release 尚未放行，既有历史版本维持其发布时的功能范围与 `AGPL-3.0-only` 许可不追溯），再跟着 [5 分钟做出第一段动画](docs/guide/first-animation.md) 走一遍。
-- **把 PMX/VMD 角色接入自己的程序，或写插件、改源码（开发者）**：直接看 [用 Yukiori 接入第一个角色](docs/development/first-character.md)、[Plugin API 3 插件手册](docs/development/plugins.md) 或 [从源码构建](docs/development/build.md)。
+<a id="当前状态速览"></a>
 
-- **在线文档站**：<https://luochenyukitsune.github.io/miku-dance-advance/>
-- **常用入口**：[5 分钟做出第一段动画](docs/guide/first-animation.md) ｜ [完整用户指南](docs/guide/index.md) ｜ [用 Yukiori 接入第一个角色](docs/development/first-character.md) ｜ [插件开发手册](docs/development/plugins.md) ｜ [从源码构建](docs/development/build.md) ｜ [在线文档首页](https://luochenyukitsune.github.io/miku-dance-advance/)
+## 用哪个版本的文档
 
----
+安装版的程序名是 `Mmd.Modern.App.exe`。它使用插件清单 API 2，配套资料见[同版用户指南](https://github.com/luochenYukitsune/miku-dance-advance/blob/fddc89f6e295bf2dc51ee08bc055114ba4e7b9a6/docs/guide/index.md)和[同版插件手册](https://github.com/luochenYukitsune/miku-dance-advance/blob/fddc89f6e295bf2dc51ee08bc055114ba4e7b9a6/docs/development/plugins.md)。此版未提供 MDA 便携包或独立 SDK。其他版本请查[发布记录](https://github.com/luochenYukitsune/miku-dance-advance/releases)。
 
-## 一眼看懂：Yukiori 底座、两种驱动与 MDA 编辑器
+本仓库和[在线文档](https://luochenyukitsune.github.io/miku-dance-advance/)介绍**主线源码**。主线编辑器 `Mda.App.exe` 尚无对应的正式公开发行版。要使用下文的功能，请先[从源码构建](docs/development/build.md)。只做角色接入可按角色教程单独打包。
 
-| 层次 / 驱动方式 | 面向谁 | 负责什么 | 怎么开始 |
-|---|---|---|---|
-| **Yukiori 通用技术底座**（`Yukiori.*`） | C# / .NET 10 开发者、插件作者与上层宿主 | 提供模型/动作格式读写、骨骼 IK 与表情求值、刚体/软体物理求解、现代渲染与中立插件契约 `Yukiori.Plugins.Contracts`；两种驱动共用同一套底层求值、物理、渲染与资产实现 | 独立接入看 [用 Yukiori 接入第一个角色](docs/development/first-character.md)；写扩展看 [插件开发手册](docs/development/plugins.md) |
-| **时间轴驱动 → MDA 编辑器**（`Mda.*` / `Mda.App.exe`） | 动画创作者、灯光与出片用户 | 首个落地产品：按目标帧/时刻求值并处理拖动、回跳与有历史依据的恢复（普通定位不保证还原物理历史）；由 MDA 负责桌面界面、`.pma`/`.pmc`/`.pmm` 工程读写、轨道编辑、撤销恢复、多灯与导出调度 | 可体验 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 既有历史安装包（维持 `AGPL-3.0-only` 不追溯），或按[从源码构建](docs/development/build.md)编译当前主线（正式公开 Release 尚未放行） |
-| **运行时驱动（实时宿主）** | 实时交互应用与独立 .NET 10 宿主开发者 | 由实时宿主自管主循环、外部时钟、输入与事件，按时间增量连续推进并控制角色进出场；**无需启动 MDA 编辑器，也无需建立编辑器时间轴或工程文件** | 跟着 [用 Yukiori 接入第一个角色](docs/development/first-character.md) 打包并验证本地单角色 SDK（`1.0.0` 契约） |
+<a id="一眼看懂yukiori-底座两种驱动与-mda-编辑器"></a>
+<a id="给创作者mda-帮你省下哪些折腾"></a>
+<a id="6-步做出第一段动画"></a>
 
-`Yukiori.*` 技术底座与 `Mda.*` 编辑器、传统兼容层、随附画风插件及测试同在仓库根目录的统一解决方案 **`Yukiori.slnx`** 中。两种驱动共用同一套底层求值、物理、渲染与资产实现，具体已支持边界以 [1.0.0 契约](scripts/sdk/CONTRACT.md) 与实际测试验收为准。
+## 在时间轴上做动画
 
-### 当前状态速览
+导入带贴图的角色，在第 0 和 30 帧登记两种姿势，到第 31 帧保持姿势再登记一次。保存并重开工程后，起始帧填 0，结束帧填 31，以 30 fps 导出包含第 30 帧的 MP4。也可以载入配套的 VMD，按实际动作范围试导。具体操作见[主线第一段动画](docs/guide/first-animation.md)。
 
-- **已发布安装包（Releases）**：**基于当前主线（`Yukiori.*` / `Mda.App.exe` / 标准 `MPL-2.0` 不附 Exhibit B）的正式公开 Release 尚未放行**；[GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 中已有的历史版本与预发布版维持其发布时的功能范围与 `AGPL-3.0-only` 许可（不追溯）。当前主线的 Windows x64 安装向导默认带齐 MDA 编辑器、现代引擎（现代卡通 V2、`dxc.exe` 与可选 AMD FSR / Intel XeSS 超分运行库）、三套默认启用的官方 V2 画风插件（`星穹铁道`、`鸣潮`、`终末地`）、内置 **FFmpeg / ffprobe** 及完整第三方/运行期 NuGet 许可声明；仅当需要运行老式 `.fx` / `.emm` 特效，或显卡不支持现代引擎 D3D12 基线时，才需在安装向导勾选可选的**传统引擎（D3D9 / MME）**。
-- **当前源码能力**：本地可按 `global.json` 指定的 `.NET SDK 10.0.102`（`rollForward: latestPatch`）编译全仓与示例插件，也可从源码生成**本地验证用**的 Yukiori 单角色 SDK（契约 `1.0.0`，**尚未公开发布 NuGet 包**）；公开源码快照不含 FFmpeg、DXC、AMD FSR / Intel XeSS 超分运行库、D3DX9 或原版 MMD Toon 等第三方二进制，需按构建脚本或各自条款另行获取（运行期 NuGet 缺失嵌入式许可原件已归档于 `third_party/nuget-notices/`，打包时随附分发）。
-- **当前限制与未定型事项**：最低硬件配置尚未完成官方全量测试；现代引擎不执行 `.fx` / `.emm` 且不再保留旧 V1 回退，传统引擎对 MMD/MME 为有范围支持；导入原版 `.pmm` 暂不支持普通 `.x` 附件动画与混合绘制；视频导出仅支持单条启用状态的 `PCM WAV` 音轨，透明背景仅支持 PNG 导出。本文不预设未定型版本号、发布排期或性能承诺。
+<a id="现代引擎-vs-传统引擎怎么选"></a>
+<a id="鼠标与键盘操控速查表"></a>
+<a id="3d-视口相机与拖放"></a>
+<a id="骨骼灯光与时间轴"></a>
+<a id="电脑与显卡配置要求三档速查"></a>
 
----
+启动时选择的引擎同时用于预览和导出。新建现代工程（`.pma`）使用 D3D12。需要旧式 MME 效果或打开传统工程（`.pmc`）时，准备好 D3D9 和相应资源，重新启动并选传统引擎。升级旧工程时另存新文件，保留原件。详见[用户指南中的操作、硬件要求和恢复方法](docs/guide/index.md)。
 
-## 给创作者：MDA 帮你省下哪些折腾？
+<a id="给开发者三条上手路径与-sdk-边界"></a>
 
-做 MMD 最怕光一打强脸就发黄死白，或者配编码器、换贴图折腾半天还没开始 K 帧。MDA 顺手把这些常见麻烦一起收进日常工作流里：
+## 在应用中连续驱动角色
 
-- **强光下稳住发色和肤色（现代卡通 V2 默认管线）**：先在线性高精度光照空间（`HDR`）算光影，再经保色曲线（默认 `GT 保色`）压回屏幕，强光不发黄、不糊死白，暗部通透不发灰。
-- **开箱就是干净的二次元观感**：默认启用额头`刘海投脸`、`眉眼透发`（前发下柔和看见眉毛睫毛，不把眼白糊到头发上）、脚底与衣领`接触阴影`、大舞台`角色专属高清阴影`与`平滑脸部受光`（消掉普通模型鼻翼和眼窝的三角灰斑）。环境光只柔和晕染暗部，**绝不给角色叠一层塑料油光**。
-- **4 套画风随时切，描边和贴图好改**：内置 `MMD 原版` 基线加上三套随附官方 V2 画风；支持按材质微调 `0%–400%` 描边粗细；外部改完贴图可在“模型”菜单一键热重载材质，不用删模型重套动作。
-- **导入自动铺光，视口里直接拖灯**：导角色自动配 1 盏柔和的`角色定向补光`，导`场景（物理光照）`可按房间尺寸自动摆顶灯，导`室内场景`会放基础点光；在 3D 视口点中灯即可按 `W`/`E` 移位置、转朝向，单工程最多存 `128` 盏灯、同时亮 `32` 盏。
-- **新工程默认 BepuMmd 物理，老工程继续用 Bullet**：新建工程默认用纯 C# 的 **MMD BEPU 2.4.0** 求解刚体、PMX 软体与双向耦合；导入原版 `.pmm` 或旧版 v2–v9 工程继续保留 **Bullet 2.75** 手感。
-- **装完就能导视频，预览卡顿绝不偷降导出画质**：播放连续 5 秒低于 `24 FPS` 只在角落温和提醒你去降预览画质，**不会擅自改设置或拉低导出画质**；默认每 `3 分钟` 另写独立恢复副本，不覆盖你手动保存的原工程。
+同一套模型和动作也能交给应用里的 Yukiori 求值。比如收到“挥手”事件时，应用先为新动作创建控制器，用 `SampleAt` 在当前帧试算。成功后再[切换动作](docs/development/first-character.md#中途切换另一段-vmd先准备后切换)，用 `Advance` 按经过的时间继续推进。若加载失败，角色可以继续播放原动作。
 
-### 6 步做出第一段动画
+这条路线无需 MDA 工程。[最小示例](scripts/sdk/sample/Quickstart.cs)只演示定位、推进一次和读取姿态。事件循环、时钟和角色的生命周期由你的应用管理。
 
-完整图文步骤见 [5 分钟做出第一段动画](docs/guide/first-animation.md)：
+[本地 SDK](scripts/sdk/README.md) 用于验证和集成测试，尚未发布到公共 NuGet。可依赖的范围见[单角色契约 1.0.0](scripts/sdk/CONTRACT.md)。
 
-1. **选引擎**：启动 MDA 时选 **现代渲染引擎**。
-2. **导模型**：把完整解压后的 `.pmx` / `.pmd` 拖进窗口，选对用途（角色 / 场景（物理光照） / 室内场景 / 道具）。
-3. **加动作**：先在右侧大纲**点中角色**，再拖入 `.vmd`；手头没动作也能用 `Q`/`W`/`E` 摆骨骼，按 `Enter` 或 `K` 手打两帧。
-4. **切画风、摆灯光**：在右下角“画风”页切换 `MMD 原版` / `星穹铁道` / `鸣潮` / `终末地`，在“灯光”页或视口里拖顺光影。
-5. **存工程**：按 `Ctrl+S` 保存成 `.pma`（传统引擎为 `.pmc`）。
-6. **先试导 1 秒，再导全片**：点右上角 **导出**，时间轴固定按 `30 fps` 计帧，先试导 `0–30` 帧检查画面没问题再导全片（如工程内已有音轨，仅支持启用 1 条 `PCM WAV` 音轨）。
+<a id="插件与安全提醒"></a>
 
-### 现代引擎 vs 传统引擎怎么选？
+## 扩展或自动操作编辑器
 
-每次启动 MDA 时二选一，同一次会话里预览和导出共用所选引擎：
+主线插件使用清单 API 3 和 `Yukiori.Plugins.Contracts` 4.0.0。API 1、2 插件和使用已移除接口的旧画风需要[迁移](docs/development/plugins/migration-and-troubleshooting.md)。非画风 API 3 插件仍可在满足兼容条件时使用旧契约 3。仅提供命令的插件默认在独立进程运行，有些扩展需要在编辑器内运行。两种方式都可能访问当前用户的文件和网络，只启用可信来源的插件。
 
-| 对比项目 | 现代引擎（默认安装） | 传统引擎（安装时可选勾选） |
-|---|---|---|
-| **适合谁用** | **绝大多数新工程与日常创作**：现代卡通 V2、官方/第三方 V2 画风、多光源、超分与光追 | **怀旧、旧工程或老显卡专用**：必须运行老版 `MME` / `.fx` / `.emm` 特效，或显卡不满足现代引擎 D3D12 基线 |
-| **工程后缀** | `.pma`（自动校验后缀与包内标识，不与传统混用） | `.pmc`（自动打包模型、贴图、动作与 `.fx`/Toon 依赖） |
-| **特效与兼容** | **不执行** `.fx` / `.emm`（打开含 MME 的工程会保留记录但不执行） | **有范围支持** `MMD` / `MME`（不保证全部特效可跑，也不保证与原版逐像素一致） |
-| **双引擎互转** | “文件”菜单可转为 `.pmc` 副本；对方扩展数据封存在包里，转回还能恢复 | “文件”菜单可转为 `.pma` 副本 |
-
----
-
-## 给开发者：三条上手路径与 SDK 边界
-
-- **把单角色接入自己的 .NET 10 程序（Yukiori）**：跟着 [用 Yukiori 接入第一个角色](docs/development/first-character.md) 从源码打包本地单角色 SDK、跑通仓外验证示例，再将单角色与可选独立刚体集成进你的宿主工程；完整规则与脚本细节见 [本地单角色 SDK 说明](scripts/sdk/README.md)、[1.0.0 契约](scripts/sdk/CONTRACT.md) 与 [Quickstart.cs](scripts/sdk/sample/Quickstart.cs)。
-  - **单角色 SDK 边界提醒**：本地验证包**禁止上传公共包源或直接作为发行附件分发**；契约 `1.0.0` 仅覆盖 `CONTRACT.md` 列出的直调入口与独立 Bepu / Bullet 刚体后端。D3D12 硬件离屏示例（`Modern.cs`）、程序化构造模型、软体与刚柔双向耦合 SDK、共享世界多人物理、未列明的公开类型及编辑器内部服务均不在单角色兼容范围内；Native AOT、裁剪（trimming）、原生常驻宿主跨线程回调与动态加载尚未验证，且不承诺任意程序集免重编替换或跨物理后端逐位一致。
-- **给 MDA 编辑器写插件（Plugin API 3）**：阅读 [插件开发手册](docs/development/plugins.md) 了解清单白名单、五大能力域与 ZIP 打包；旧插件升级或排错看 [API 3 迁移与排错](docs/development/plugins/migration-and-troubleshooting.md)。
-- **从源码构建与运行测试**：阅读 [从源码构建](docs/development/build.md)，了解 `Yukiori.slnx`、`global.json` 指定的 `.NET SDK 10.0.102`（`rollForward: latestPatch`）、原生组件准备以及非 GPU / GPU 测试约定。
-
----
-
-## 鼠标与键盘操控速查表
-
-> 以下按键均对照软件真实代码整理，软件内点顶部 **“帮助 → 使用指南”** 也能随时呼出弹窗；更完整的调色、阴影、灯光和排错说明见 [完整用户指南](docs/guide/index.md)。
-
-### 3D 视口、相机与拖放
-
-| 你想做什么 | 怎么操作 | 补充说明 |
-|---|---|---|
-| **旋转 / 平移 / 缩放视角** | **左键拖动**旋转 ｜ **右键或中键拖动**平移 ｜ **滚轮**拉近推远 | 右键点一下不拖会弹视口菜单；拖动中按 `Esc` 撤回本次移动。灵敏度与反转可在右上角 **设置 → 偏好设置** 调整。 |
-| **摆正式场景镜头** | 双击视口里的 **3D 摄像机模型**（或大纲里的 **相机**），或点视口顶栏相机图标进 **操控相机** | 进入后所见即最终构图，按 `Enter` 或 `K` 登记镜头关键帧；按 `Esc` 退回自由观察视角。 |
-| **拖放导入文件** | 直接把本地文件拖进编辑器窗口（一次 `1–32` 个） | 支持 `.pmx`/`.pmd`（模型）、`.vmd`（动作/镜头）、`.vpd`（姿态）、`.pma`/`.pmc`/`.pmm`（工程）。工程文件请单独拖；同时拖模型和动作会先导模型再套动作。 |
-
-### 骨骼、灯光与时间轴
-
-| 操作区域 | 按键 / 鼠标动作 | 实际效果 |
-|---|---|---|
-| **骨骼工具** | `Q` / `W` / `E` | 分别切换 **选择 / 移动 / 旋转** 模式（选不动骨骼或纯点选切回 `Q`；旋转时骨骼旁出现三色环，画面角落也有 X/Y/Z 旋转方块）。 |
-| **选骨骼技巧** | 单击骨标或连线 ｜ 重叠处连点 ｜ `Ctrl` 或 `Shift` + 左击 | 重叠骨骼同位置连点轮换选中；按住 `Ctrl` 或 `Shift` 多选骨骼。 |
-| **摆灯光** | 先在视口点亮“灯光辅助”，左键点选灯体后按 `W` / `E` 拖动 | `W` 移灯体， `E` 原地转朝向；拖黄色目标点只改落点不移灯座。拖动中按 `Esc` 取消，松手后 `Ctrl+Z` 撤销。 |
-| **播放与跳帧** | `Space` ｜ `←` / `→` ｜ `Shift + ←` / `→` ｜ `Home` / `End` | 播放/暂停（光标不在输入框内时）；前后移动 1 帧 / 10 帧；跳到片头/片尾。 |
-| **K 帧与编辑** | `Enter` / `K` ｜ `Ctrl+C` / `Ctrl+V` / `Delete` | 登记当前选中的骨骼、表情、镜头或主光关键帧；复制、粘贴、删除选中关键帧（或删除选中灯光）。 |
-| **时间轴操作** | 滚轮 ｜ `Ctrl + 滚轮` ｜ 填起止帧点“按范围选择” | 左右滚时间轴；缩放时间轴刻度；批量框选闭区间内的骨骼/表情/IK 关键帧。 |
-| **数值滑块** | 双击滑块 ｜ 点选后滚轮（按住 `Shift` 更细） | 双击恢复默认值；滚轮微调更精准，拖动中按 `Esc` 放弃本次改动。 |
-| **工程与撤销** | `Ctrl+N` / `O` / `S` / `Ctrl+Shift+S` ｜ `Ctrl+Z` / `Y` | 新建、打开、保存、另存为工程；撤销与重做（传统引擎另支持 `Ctrl+Shift+E` 开关 MME 特效）。 |
-
----
-
-## 电脑与显卡配置要求（三档速查）
-
-**目前 MDA 尚未完成最低配置的官方全量测试**，下表按程序实际的硬件能力检测门槛与日常使用经验整理，供你对照手头机器：
-
-| 档位 | 适用场景 | 系统与 CPU | 显卡与图形接口要求 | 内存 / 硬盘建议 |
-|---|---|---|---|---|
-| **现代引擎硬件基线** | 轻量编舞、单角色调动作 | **Windows 10 x64**（内置 FFmpeg 上游基线为 **Win10 22H2+**）<br>普通 64 位多核 CPU | 现代引擎要求支持 **D3D12 + `Shader Model 6.0` + `ResourceBindingTier 2+` + `Root Signature 1.1`** 的显卡与 **DXC** 编译器；老显卡请改用可选装的**传统引擎（D3D9）**。 | 建议 16 GB 以上内存、SSD 留出 **20 GB+** 空间 |
-| **日常推荐（流畅体验 V2）** | 日常使用**现代卡通 V2**、多角色、正常出片 | **Windows 11 x64**（推荐）<br>**8 核 16 线程** CPU（单核性能越强，物理与动作越跟手；部分并行计算最多用 16 路） | 支持 **D3D12 + Shader Model 6.0 + ResourceBindingTier 2+ + Root Signature 1.1** 的独显（约 **RTX 20 系及同代或更新**显卡），**8 GB** 显存 | **32 GB** 内存<br>SSD 至少 **20 GB** 可用空间 |
-| **开光追 / 4K 大场景** | 开启 `硬件一次 GI`、`完整路径追踪`、复杂大舞台或 4K 导出 | **Windows 11 x64**<br>高单核性能 **8 核 16 线程及以上** CPU | 支持 **DXR 1.1 + Shader Model 6.5** 的光追显卡与最新驱动（启动自动检测，不支持会退回软件计算），建议 **12 GB – 16 GB** 显存 | **64 GB** 内存<br>高速 SSD，按长视频或 PNG 序列体积另留空间 |
-
-> **实测性能参考（如实记录，不做满帧承诺）**：
-> - 实际帧率高度取决于模型面数、刚柔体数量、贴图尺寸与分辨率，任何配置都无法保证所有复杂工程满帧。
-> - 开发参考机之一为 **Intel Core i7-10875H（8 核 16 线程）+ 32 GB 内存 + RTX 2080 SUPER Max-Q（8 GB 显存）**，在特别复杂的工程里预览仍会低于 `30 FPS`——此时切到“流畅”预设或调低预览分辨率编舞，正式导出再切回高画质即可。
-> - 以下 720p 同抗锯齿数据为单机开发样本参考（实际帧率随模型与硬件变化，不代表跨版本正式 ABBA 性能基准）：现代卡通 V2 搭配随附画风在 `4× MSAA` 下平均约 `7.90 ms / 126.7 FPS`（`MMD 原版` `8.32 ms / 120.2 FPS`，对比旧 V1 前向 `13.00 ms / 77.0 FPS`）；在 `SMAA 1×` 下平均约 `9.45 ms / 105.8 FPS`（`MMD 原版` `9.59 ms / 104.3 FPS`，对比旧 V1 `11.82 ms / 84.6 FPS`）。
-
----
-
-## 插件与安全提醒
-
-- MDA 当前仅使用 **Plugin API 3**（不加载旧版 API 1、2 插件）。三套官方画风以随附插件形式默认启用；第三方 `.zip` 插件可在 **“帮助 → 插件”** 中导入并手动启用。
-- 即使合作者没装你使用的画风或后处理插件，也能正常打开你的 `.pma` 工程（缺失项会自动安全回退或标灰保留参数，再次保存不会丢数据）。
-- **安全提示**：插件启用后与 MDA 主程序运行在同一进程、同一权限下，**没有安全沙箱隔离**，并且会加载其声明的依赖。请只安装和启用你信任来源的插件。
-
----
+需要批量操作工程时，先看 [C# 无界面批处理](docs/development/command-batch.md)。已有命令宿主的应用可[接入 MCP](docs/development/mcp-command-host.md)。
 
 ## 特别鸣谢与开源许可
 
-- **特别鸣谢**：浅忆QanYi（[LyaQanYi (浅忆QanYi)](https://github.com/LyaQanYi)）为本项目提供技术支持。
-- **许可说明**：当前主线原创代码与文档采用标准 **MPL-2.0** 许可（不附 Exhibit B；换证前历史已发布版本维持 `AGPL-3.0-only` 不追溯，详见 [LICENSE](LICENSE) 与 [LICENSING.md](LICENSING.md)；正式公开 Release 尚未放行）；第三方组件各自保留其原有许可条款（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；你导入的模型、动作、音频和贴图权利归原作者或权利人所有。
+特别鸣谢浅忆QanYi（[LyaQanYi (浅忆QanYi)](https://github.com/LyaQanYi)）为本项目提供技术支持。
+
+当前主线获授权改授的原创代码与文档采用 **MPL-2.0**（不附 Exhibit B）。已按 **AGPL-3.0-only** 发布的历史版本保留原许可。详见 [LICENSE](LICENSE) 与 [LICENSING.md](LICENSING.md)。
+
+第三方组件遵循[各自的许可](THIRD_PARTY_NOTICES.md)。模型、动作、音频和贴图的权利归原权利人所有，分享前请逐项确认授权。
 
 Copyright (c) 2026 luochen Yukitsune
