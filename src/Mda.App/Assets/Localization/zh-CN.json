@@ -1473,6 +1473,7 @@
   "Mda.Text.Plugins.Wait": "请等当前插件操作完成后再关闭。",
   "Mda.Text.Plugins.Done": "已完成。",
   "Mda.Text.Plugins.RescanActive": "重新扫描前，请先停用所有插件。",
+  "Mda.Text.Plugins.StorageChanged": "当前工程已切换或不可用。请确认工程后再操作。",
   "Mda.Text.Plugins.CommandUnavailable": "这个插件命令已不可用。请检查插件是否仍在启用。",
   "Mda.Text.Preview.FrameRate": "预览 {0:0.0} fps",
   "Mda.Text.Preview.FrameRateMeasuring": "预览 — fps",

@@ -58,7 +58,26 @@ public sealed partial class EditorProjectWorkspace
 
     internal IReadOnlyList<PostProcessEntryConfig> PostProcessStack => Array.AsReadOnly(postProcessStack.ToArray());
     internal SkyEnvironmentConfig SkyEnvironment => skyEnvironment;
-    internal WorkspacePluginStorageBackend PluginStorageBackend { get; } = new();
+    private volatile WorkspacePluginStorageBackend pluginStorageBackend;
+    internal WorkspacePluginStorageBackend PluginStorageBackend => pluginStorageBackend;
+
+    private WorkspacePluginStorageBackend CreateStorage(PmaLoadedProject? package = null)
+    {
+        var owner = documentId;
+        var store = new WorkspacePluginStorageBackend(package);
+        store.OnMutated = () =>
+        {
+            lock (dirtySync)
+            {
+                // Notification runs outside the backend lock and may arrive after document replacement.
+                if (documentId != owner) return;
+                editVersion++;
+                IsDirty = true;
+            }
+        };
+        return store;
+    }
+
     internal Func<Func<Task>, Task>? UiThreadMarshaler { get; set; }
     internal Commands.PluginPngHost? PluginPngHost { get; set; }
     internal IWorkspaceHostBridge? HostBridge { get; set; }

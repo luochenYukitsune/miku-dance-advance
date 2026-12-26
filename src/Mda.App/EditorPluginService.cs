@@ -68,6 +68,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
     private readonly bool tracksAppLanguage;
     private Func<PluginServiceScope, IEditorUiService>? uiServiceFactory;
     private EditorProjectWorkspace? attachedWorkspace;
+    private ProjectStorageBinding? storageBinding;
     private int gateDepth;
     private bool pendingPluginsChanged;
     private bool preferencesBlocked;
@@ -181,7 +182,6 @@ internal sealed class EditorPluginService : IAsyncDisposable
 
         SettingsStore = new PluginSettingsStore(SettingsDirectory);
         EventBus = new PluginEventBus(error => Diagnostic ??= $"{error.PluginId}: {error.Message}");
-        var projectBackendProxy = new HostProjectStorageBackendProxy(this);
 
         var serviceRegistrations = new PluginServiceRegistration[]
         {
@@ -216,7 +216,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
             new(
                 typeof(IPluginProjectStorage),
                 [PluginCapabilities.StorageProject],
-                scope => new ScopedPluginProjectStorage(projectBackendProxy, scope.PluginId))
+                scope => new HostProjectStorage(this, scope.PluginId))
         };
 
         Manager = new PluginManager(
@@ -253,7 +253,11 @@ internal sealed class EditorPluginService : IAsyncDisposable
     {
         lock (workspaceSync)
         {
-            attachedWorkspace = workspace;
+            if (!ReferenceEquals(attachedWorkspace, workspace))
+            {
+                storageBinding = null;
+                attachedWorkspace = workspace;
+            }
         }
     }
 
@@ -262,7 +266,10 @@ internal sealed class EditorPluginService : IAsyncDisposable
         lock (workspaceSync)
         {
             if (ReferenceEquals(attachedWorkspace, workspace))
+            {
+                storageBinding = null;
                 attachedWorkspace = null;
+            }
         }
     }
 
@@ -1211,11 +1218,83 @@ internal sealed class EditorPluginService : IAsyncDisposable
             => ResolveTarget().SeekAsync(frame, runPhysicsPreRoll, cancellationToken);
     }
 
-    private sealed class HostProjectStorageBackendProxy(EditorPluginService host) : ITransactionalPluginProjectStorageBackend
+    // Resolve once at the public call boundary, before the scoped store can queue for its manifest gate.
+    // Each attachment shares one binding across plugins. Never hold workspaceSync across storage or callbacks.
+    private ProjectStorageBinding CaptureStorage()
     {
-        private readonly WorkspacePluginStorageBackend detachedFallback = new();
+        lock (workspaceSync)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed), this);
+            var backend = attachedWorkspace?.PluginStorageBackend ?? throw StorageChanged();
+            if (!ReferenceEquals(storageBinding?.Backend, backend))
+                storageBinding = new ProjectStorageBinding(this, backend);
+            return storageBinding;
+        }
+    }
 
-        private ITransactionalPluginProjectStorageBackend Current => host.CurrentWorkspace?.PluginStorageBackend ?? detachedFallback;
+    private static InvalidOperationException StorageChanged() =>
+        new(EditorLocalization.Text("Mda.Text.Plugins.StorageChanged"));
+
+    internal sealed class HostProjectStorage(EditorPluginService host, string pluginId) : IPluginProjectStorage, IDisposable
+    {
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ProjectStorageBinding, ScopedPluginProjectStorage> scopes = new();
+        private volatile bool disposed;
+
+        internal ScopedPluginProjectStorage Capture()
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return scopes.GetValue(host.CaptureStorage(), binding => new ScopedPluginProjectStorage(binding, pluginId));
+        }
+
+        public Task<string?> ReadExtensionJsonAsync(string key, CancellationToken cancellationToken = default)
+            => Capture().ReadExtensionJsonAsync(key, cancellationToken);
+
+        public Task WriteExtensionJsonAsync(string key, string json, bool isModernExclusive = false, CancellationToken cancellationToken = default)
+            => Capture().WriteExtensionJsonAsync(key, json, isModernExclusive, cancellationToken);
+
+        public Task<bool> RemoveExtensionAsync(string key, CancellationToken cancellationToken = default)
+            => Capture().RemoveExtensionAsync(key, cancellationToken);
+
+        public Task<IReadOnlyList<string>> ListExtensionKeysAsync(CancellationToken cancellationToken = default)
+            => Capture().ListExtensionKeysAsync(cancellationToken);
+
+        public Task<byte[]?> ReadResourceAsync(string relativePath, CancellationToken cancellationToken = default)
+            => Capture().ReadResourceAsync(relativePath, cancellationToken);
+
+        public Task WriteResourceAsync(string relativePath, ReadOnlyMemory<byte> data, bool isModernExclusive = false, CancellationToken cancellationToken = default)
+            => Capture().WriteResourceAsync(relativePath, data, isModernExclusive, cancellationToken);
+
+        public Task<bool> RemoveResourceAsync(string relativePath, CancellationToken cancellationToken = default)
+            => Capture().RemoveResourceAsync(relativePath, cancellationToken);
+
+        public Task<IReadOnlyList<string>> ListResourcePathsAsync(CancellationToken cancellationToken = default)
+            => Capture().ListResourcePathsAsync(cancellationToken);
+
+        public void Dispose() => disposed = true;
+    }
+
+    private sealed class ProjectStorageBinding(EditorPluginService host, WorkspacePluginStorageBackend backend)
+        : ITransactionalPluginProjectStorageBackend
+    {
+        internal WorkspacePluginStorageBackend Backend { get; } = backend;
+
+        private void RequireCurrent()
+        {
+            lock (host.workspaceSync)
+            {
+                if (!ReferenceEquals(host.storageBinding, this) || Volatile.Read(ref host.disposed))
+                    throw StorageChanged();
+            }
+        }
+
+        private WorkspacePluginStorageBackend Current
+        {
+            get
+            {
+                RequireCurrent();
+                return Backend;
+            }
+        }
 
         public Task<string?> ReadOptionalExtensionJsonAsync(string fullKey, CancellationToken cancellationToken = default)
             => Current.ReadOptionalExtensionJsonAsync(fullKey, cancellationToken);
@@ -1242,7 +1321,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
             => Current.ListAdditionalResourcePathsAsync(cancellationToken);
 
         public Task ApplyBatchAsync(PluginProjectStorageBatch batch, CancellationToken cancellationToken = default)
-            => Current.ApplyBatchAsync(batch, cancellationToken);
+            => Backend.ApplyBatchAsync(batch, RequireCurrent, cancellationToken);
     }
 
     private sealed class HeadlessEditorUiService : IEditorUiService
