@@ -2247,6 +2247,7 @@
   "Mda.Text.Plugins.Capability.IoImporters": "Asset Importer",
   "Mda.Text.Plugins.Capability.IoExporters": "Asset Exporter",
   "Mda.Text.Plugins.Capability.ExportFrameProcessors": "Frame Processor",
+  "Mda.Text.Plugins.Capability.RequestPng": "Request host-approved PNG export",
   "Mda.Text.Plugins.Capability.ExportSinks": "Export Sink",
   "Mda.Text.Plugins.Capability.EditorEvents": "Event Bus",
   "Mda.Text.Plugins.Capability.StorageSettings": "Plugin Settings",

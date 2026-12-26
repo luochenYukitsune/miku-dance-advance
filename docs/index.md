@@ -66,7 +66,7 @@ Windows x64 安装向导（`MDA-<版本>-win-x64-setup.exe`）默认带齐现代
 <div class="gh-article-grid">
   <a class="gh-article-card" href="development/plugins.html">
     <span class="gh-article-title">Plugin API 3 插件开发总览</span>
-    <span class="gh-article-desc">了解中立契约架构、清单白名单字段、五大能力域与 20 项权限门控。</span>
+    <span class="gh-article-desc">了解中立契约架构、清单白名单字段、五大能力域与 21 项权限门控。</span>
   </a>
   <a class="gh-article-card" href="development/plugins/quickstart.html">
     <span class="gh-article-title">插件快速上手与打包</span>

@@ -266,7 +266,7 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
                 destination,
                 transparentBackground,
                 backgroundColor,
-                videoOptions);
+                videoOptions) { AllowPngOverwrite = payload.AllowPngOverwrite ?? true };
             draft.Validate();
             return draft;
         }
@@ -282,6 +282,7 @@ public sealed class ExportCommandHandler : IHostCommandDomainHandler
     {
         public OutputMediaKind? MediaKind { get; init; }
         public string? Destination { get; init; }
+        public bool? AllowPngOverwrite { get; init; }
         public int? Width { get; init; }
         public int? Height { get; init; }
         public int? FpsNumerator { get; init; }

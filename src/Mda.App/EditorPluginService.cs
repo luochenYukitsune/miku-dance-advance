@@ -46,6 +46,7 @@ internal sealed class EditorPluginService : IAsyncDisposable
         new(PluginCapabilities.IoImporters, typeof(IPluginAssetImporter)),
         new(PluginCapabilities.IoExporters, typeof(IPluginAssetExporter)),
         new(PluginCapabilities.ExportFrameProcessors, typeof(IPluginExportFrameProcessor)),
+        new(PluginCapabilities.RequestPng),
         new(PluginCapabilities.ExportSinks, typeof(IPluginExportSinkProvider)),
         new(PluginCapabilities.EditorEvents),
         new(PluginCapabilities.StorageSettings),
@@ -196,6 +197,10 @@ internal sealed class EditorPluginService : IAsyncDisposable
                 ],
                 scope => new HostWorkspaceServiceProxy(this, scope),
                 RequireAllCapabilities: false),
+            new(
+                typeof(IPluginPngExportService),
+                [PluginCapabilities.RequestPng],
+                scope => new PngRequests(this, scope.PluginId, GetPluginUnloadToken(scope.PluginId))),
             new(
                 typeof(IEditorUiService),
                 [PluginCapabilities.EditorUi],
@@ -1158,6 +1163,26 @@ internal sealed class EditorPluginService : IAsyncDisposable
         {
             gate.Release();
             ExitGateScopeAndDispatch();
+        }
+    }
+
+    private sealed class PngRequests(EditorPluginService owner, string id, CancellationToken unloaded)
+        : IPluginPngExportService
+    {
+        public async ValueTask<PluginPngResult> RequestAsync(Guid requestId, uint frame, CancellationToken cancellationToken)
+        {
+            if (requestId == Guid.Empty || unloaded.IsCancellationRequested ||
+                owner.CurrentWorkspace is not { PluginPngHost: { } host } workspace ||
+                !ReferenceEquals(workspace.PluginService, owner))
+                return PluginPngResult.Denied;
+
+            var plugin = owner.Manager.Plugins.SingleOrDefault(p => p.Id == id && p.State == PluginState.Active);
+            if (plugin?.Package is not { } package) return PluginPngResult.Denied;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, unloaded);
+            return await host.RequestAsync(id, package.Digest, requestId, frame,
+                () => ReferenceEquals(workspace.PluginService, owner) && ReferenceEquals(owner.CurrentWorkspace, workspace) &&
+                      owner.Manager.Plugins.Any(p => p.Id == id && p.State == PluginState.Active &&
+                          p.Package?.Digest == package.Digest), linked.Token).ConfigureAwait(false);
         }
     }
 

@@ -419,6 +419,7 @@ internal sealed class EditorPluginsWindow : Window
         PluginCapabilities.IoImporters => Text("Capability.IoImporters"),
         PluginCapabilities.IoExporters => Text("Capability.IoExporters"),
         PluginCapabilities.ExportFrameProcessors => Text("Capability.ExportFrameProcessors"),
+        PluginCapabilities.RequestPng => Text("Capability.RequestPng"),
         PluginCapabilities.ExportSinks => Text("Capability.ExportSinks"),
         PluginCapabilities.EditorEvents => Text("Capability.EditorEvents"),
         PluginCapabilities.StorageSettings => Text("Capability.StorageSettings"),

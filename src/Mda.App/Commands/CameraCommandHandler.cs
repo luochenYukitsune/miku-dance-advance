@@ -101,7 +101,7 @@ public sealed class CameraCommandHandler : IHostCommandDomainHandler
                 uint? resolvedFrame = registerKeyframe
                     ? (payload.Frame ?? (uint)Math.Max(0, (long)Math.Floor(tx.Snapshot.Playback.CurrentFrame)))
                     : null;
-                tx.SetCameraPose(pose, registerKeyframe, resolvedFrame);
+                tx.SetCameraPose(pose, registerKeyframe, tx is WorkspacePluginStagedTransaction ? payload.Frame : resolvedFrame);
                 return ValueTask.FromResult(resolvedFrame);
             },
             cancellationToken).ConfigureAwait(false);

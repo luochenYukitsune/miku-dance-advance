@@ -40,6 +40,7 @@ public sealed partial class T1_F01_ContractsTests
         new(PluginCapabilities.IoImporters, typeof(IPluginAssetImporter)),
         new(PluginCapabilities.IoExporters, typeof(IPluginAssetExporter)),
         new(PluginCapabilities.ExportFrameProcessors, typeof(IPluginExportFrameProcessor)),
+        new(PluginCapabilities.RequestPng),
         new(PluginCapabilities.ExportSinks, typeof(IPluginExportSinkProvider)),
         new(PluginCapabilities.EditorEvents),
         new(PluginCapabilities.StorageSettings),
@@ -139,7 +140,7 @@ public sealed partial class T1_F01_ContractsTests
             .Where(static f => f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
             .ToArray();
 
-        Assert.True(constFields.Length >= 20, $"Expected at least 20 standard capability constants, found {constFields.Length}.");
+        Assert.True(constFields.Length >= 21, $"Expected at least 21 standard capability constants, found {constFields.Length}.");
 
         var values = constFields.Select(static f => (string)f.GetRawConstantValue()!).ToArray();
         Assert.Equal(values.Length, values.Distinct(StringComparer.Ordinal).Count());
