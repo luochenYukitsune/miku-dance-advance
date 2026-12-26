@@ -148,7 +148,7 @@ foreach ($entry in $matrixEntries) {
 # negates every term of the union, always inside the original Editor filter.
 $integration = 'Category!=Gpu&Category!=SlowShaderCompile'
 $editor = "$integration&FullyQualifiedName~Editor"
-$groups = 'EditorProject', 'EditorStartup', 'EditorWindow', 'EditorWorkspace', 'EditorOutline', 'EditorRecovery'
+$groups = 'EditorProject', 'EditorStartup', 'EditorWindow', 'EditorOutline', 'EditorCharacterAsset'
 $include = ($groups | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
 $exclude = ($groups | ForEach-Object { "FullyQualifiedName!~$_" }) -join '&'
 $shards = @{

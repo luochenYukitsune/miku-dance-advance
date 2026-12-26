@@ -137,7 +137,9 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 3. **SDK 仓外契约验证**（Windows）：文案与清单检查通过后，与解决方案编译并行。此任务自行检验或编译 Bullet。NuGet 缓存未精确命中时，先运行 `dotnet restore Yukiori.slnx --locked-mode` 补齐离线包源。SDK 从当前检出和锁定包源构建，使用独立目录验证 CPU、Bepu、Bullet、插件、随包通知与模拟闭源游戏部署，无需下载 `build-output`。
 4. **非 GPU 测试门禁**（Windows）：编译成功后运行九组必过测试。所有组排除 `Category=Gpu`，集成测试沿用 `Category!=SlowShaderCompile`。插件端到端测试仍按 Tier1 与其余用例分组。每个项目写入独立的 `项目名.矩阵序号.trx`。命令失败、缺少结果或实际执行数为零均阻止通过，失败时仍上传各组测试附件。
 
-   `Mda.Integration.Tests` 保持 `FullyQualifiedName!~Editor` 的核心与渲染组。原编辑器组内，一组匹配 `EditorProject`、`EditorStartup`、`EditorWindow`、`EditorWorkspace`、`EditorOutline`、`EditorRecovery` 中任一片段，另一组排除这六个片段。调整时同步更新工作流和 `scripts/check-ci-test-matrix.ps1`，比对调整前后 TRX 的项目、完整用例名（含参数）、次数、结果与跳过原因。
+   `Mda.Integration.Tests` 保持 `FullyQualifiedName!~Editor` 的核心与渲染组。在 `FullyQualifiedName~Editor` 范围内，工程与窗口组匹配 `EditorProject`、`EditorStartup`、`EditorWindow`、`EditorOutline`、`EditorCharacterAsset` 中任一片段，其余组排除这五个片段。新增编辑器用例按相同规则自动归组。
+
+   调整分组时，参考多轮 TRX 中各测试类的耗时和并发重叠，尽量整类移动。将准备、测试、上传时间分开，比较最晚完成时间和两组累计用时。同步更新工作流和 `scripts/check-ci-test-matrix.ps1`，逐项比对调整前后 TRX 的项目、同环境测试 ID、完整用例名（含参数）、次数、结果与跳过原因。
 5. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和 FSR／XeSS 两种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
 6. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
 

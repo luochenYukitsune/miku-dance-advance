@@ -313,11 +313,11 @@ jobs:
             required: true
           - name: 编辑器与渲染（编辑器·工程与窗口）
             projects: Mda.Integration.Tests
-            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor&(FullyQualifiedName~EditorProject|FullyQualifiedName~EditorStartup|FullyQualifiedName~EditorWindow|FullyQualifiedName~EditorWorkspace|FullyQualifiedName~EditorOutline|FullyQualifiedName~EditorRecovery)
+            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor&(FullyQualifiedName~EditorProject|FullyQualifiedName~EditorStartup|FullyQualifiedName~EditorWindow|FullyQualifiedName~EditorOutline|FullyQualifiedName~EditorCharacterAsset)
             required: true
           - name: 编辑器与渲染（编辑器·其余）
             projects: Mda.Integration.Tests
-            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor&FullyQualifiedName!~EditorProject&FullyQualifiedName!~EditorStartup&FullyQualifiedName!~EditorWindow&FullyQualifiedName!~EditorWorkspace&FullyQualifiedName!~EditorOutline&FullyQualifiedName!~EditorRecovery
+            filter: Category!=Gpu&Category!=SlowShaderCompile&FullyQualifiedName~Editor&FullyQualifiedName!~EditorProject&FullyQualifiedName!~EditorStartup&FullyQualifiedName!~EditorWindow&FullyQualifiedName!~EditorOutline&FullyQualifiedName!~EditorCharacterAsset
             required: true
           - name: 编辑器与渲染（核心与渲染）
             projects: Mda.Integration.Tests
