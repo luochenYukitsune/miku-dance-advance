@@ -31,9 +31,8 @@ public sealed partial class HostCommandIpcEndToEndTests
     [MemberData(nameof(EntryCases))]
     public async Task EntryParity_EditHasOneEventAndOneHistoryStep(EditDomain domain, EditEntry entry)
     {
-        var cache = Environment.GetEnvironmentVariable("ModernCacheRoot")!;
-        Assert.StartsWith(Path.Combine(cache, "editor-tests") + Path.DirectorySeparatorChar,
-            EditorUserDataPaths.Current.RootDirectory, StringComparison.OrdinalIgnoreCase);
+        Mda.Testing.EditorTestHost.RequireWorkerDirectory(
+            Environment.GetEnvironmentVariable("ModernCacheRoot"), EditorUserDataPaths.Current.RootDirectory);
         using var workspace = CreateWorkspace();
         var id = AddNamedActor(workspace, "A");
         var before = workspace.TopUndoEntryId;
