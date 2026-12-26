@@ -35,7 +35,8 @@ public sealed class EditorTestHostTests
         string replacement = Path.Combine(root, "second-host");
         Assert.Throws<InvalidOperationException>(() => EditorUserDataPaths.InitializeTestHost(replacement));
         Assert.False(Directory.Exists(replacement));
-        Assert.Throws<InvalidOperationException>(EditorUserDataPaths.InitializeProduction);
+        Assert.Same(paths, EditorUserDataPaths.ResolveProduction());
+        Assert.Throws<InvalidOperationException>(paths.InitializeProduction);
         Assert.Same(paths, EditorUserDataPaths.Current);
     }
 

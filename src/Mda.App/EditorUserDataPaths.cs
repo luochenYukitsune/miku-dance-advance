@@ -58,26 +58,60 @@ internal sealed class EditorUserDataPaths
             throw new InvalidOperationException(alreadySelected);
     }
 
-    internal static void InitializeProduction()
+    internal static EditorUserDataPaths ResolveProduction()
+    {
+        if (Volatile.Read(ref current) is { IsTestHost: true } host) return host;
+        string? root = null, previous = null;
+        if (OperatingSystem.IsWindows())
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RegistryPath, writable: false);
+            root = ReadRegistryDirectory(key, "UserDataRoot");
+            if (root is not null) previous = ReadRegistryDirectory(key, "PreviousUserDataRoot");
+        }
+        return new EditorUserDataPaths(LegacyDirectory, root, previous);
+    }
+
+    // Only the startup surface consumes this read. Directory creation, migration and
+    // publication of the active layout still happen after the first frame.
+    internal EditorPreferences ReadStartupPreferences()
+    {
+        string path = Path.Combine(ConfigDirectory, EditorPreferences.FileName);
+        if (IsConfigured)
+        {
+            if (!ReadMarker(RootDirectory))
+            {
+                string source = Path.Combine(MigrationSource().Config, EditorPreferences.FileName);
+                if (SourceFileExists(source)) return EditorPreferences.Load(out _, source);
+            }
+            EnsureNoReparse(path);
+        }
+        return EditorPreferences.Load(out _, path);
+    }
+
+    private (string Config, string Recovery) MigrationSource()
+    {
+        string sourceRoot = previousRoot ?? legacyDirectory;
+        bool sourceIsLegacy = SamePath(sourceRoot, legacyDirectory);
+        if (sourceIsLegacy && SourceFileExists(Path.Combine(sourceRoot, MarkerFileName)))
+            // A migrated default root keeps a stale flat snapshot alongside Config.
+            sourceIsLegacy = !ReadMarker(sourceRoot);
+        else if (!sourceIsLegacy && !SamePath(sourceRoot, RootDirectory)) _ = ReadMarker(sourceRoot);
+        string sourceConfig = sourceIsLegacy ? sourceRoot : Path.Combine(sourceRoot, "Config");
+        EnsureNoReparse(sourceConfig);
+        return (sourceConfig, Path.Combine(sourceRoot, "Recovery"));
+    }
+
+    internal void InitializeProduction()
     {
         if (Volatile.Read(ref current)?.IsTestHost == true)
             throw new InvalidOperationException("A test host cannot initialize production user data.");
         try
         {
-            string? root = null, previous = null;
-            if (OperatingSystem.IsWindows())
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(RegistryPath, writable: false);
-                root = ReadRegistryDirectory(key, "UserDataRoot");
-                if (root is not null) previous = ReadRegistryDirectory(key, "PreviousUserDataRoot");
-            }
-            var paths = new EditorUserDataPaths(LegacyDirectory, root, previous);
-            paths.Initialize();
+            Initialize();
             // Publish only a fully usable layout. A failure never switches to empty defaults.
-            Volatile.Write(ref current, paths);
+            Volatile.Write(ref current, this);
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
-            or NotSupportedException or System.Security.SecurityException)
+        catch (Exception error) when (EditorLocalJsonStorage.IsStorageFailure(error) || error is System.Security.SecurityException)
         {
             throw new IOException(EditorLocalization.Text("Mda.Text.UserData.Unavailable"), error);
         }
@@ -108,17 +142,8 @@ internal sealed class EditorUserDataPaths
                 ProjectCacheDirectory, UpdateDirectory, ExportLogDirectory }) EnsureWritableDirectory(path);
             if (initialized) return;
 
-            string sourceRoot = previousRoot ?? legacyDirectory;
-            bool sourceIsLegacy = SamePath(sourceRoot, legacyDirectory);
-            if (sourceIsLegacy && SourceFileExists(Path.Combine(sourceRoot, MarkerFileName)))
-                // A default root that has completed migration owns its current settings in
-                // Config. Its retained flat files are only the original legacy snapshot.
-                sourceIsLegacy = !ReadMarker(sourceRoot);
-            else if (!sourceIsLegacy && !SamePath(sourceRoot, RootDirectory)) _ = ReadMarker(sourceRoot);
-            string sourceConfig = sourceIsLegacy ? sourceRoot : Path.Combine(sourceRoot, "Config");
-            EnsureNoReparse(sourceConfig);
-            string sourceRecovery = Path.Combine(sourceRoot, "Recovery");
-            string preferenceSource = Path.Combine(sourceConfig, "editor-preferences.json");
+            var (sourceConfig, sourceRecovery) = MigrationSource();
+            string preferenceSource = Path.Combine(sourceConfig, EditorPreferences.FileName);
             var copies = new List<MigrationFile>();
             if (SourceFileExists(preferenceSource))
             {
@@ -129,14 +154,14 @@ internal sealed class EditorUserDataPaths
                 // Include the previous default even when the user had selected another recovery
                 // location. Large recovery snapshots stay in place and remain discoverable.
                 migrated = migrated.WithRecoveryDirectoryHistory(preferences with { RecoveryDirectory = sourceRecovery });
-                string target = Path.Combine(ConfigDirectory, "editor-preferences.json");
+                string target = Path.Combine(ConfigDirectory, EditorPreferences.FileName);
                 if (!SamePath(preferenceSource, target)) copies.Add(new(preferenceSource, target, migrated.SerializeForStorage()));
             }
             else if (!SamePath(sourceRecovery, RecoveryDirectory))
             {
                 var preferences = new EditorPreferences { RecoveryDirectory = RecoveryDirectory }
                     .WithRecoveryDirectoryHistory(new EditorPreferences { RecoveryDirectory = sourceRecovery });
-                copies.Add(new(null, Path.Combine(ConfigDirectory, "editor-preferences.json"), preferences.SerializeForStorage()));
+                copies.Add(new(null, Path.Combine(ConfigDirectory, EditorPreferences.FileName), preferences.SerializeForStorage()));
             }
             foreach (string name in new[] { "editor-preview.json", "editor-preview-presets.json", "editor-output.json" })
             {
