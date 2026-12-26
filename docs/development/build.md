@@ -4,156 +4,158 @@ title: 从源码构建
 
 # 从源码构建 MikuDance Advance
 
-本文面向准备阅读、修改源码，或在本地编译、测试与打包的开发者。同一个仓库共用根解决方案 **`Yukiori.slnx`**，包含两层内容：**Yukiori 运行时与共享库**（`Yukiori.*`）以及构建在其上的 **MDA 桌面编辑器**（`Mda.*`，入口程序 `Mda.App.exe`）。
+先编出 `Mda.App.exe` 并跑一组不使用 GPU 的插件测试。要打开编辑器制作动画，再准备下文的原生组件。只想在自己的程序里读取姿态，可直接按[接入第一个角色](first-character.md)生成本地 SDK。
 
-按你的目的选最快入口：
+如果你要使用现成的安装包，请到 [v0.7.1-dev 预发行页](https://github.com/luochenYukitsune/miku-dance-advance/releases/tag/v0.7.1-dev) 选 `MDA-0.7.1-dev-win-x64-setup.exe`，核对 `SHA256SUMS.txt` 后读[同版教程](https://github.com/luochenYukitsune/miku-dance-advance/blob/fddc89f6e295bf2dc51ee08bc055114ba4e7b9a6/docs/guide/first-animation.md)。该版运行 `Mmd.Modern.App.exe`，插件清单 API 2。下面的步骤针对主线源码。
 
-- **日常做动画出片**：不需要自己编译，直接前往 [GitHub Releases](https://github.com/luochenYukitsune/miku-dance-advance/releases) 下载 `MDA-<版本>-win-x64-setup.exe` 安装，跟着[做出第一段动画](../guide/first-animation.md)上手即可。
-- **把 PMX/VMD 单角色接入你自己的 `.NET 10` 程序**：先按本文完成锁定还原，再直接跟着[用 Yukiori 接入第一个角色](first-character.md)打包本地单角色 SDK 并跑通独立消费示例（底层脚本说明见 [scripts/sdk/README.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/scripts/sdk/README.md)）。
-- **给 MDA 编辑器写扩展插件**：参阅[插件开发总览（API 3）](plugins.md)。
+<a id="1-开发环境与仓库组成"></a>
 
----
+## 准备源码和工具
 
-## 1. 开发环境与仓库组成
+1. 在 Windows x64 获取[本页对应的完整源码](https://github.com/luochenYukitsune/miku-dance-advance/tree/ebe3f2f1234b19ebbcf18f129953c73dc28d25b8)。解压到新目录，保留 `src`、`scripts`、`native` 和 `tests` 等子目录。仓库及其上级目录都要可写。
+2. 准备 x64 .NET SDK 10.0.102。按 [global.json](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/global.json) 的 `latestPatch`，可以用同一特性带的新补丁。校验与打包脚本还需 Python 3.10 以上。首次还原需要可访问的 NuGet 源。
+3. 在 `Yukiori.slnx` 所在目录打开 PowerShell。后面的命令在同一终端按顺序执行。先为这份源码选一个新的绝对缓存路径。
 
-MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalonia 11，解决方案入口为仓库根目录的 `Yukiori.slnx`，SDK 版本由 [global.json](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/global.json) 指定为 `.NET SDK 10.0.102`（`rollForward: latestPatch`，允许自动前滚至同特性带的更新补丁）。
+```powershell
+$ErrorActionPreference = 'Stop'
+$env:ModernCacheRoot = [IO.Path]::GetFullPath((Join-Path $PWD ("../.dev-cache/mda-" + [guid]::NewGuid().ToString("N"))))
+./scripts/dotnet.ps1 -DotNetArguments @('--version')
+```
 
-公开源码仓库包含：
+确认版本符合要求。包装脚本依次查找 `MDA_DOTNET_EXE`、仓库上级的 `.tools/dotnet/dotnet.exe`、当前环境可发现的 `dotnet` 和 Windows 默认安装位置。发现版本不对时，先把 `$env:MDA_DOTNET_EXE` 指向合适的可执行文件再检查。
 
-- 全部 C# 托管模块、官方随附画风插件（`src/Mda.StylePlugin.*`）、API 3 示例插件（`examples/Mda.HelloPlugin`、`examples/Mda.CustomStylePlugin`、`examples/Mda.ShowcasePlugin`）以及单元测试和端到端测试（`src/`、`tests/`、`examples/`、`tools/`）；
-- 原生模块源码：供兼容工程使用的 Bullet 2.75 刚体与软体桥接（`native/Mmd.Modern.Bullet*`）、MikkTSpace 切线计算（`native/Mmd.Modern.Mikktspace`）以及传统引擎 D3D9／MME 兼容层（`native/Mmd.Modern.D3D9.Compatibility`、`compatibility/d3d9-mme-host`）；
-- 构建、校验与打包脚本（`scripts/`）、Inno Setup 安装器脚本（`installer/MDA.iss`）及开源许可声明。
+未设置 `ModernCacheRoot` 时，默认位置是仓库上级的 `.dev-cache/modern-dotnet`。缓存包括 `packages`、`bin`、`obj` 和临时目录。并行构建不同检出时请各用一套，避免读到彼此的中间文件。
 
-出于许可合规与仓库体积考虑，外部二进制工具和第三方运行库不直接放进 Git 仓库，包括：
+<a id="2-编译托管代码与示例插件"></a>
 
-- `ffmpeg.exe` 与 `ffprobe.exe`（Releases 安装包已内置；本地可通过 `scripts/fetch-ffmpeg.ps1` 按 `tools/ffmpeg/manifest.json` 下载并校验 SHA-256，上游支持基线为 Windows 10 22H2）；
-- DirectX 着色器编译器 `dxc.exe`（通过 `scripts/setup-dxc.ps1` 按 `tools/dxc/manifest.json` 拉取并校验）；
-- AMD FSR、Intel XeSS 超分运行库（按 `tools/upscaling/manifest.json` 拉取固定版本并校验）；
-- DirectX D3DX9 运行库二进制与原版 MMD Toon 贴图资源。
-
----
-
-### 迁移自定义启动与构建脚本
-
-- 将自行维护的快捷方式、批处理和自动化任务里的 `Mmd.Modern.App.exe` 改为安装目录下的 `Mda.App.exe`。不提供旧名转发器。打开指定工程时仍使用 `& (Join-Path $installDir 'Mda.App.exe') --open $projectPath`，两个变量分别传入安装目录和工程路径。
-- 构建脚本改用 `Yukiori.slnx` 和 `src/Mda.App/Mda.App.csproj`，从新输出目录取文件。共享库使用 `Yukiori.*`，编辑器、Classic 兼容层和内置插件使用 `Mda.*`。按解决方案中的项目名调整筛选与引用。自定义运行配置中的并行蒙皮键改为 `Yukiori.Animation.ParallelSkinning.Degree`，并行预览等应用层键改用 `Yukiori.Application.` 前缀。
-- 工程格式、扩展键和用户数据目录保持原值。用编辑器导入支持的旧工程并另存为新文件，保留原件。旧插件须按[迁移说明](plugins/migration-and-troubleshooting.md)重新编译。
-
-## 2. 编译托管代码与示例插件
-
-先安装 `.NET SDK 10.0.102`，在仓库根目录打开 PowerShell 执行：
+## 锁定还原、编译和测试
 
 ```powershell
 ./scripts/dotnet.ps1 -DotNetArguments @('restore','Yukiori.slnx','--locked-mode')
 ./scripts/dotnet.ps1 -DotNetArguments @('build','Yukiori.slnx','-c','Release','--no-restore')
+./scripts/dotnet.ps1 -DotNetArguments @('test','tests/Yukiori.Plugins.Tests/Yukiori.Plugins.Tests.csproj','-c','Release','--no-build','--no-restore','--filter','Category!=Gpu')
 ```
 
-首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下（默认 NuGet 包缓存位于 `../.dev-cache/modern-dotnet/packages`，自定义 `ModernCacheRoot` 时位于 `<ModernCacheRoot>/packages`），主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mda.App/Release/net10.0/`。构建或自包含发布 `Mda.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Yukiori.Plugins.Contracts.dll`）。
+每条命令应成功退出。检查插件测试有用例实际运行、失败数为零，并逐项查看跳过原因。在 `$env:ModernCacheRoot` 下找 `bin/Mda.App/Release/net10.0/Mda.App.exe`。普通构建和发布都会暂存随附的三套画风。仅编译成功还不能验证显卡、编码器或原生运行库可用。
 
-在干净的 `Yukiori.slnx` 构建中，编辑器和集成测试可直接暂存本次生成的 Classic 宿主 DLL、依赖清单和渲染 DLL。MSBuild 先构建宿主，再核对项目实例返回的文件摘要。已有旧产物、无法确认配置或文件不符时，各自回到独立目录编译。单独构建项目和发布也保留独立路径。要验证冷构建与旧文件回退，可在仓库根用 PowerShell 7 运行 `./scripts/test-classic-host.ps1 -CacheRoot <新的绝对缓存目录>`。
+- 还原报错时，先核对工具版本、包源和锁定版本。不要为了通过还原改写锁文件。
+- 出现旧输出冲突时，保留失败日志，另选新缓存，从还原重新开始。
+- 测试显示没有匹配项时，检查项目、Release 输出和筛选表达式。单独测试上次编出的程序集不能证明当前源码可用。
 
-三个官方 API 3 示例插件可单独发布打包：
+<a id="4-编译原生组件与装配运行库"></a>
+
+## 准备运行和导出所需的组件
+
+<a id="42-dxcmikktspace超分与传统引擎"></a>
+
+### 现代引擎与视频工具
+
+现代引擎需要 D3D12、Shader Model 6.0、资源绑定层级 2 或更高、Root Signature 1.1 和 DXC。仍在仓库根目录，按清单准备着色器编译器和视频工具。
 
 ```powershell
-dotnet publish examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj -c Release -o ./pub-hello
-dotnet publish examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj -c Release -o ./pub-style
-dotnet publish examples/Mda.ShowcasePlugin/Mda.ShowcasePlugin.csproj -c Release -o ./pub-showcase
+$dxc = ./scripts/setup-dxc.ps1
+$dxc.CompilerPath
+$dxc.Version
+$newDir = Join-Path $env:ModernCacheRoot ("video-" + [guid]::NewGuid().ToString("N"))
+$videoBin = ./scripts/fetch-ffmpeg.ps1 -Destination $newDir
+Get-ChildItem -LiteralPath $videoBin -Filter '*.exe'
 ```
 
-只跑上面这些托管构建，就能编译全部 C# 项目并运行不依赖原生库与显卡的测试套件（例如 `Yukiori.Plugins.Tests`、`Yukiori.Formats.Tests`、`Yukiori.Application.Tests`）。如果要启动完整编辑器、跑刚柔体物理或测试 D3D12 渲染，请按下一节把原生组件准备好。
+DXC 脚本按 `tools/dxc/manifest.json` 核对文件和版本。从同一终端启动时，编辑器会查找该缓存中的 DXC。若已显式设置 `MMD_DXC_PATH`，请检查它指向有效的 `dxc.exe`。FFmpeg 脚本需要不存在的目标目录，按 `tools/ffmpeg/manifest.json` 核验并返回工具目录。确认看到 `ffmpeg.exe` 与 `ffprobe.exe`。下载与部署是两步，源码版没有随附这两个工具时，在**设置 → 视频工具**里选择两个可执行文件的完整路径。
 
----
+任何摘要或版本检查失败，都要停用对应文件，核对来源并换新目录重试。可选的 FSR、XeSS 运行库需按各自分发条款另行准备。源码快照不附带这些二进制文件。
 
-## 3. 本地测试与校验脚本
+### MikkTSpace 切线和传统引擎
 
-### 3.1 常规校验脚本
-
-修改代码、界面文案或增删 `src/` / `tests/` 文件后，建议跑一遍仓库自带的几项检查：
+需要切线桥接库时，先准备 CMake 和 MSVC。在支持该工具链的 PowerShell 中使用新的构建目录和输出目录。若重开终端，请回到源码根目录并恢复上文同一 `ModernCacheRoot`。
 
 ```powershell
-# 校验 zh-CN / en / ja 三语本地化键、占位符与 UI 引用是否完整一致
+$mikkBuild = Join-Path $env:ModernCacheRoot 'mikk-build'
+$mikkOut = Join-Path $env:ModernCacheRoot 'mikk-out'
+./native/Mmd.Modern.Mikktspace/build.ps1 -UseCMake -BuildDirectory $mikkBuild -OutputDirectory $mikkOut
+$env:MikktspaceNativeLibrary = (Resolve-Path -LiteralPath (Join-Path $mikkOut 'mmd_mikktspace.dll')).Path
+```
+
+重新运行前面的 Release 构建，确认应用输出中有 `mmd_mikktspace.dll`。实现和校验见 [MikkTSpace 源码](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.Mikktspace)。
+
+Classic 还涉及 D3D9、D3DX9 和[传统兼容组件](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.D3D9.Compatibility)。资源完整的 `.pmc` 可直接打开，新建传统工程或导入 PMM 时按提示选择自备的原版 MMD 文件夹。原版 Toon 资源不随源码提供。仅验证 Classic 托管宿主冷构建和回退时，用 PowerShell 7 运行 `./scripts/test-classic-host.ps1 -CacheRoot $fresh`，其中 `$fresh` 为新的绝对目录。
+
+<a id="41-编译-bullet-兼容物理库"></a>
+
+### Bullet 兼容物理
+
+新工程默认使用 BepuMmd。需要 Bullet 2.75 兼容路径时，例如导入原版 PMM 或打开受支持的 v2–v9 动画文档，准备 Python 和 [Zig](https://ziglang.org/download/)，让当前终端能找到 `zig.exe`。
+
+```powershell
+$zig = (Get-Command zig.exe -CommandType Application).Source
+python scripts/build-bullet.py --compiler $zig --output "$env:ModernCacheRoot/bullet/rigid/mmd_bullet.dll"
+if ($LASTEXITCODE) { throw 'Bullet rigid build failed' }
+python scripts/build-bullet-soft.py --compiler $zig --output "$env:ModernCacheRoot/bullet/soft/mmd_bullet_soft.dll"
+if ($LASTEXITCODE) { throw 'Bullet soft build failed' }
+./scripts/dotnet.ps1 -DotNetArguments @('build','Yukiori.slnx','-c','Release','--no-restore')
+```
+
+两个脚本面向 `x86_64-windows-gnu`，使用基线 CPU 指令集。确认应用输出里同时有 `mmd_bullet.dll` 和 `mmd_bullet_soft.dll`，再打开工程。旧工程升级和 PMM 导入后另存为新文件，保留原件。
+
+<a id="迁移自定义启动与构建脚本"></a>
+
+## 启动与迁移
+
+在本次缓存的 `bin/Mda.App/Release/net10.0` 找到 `Mda.App.exe`，按[第一段动画](../guide/first-animation.md)验证导入、保存与视频输出。迁移旧脚本时，把 `$installDir` 设为实际程序目录，`$projectPath` 设为现有工程的完整路径，再用 `& (Join-Path $installDir 'Mda.App.exe') --open $projectPath`。主线没有旧程序名转发器。入口项目是 `src/Mda.App/Mda.App.csproj`。
+
+### 检查插件和随附画风
+
+主线清单 API 3，画风插件需引用 `Yukiori.Plugins.Contracts` 4.0.0。检查应用 `plugins/` 下的 `mda.style.star-rail`、`mda.style.wuthering-waves` 和 `mda.style.endfield`。命令、工作区和渲染示例见[插件手册](plugins.md)，旧工程请先查[迁移与排错](plugins/migration-and-troubleshooting.md)。
+
+如要单独验证可信的自包含发布输出，在能找到相应 .NET SDK 的终端将 `$published` 设为该输出的绝对路径，运行 `./scripts/verify-bundled-plugins.ps1 -AppDirectory $published`。默认会构建并加载探针，`-SkipRuntimeLoad` 仅检查静态内容，不能证明插件能运行。单角色应用独立打包，见 [SDK 说明](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/scripts/sdk/README.md)。
+
+<a id="3-本地测试与校验脚本"></a>
+<a id="31-常规校验脚本"></a>
+
+## 修改后检查什么
+
+在仓库根目录执行。源码索引的检查用 Windows PowerShell 5.1。
+
+```powershell
 python scripts/check-localization.py
-
-# 同步或校验 src/SOURCE_INDEX.json（-Check 为只读校验，不改写索引文件）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-source-index.ps1 -Check
-
-# 校验 CI 测试矩阵是否覆盖解决方案内全部 <IsTestProject>true</IsTestProject> 项目
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-ci-test-matrix.ps1
-
-# 验证随附 3 套 API 3 官方画风插件在自包含发布目录中的装载情况
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bundled-plugins.ps1
+if ($LASTEXITCODE) { throw 'Localization failed' }
+python scripts/check-docs.py
+if ($LASTEXITCODE) { throw 'Documentation failed' }
+./scripts/update-source-index.ps1 -Check
+./scripts/check-ci-test-matrix.ps1
 ```
 
-### 3.2 测试并行与串行约定
+<a id="32-测试并行与串行约定"></a>
 
-`Mda.Integration.Tests` 和 `Mda.Plugins.E2E.Tests` 在加载测试程序集时就隔离编辑器数据。请通过 `scripts/dotnet.ps1` 运行，或在还原、编译和测试进程中设置相同的绝对路径 `ModernCacheRoot`。程序集须位于该目录的 `bin/<项目名>/` 下。若设置了 `MDA_WORKSPACE`，缓存还须位于其 `.dev-cache/` 内。缺值、路径不匹配或经过重解析点都会中止初始化。
+### 测试隔离与并行
 
-每个工作进程将编辑器默认数据、默认输出和着色器缓存放在 `<ModernCacheRoot>/editor-tests/<进程号>-<随机值>/`。此约定仅适用于上述测试宿主。显式指定的测试输出、临时目录和其他工具仍需由调用方隔离。正常编辑器启动继续使用原有的个人目录与迁移规则。
+`Mda.Integration.Tests` 和 `Mda.Plugins.E2E.Tests` 的程序集必须来自当前绝对缓存路径的 `bin/<项目名>/`，避免重解析点。指定 `MDA_WORKSPACE` 后，测试缓存需位于其 `.dev-cache` 下。`editor-tests/` 隔离默认数据、输出和着色器缓存。
 
-- **非 GPU 单元测试（可多项目并行）**：不带 `Category=Gpu` 的测试（如 `Yukiori.Plugins.Tests`、`Yukiori.Application.Tests`、`Yukiori.ViewOutput.Tests` 以及 `Mda.Plugins.E2E.Tests` 的 `--filter "Category!=Gpu"`）支持多项目并行跑，能大幅缩短回归时间；PR CI 对 `Mda.Integration.Tests` 会额外跳过 `[Trait("Category", "SlowShaderCompile")]` 慢速着色器变体编译测试（`Category!=Gpu&Category!=SlowShaderCompile`）。
-- **GPU 测试（必须静默串行）**：新增或修改任何涉及 D3D12 设备的测试都须标注 `[Trait("Category", "Gpu")]`（避免无显卡 CI 运行器报错）。注意 `Mda.Integration.Tests` 中部分 GPU 测试类未加入串行集合，本地直接跑 `Mda.Integration.Tests` 的 GPU 套件时须显式传 `-parallel none`（如 `Mda.Integration.Tests.exe -parallel none -trait "Category=Gpu"`），同时不要多个进程同时抢同一张显卡。若本机未配置可选厂商超分运行库（FSR／XeSS）或无 Windows 符号链接权限，对应已知基线项会在结果中单独报错，可与基线对比确认。
+非 GPU 测试可分组并行。GPU 测试逐进程串行运行。仅在本机验证集成测试的 GPU 套件时，从对应测试输出目录运行 `./Mda.Integration.Tests.exe -parallel none -trait "Category=Gpu"`。缺少设备、权限或可选素材时记录受影响的测试和原因。
 
----
+<a id="5-github-actions-自动构建与发版"></a>
+<a id="51-构建与测试githubworkflowsbuildyml"></a>
 
-## 4. 编译原生组件与装配运行库
+## 从 CI 日志追查失败
 
-### 4.1 编译 Bullet 兼容物理库
+[构建工作流](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/.github/workflows/build.yml) 在 Linux 检查三语资源和清单，在 Windows 核对矩阵、源码索引、原生组件和编译。独立的 SDK 作业从仓库外使用本地生成的包，不发布 SDK。
 
-新工程的 MMD BEPU 2.4.0 使用托管代码求解刚体、独立软体与双向耦合。只运行该物理路径时，可省略 `Yukiori.Physics.Bullet.dll`、`mmd_bullet.dll` 和 `mmd_bullet_soft.dll`。渲染与导出的原生依赖按下一节准备。
+检查九组必跑的非 GPU 作业及各项目的 TRX。集成测试在公共条件 `Category!=Gpu&Category!=SlowShaderCompile` 下分核心和两组编辑器，插件端到端测试按 Tier1 拆分。实际表达式以工作流和[矩阵检查脚本](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/scripts/check-ci-test-matrix.ps1)为准。缺少报告、零执行或分组交叠都需要处理。
 
-完整发行包和兼容回归测试仍装配 Bullet 兼容库。显式 Bullet、继承旧默认值的工程以及导入的原版 PMM 使用 Bullet；选择旧版 `Bepu` 时，独立软体也需要 Bullet 软体库。
+### 区分发布目录、安装器和开发附件
 
-两个 Bullet 原生库使用 [Zig](https://ziglang.org/download/) `0.16.0` 通过仓库内的 Python 脚本编译。调用时请显式传入 `--compiler` 指向本机 `zig.exe`（`--compiler` 专门接收 `zig.exe`，不要传成 `cl.exe` 或 `clang++.exe`）；输出路径与 `src/Yukiori.Physics.Bullet/Yukiori.Physics.Bullet.csproj` 默认查找路径一致，也可用 `-p:BulletNativeLibrary=...` 和 `-p:SoftBodyNativeLibrary=...` 在构建时覆盖：
+- `scripts/ci-windows-build.ps1` 需要 `-OutputDirectory` 和 `-WorkDirectory`，请分别使用新目录。后续暂存脚本使用 `-PublishedDirectory` 和 `-WorkDirectory`。
+- `scripts/ci-package-installer.ps1` 还需要版本、暂存目录和安装器输出目录。`scripts/package-editor.ps1` 需要 `-PublishDirectory`，默认只暂存。编译安装器有独立的输入和检查条件。
+- 核对开发 ZIP 时，在同一提交的 `installer-meta.json` 中定位对应的 `package-manifest.json`。检查根目录和 `licenses/MDA/` 中的许可、第三方声明和 PMM 许可链接，注意大小写。附件检查与实际安装是不同的验证步骤。
 
-```powershell
-python scripts/build-bullet.py --compiler <path-to-zig>/zig.exe --output ../.dev-cache/bullet/rigid/mmd_bullet.dll
-python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ../.dev-cache/bullet/soft/mmd_bullet_soft.dll
-```
+<a id="52-发布-github-releasegithubworkflowsreleaseyml"></a>
 
-两个脚本固定传入 `-target x86_64-windows-gnu -mcpu=baseline`，避免编译机开启高级指令集导致其他 CPU 加载报错 `0x8007045A`。DLL 生成后重新执行一次托管构建，项目会自动把它们复制到程序输出目录。
+### 发行工作流
 
-### 4.2 DXC、MikkTSpace、超分与传统引擎
+[发行工作流](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/.github/workflows/release.yml) 单独处理版本、安装器、FFmpeg 对应源码材料和校验清单。构建产物与公开发布的附件分开看，实际可获取的版本以[发布页](https://github.com/luochenYukitsune/miku-dance-advance/releases)为准。
 
-本地一键准备测试所需的原生依赖（Bullet、MikkTSpace 与固定版本 DXC）可直接运行：
+<a id="6-开源许可与第三方声明"></a>
 
-- `scripts/ci-native-deps.ps1`：一次编译 Bullet 刚体／软体、MikkTSpace（静态链接 CRT）并下载校验 DXC；
-- `scripts/ci-windows-build.ps1`：构建包含原生物理库、DXC、固定版本 FFmpeg 与 .NET 自包含运行时的 Windows x64 发布目录；
-- `scripts/ci-development-notices.ps1` 在上传 `MDA-modern-development-win-x64` 之前，从同次自包含发布目录的依赖图、NuGet 缓存及仓内清单单独导出声明。两处总声明的本地链接须按大小写可达。核对 `licenses/dotnet-runtime` 的运行时原文、`licenses/NuGet` 和 `licenses/NuGet-upstream`、DXC 清单与原件、各组件声明，按同次安装清单逐件比对。保留开发调试符号和原有声明位置，拒绝冲突，不带入安装回执及发行说明。可先在 PowerShell 7 下运行 `./scripts/test-development-notices.ps1` 检查复制及拒绝路径。开发附件不作为发布凭据。
-- `scripts/ci-stage-upscalers.ps1` 与 `scripts/ci-stage-classic.ps1`：向发布目录装配 FSR／XeSS 超分组件与传统引擎组件（见 [Classic 原生目录](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.D3D9.Compatibility) 和 [MikkTSpace 目录](https://github.com/luochenYukitsune/miku-dance-advance/tree/main/native/Mmd.Modern.Mikktspace)）；
-- `scripts/ci-package-installer.ps1`：先调用 `scripts/check-native-portability.py` 检查发布目录内所有原生库的依赖与 x86-64 基线指令集，通过后调用 Inno Setup 编译 `installer/MDA.iss` 生成 `MDA-<版本>-win-x64-setup.exe`。
+## 许可与声明
 
----
-
-## 5. GitHub Actions 自动构建与发版
-
-仓库配有两个自动化工作流：
-
-### 5.1 构建与测试（`.github/workflows/build.yml`）
-
-在推送 `main`、提交 PR（纯 `docs/**` 和 `*.md` 改动除外）或手动触发时运行：
-
-1. **文案与清单检查**（Linux）：运行 `scripts/check-localization.py` 检查三语文案键、占位符与界面引用一致，验证 `tools/*/manifest.json` 格式并扫描潜在凭据文本。
-2. **编译与一致性校验**（Windows）：运行 `scripts/check-ci-test-matrix.ps1` 校验 CI 测试矩阵覆盖所有测试项目，执行只读的 `scripts/update-source-index.ps1 -Check` 验证 `src/SOURCE_INDEX.json` 无漂移，编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，并按 `--locked-mode` 还原与编译整个 `Yukiori.slnx`。
-3. **SDK 仓外契约验证**（Windows）：文案与清单检查通过后，与解决方案编译并行。此任务自行检验或编译 Bullet。NuGet 缓存未精确命中时，先运行 `dotnet restore Yukiori.slnx --locked-mode` 补齐离线包源。SDK 从当前检出和锁定包源构建，使用独立目录验证 CPU、Bepu、Bullet、插件、随包通知与模拟闭源游戏部署，无需下载 `build-output`。
-4. **非 GPU 测试门禁**（Windows）：编译成功后运行九组必过测试。所有组排除 `Category=Gpu`，集成测试沿用 `Category!=SlowShaderCompile`。插件端到端测试仍按 Tier1 与其余用例分组。每个项目写入独立的 `项目名.矩阵序号.trx`。命令失败、缺少结果或实际执行数为零均阻止通过，失败时仍上传各组测试附件。
-
-   `Mda.Integration.Tests` 保持 `FullyQualifiedName!~Editor` 的核心与渲染组。在 `FullyQualifiedName~Editor` 范围内，工程与窗口组匹配 `EditorProject`、`EditorStartup`、`EditorWindow`、`EditorOutline`、`EditorCharacterAsset` 中任一片段，其余组排除这五个片段。新增编辑器用例按相同规则自动归组。
-
-   调整分组时，参考多轮 TRX 中各测试类的耗时和并发重叠，尽量整类移动。将准备、测试、上传时间分开，比较最晚完成时间和两组累计用时。同步更新工作流和 `scripts/check-ci-test-matrix.ps1`，逐项比对调整前后 TRX 的项目、同环境测试 ID、完整用例名（含参数）、次数、结果与跳过原因。
-5. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和 FSR／XeSS 两种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
-6. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
-
-### 5.2 发布 GitHub Release（`.github/workflows/release.yml`）
-
-支持推送 `v*` 标签自动触发或手动触发：云端完成双引擎与超分安装包编译及实装验证后，自动附带对应版本 FFmpeg 源码包、生成中英双语更新说明与 `SHA256SUMS.txt` 并发布到 GitHub Releases。
-
----
-
-## 6. 开源许可与第三方声明
-
-修改源码或分发构建产物前，请查阅仓库根目录下的许可与声明文件：
-
-- [LICENSE](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSE)（原创代码与文档采用标准 MPL-2.0，不附 Exhibit B；历史已发布版本维持 AGPL-3.0-only）
-- [LICENSING.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSING.md)（原创代码、文档与第三方组件的许可边界说明）
-- [THIRD_PARTY_NOTICES.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/THIRD_PARTY_NOTICES.md)（第三方组件许可与声明）
+核对 [LICENSE](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSE)、[LICENSING.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/LICENSING.md) 和 [THIRD_PARTY_NOTICES.md](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/THIRD_PARTY_NOTICES.md)。第三方组件保留各自条款。主线获授权改授的原创内容采用 MPL-2.0（不附 Exhibit B），历史预发行版沿用发布时的许可。

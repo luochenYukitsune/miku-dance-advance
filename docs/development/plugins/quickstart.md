@@ -4,17 +4,47 @@ title: 快速上手与打包
 
 # 快速上手、调试与 ZIP 打包
 
-这篇教程带你从零建立一个可编译、可打包并能直接拖进 MDA 运行的 API 3 插件。
+先用仓库里的 Hello 插件查看宿主版本。无需加载模型。跑通后，再用三个文件写自己的命令插件，再到[命令与菜单](ui-and-menus.md)把它挂到菜单。
 
----
+**先认版本。** 如果你安装了预发行版 **v0.7.1-dev**（`Mmd.Modern.App.exe`），请看[该版 API 2 手册](https://github.com/luochenYukitsune/miku-dance-advance/blob/fddc89f6e295bf2dc51ee08bc055114ba4e7b9a6/docs/development/plugins.md)。下文面向 Windows x64 的**主线源码版** `Mda.App.exe`。按[构建指南](../build.md)准备 .NET SDK 10.0.102（允许 latestPatch）、项目依赖和同版宿主。契约随源码构建，下面无需另找 SDK 下载包。
+
+## 先跑一次插件信息
+
+在仓库根目录打开 PowerShell。以下命令按仓库锁文件还原 Hello，发布到临时目录下的新文件夹，只将清单、入口 DLL 和依赖说明打进 ZIP。最后一行是包路径。保留 ZIP 以便回退。
+
+```powershell
+$name = 'Mda.HelloPlugin'
+$project = "examples/$name/$name.csproj"
+$properties = @()
+dotnet restore $project --locked-mode
+if ($LASTEXITCODE) { throw 'Restore failed' }
+$stage = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$publish = Join-Path $stage 'out'
+dotnet publish $project --no-restore -c Release -o $publish @properties
+if ($LASTEXITCODE) { throw 'Publish failed' }
+if (Test-Path -LiteralPath (Join-Path $publish 'Yukiori.Plugins.Contracts.dll')) {
+    throw 'Remove the private contract reference and publish again'
+}
+$files = @(
+    Join-Path $publish 'mda-plugin.json'
+    Join-Path $publish "$name.dll"
+    Join-Path $publish "$name.deps.json"
+)
+Get-Item -LiteralPath $files -ErrorAction Stop
+$zip = Join-Path $stage "$name.zip"
+Compress-Archive -LiteralPath $files -DestinationPath $zip -ErrorAction Stop
+$zip
+```
+
+1. 确认看到三个文件和新的 ZIP 路径。若还原报错，先用 `dotnet --version` 核对根目录选用的 SDK 和[构建前提](../build.md)，保留锁文件。若提示私有契约副本，检查下面的引用设置。修好后整段重跑，输出会换一个目录。
+2. 在主线编辑器打开 **插件 → 管理插件…**，也可以走 **帮助 → 插件**。点 **导入插件…** 选择这个 ZIP，或把它拖进插件窗口。导入会检查包并解压，插件代码还没有运行。
+3. 选 **示例插件**，核对来源和能力，再点 **启用**。在 **所选插件的命令** 里选 **插件信息**，点 **运行**。看到 `MDA 宿主版本` 和 `插件接口版本：3` 就走通了。点 **停用**，该命令应从列表撤下。已有相同 ID 时按第 5 节处理。
+
+这个用户插件只申请 `editor.commands`，默认在独立进程里运行。它仍有当前用户的文件和网络权限。只启用你信任的代码。加入菜单、面板或宿主交互能力后，启用流程会改变，见[菜单示例](ui-and-menus.md)。
 
 ## 1. 创建项目并配置共享契约
 
-新建你的插件项目目录（可参考仓库内已有示例 `examples/Mda.HelloPlugin/` 与 `examples/Mda.ShowcasePlugin/`），并在目录中建立插件 `.csproj`（下文以演示项目 `Example.HelloApi3.csproj` 为例，目标框架与宿主一致，当前为 `net10.0`；项目文件名保持与 `mda-plugin.json` 中 `entryAssembly` 同名，或显式设置 `<AssemblyName>Example.HelloApi3</AssemblyName>`），并引用仓库里的 `Yukiori.Plugins.Contracts`。如果你在仓库外部建立独立解决方案开发插件，请把下方 `<ProjectReference>` 的相对路径改为指向本机检出的 `Yukiori.Plugins.Contracts.csproj` 实际路径。
-
-**最重要的一条 `.csproj` 规则**：引用 `Yukiori.Plugins.Contracts` 时必须加上 `Private="false"`（或 `<ExcludeAssets>runtime</ExcludeAssets>`），并且开启 `<GenerateDependencyFile>true</GenerateDependencyFile>`。原因在于宿主和插件必须共享默认加载上下文里的同一份契约类型身份——确保输出目录与宿主共享契约版本。
-
-如果独立项目不想受仓库根目录 NuGet 锁文件检查约束，可以把 `<RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>` 一并加上：
+在仓库外新建空目录 `HelloApi3`。接下来把项目文件、清单和 C# 文件并排放在里面。先保存 `Example.HelloApi3.csproj`。第 4 节会传入同版宿主目录中 `Yukiori.Plugins.Contracts.dll` 的完整路径。
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
@@ -25,12 +55,13 @@ title: 快速上手与打包
     <Nullable>enable</Nullable>
     <Version>1.0.0</Version>
     <GenerateDependencyFile>true</GenerateDependencyFile>
-    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj"
-                      Private="false" />
+    <Reference Include="Yukiori.Plugins.Contracts">
+      <HintPath>$(ContractsPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
     <None Update="mda-plugin.json"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" />
@@ -38,11 +69,18 @@ title: 快速上手与打包
 </Project>
 ```
 
----
+`Private=false` 让插件使用宿主提供的契约类型，不随包再带一份 DLL。`GenerateDependencyFile` 生成建议随附的 `.deps.json`。最后的复制设置保证发布时带上清单。
+
+若对照[仓库中的 Hello 项目](https://github.com/luochenYukitsune/miku-dance-advance/blob/main/examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj)，它在 `examples/Mda.HelloPlugin/`，从那里向上两级才是仓库根，所以用下面的项目引用替代整个 `Reference`。仓外示例保持上面的写法。
+
+```xml
+<ProjectReference Include="../../src/Yukiori.Plugins.Contracts/Yukiori.Plugins.Contracts.csproj"
+                  Private="false" />
+```
 
 ## 2. 编写清单文件 `mda-plugin.json`
 
-在项目根目录新建 `mda-plugin.json`（务必保存为 **UTF-8 无 BOM**）。下面是最小可用命令插件的清单，注意 `apiVersion` 必须是 `3`，且必须提供 `capabilities`：
+用 UTF-8 无 BOM 保存下列文件。入口程序集名与项目里的 `AssemblyName` 对齐，入口类型写完整命名空间和类名。
 
 ```json
 {
@@ -58,7 +96,7 @@ title: 快速上手与打包
   "capabilities": [
     "editor.commands"
   ],
-  "author": "YourName",
+  "author": "Example",
   "description": "Demonstrates a minimal MDA API 3 command plugin.",
   "localizedNames": {
     "zh-CN": "示例工具",
@@ -68,22 +106,13 @@ title: 快速上手与打包
 }
 ```
 
-几点提醒：
-- `id` 必须以小写字母开头，只允许小写字母、数字、`.`、`_` 和 `-`。
-- 如果你的插件声明了 `providesStyles`，`capabilities` 数组里必须同时写上 `"rendering.styles"`，否则清单校验会直接报错。
-- 实际使用时用到的所有能力（比如 `workspace.read`、`editor.ui`）都要提前列进 `capabilities`，否则运行时向 `context.Services` 索取服务会被拒绝。
-
----
+- 插件 ID 长 1 至 128 个字符，首字符是小写英文字母，其余可用小写英文字母、数字、点、下划线和短横线。请为自己的包换一个独立 ID。
+- 主线使用清单格式 **1**、插件 API **3**、共享契约 **4.0.0**。保留 `apiVersion: 3`。API 1、2 插件会被拒绝。非画风 API 3 插件对共享契约的旧引用 `3.0.0.0` 有版本例外，仍需通过其他检查，不能推断所有第三方包都能用。
+- 只声明实际需要的能力。选择摘要不授予工作区访问权。读取工程快照需 `workspace.read`。若以后使用 `storage.project`，单次调用绑定文档，多次调用之间可能切档，`EditAsync` 也不保证存储操作一起回滚。详见[工作区与存储](workspace-and-storage.md)。
 
 ## 3. 实现 `IMdaPlugin` 与扩展点
 
-插件入口类必须是 `public`、非抽象，并且带有一个无参构造函数。核心生命周期只有三个方法：
-
-- `StartAsync(IPluginContext context, CancellationToken ct)`：插件被启用时调用。这里适合读取宿主服务（`context.Services`）、订阅事件以及调用 `context.RegisterExtension(...)` 登记扩展。
-- `StopAsync(CancellationToken ct)`：停用或关闭软件时由宿主调用，用来清理事件订阅和释放内部状态。宿主会同步撤回你在 `StartAsync` 登记的所有扩展。
-- `DisposeAsync()`：紧接在 `StopAsync` 之后调用，释放托管或非托管资源。
-
-下面是可以直接编译运行的完整示例（对照 `examples/Mda.HelloPlugin`）：
+保存为 `HelloApi3Plugin.cs`。入口类公开、非抽象，有公开无参构造函数。在 `StartAsync` 注册扩展。这里的命令 ID 为 `inspect-host`，中文界面显示 **查看宿主信息**。
 
 ```csharp
 using Yukiori.Plugins.Contracts;
@@ -103,7 +132,6 @@ public sealed class HelloApi3Plugin : IMdaPlugin
             throw new InvalidOperationException("Plugin is already started.");
 
         var command = new InspectCommand(context.Host, context.Log);
-        // registrationId 同样必须以小写字母开头，只包含 [a-z0-9._-]
         context.RegisterExtension(PluginCapabilities.EditorCommands, "inspect-host", command);
         _command = command;
 
@@ -133,7 +161,7 @@ public sealed class HelloApi3Plugin : IMdaPlugin
 
         public LocalizedText? Description { get; } = LocalizedText.From(
             "Show MDA version and current selection.",
-            zhCn: "显示当前 MDA 版本与选中的模型摘要。",
+            zhCn: "显示当前 MDA 版本与选中对象摘要。",
             en: "Show MDA version and current selection.",
             ja: "MDA バージョンと現在の選択状態を表示します。");
 
@@ -153,45 +181,61 @@ public sealed class HelloApi3Plugin : IMdaPlugin
 }
 ```
 
-关于日志要留个心眼：永远通过 `context.Log.Write(level, message, exception)` 记录诊断信息，**不要在插件静态字段里长期保存宿主传入的引用或异常对象**，也不要把异常对象直接挂进对外字符串外的大型缓存里，否则会导致 `PluginLoadContext` 在停用插件时无法被 GC 回收。
-
----
+停用时，宿主撤回扩展。用 `StopAsync` 停止任务、解除订阅，用 `DisposeAsync` 释放资源。不要在静态字段里留住宿主对象或异常，否则可能阻碍卸载。
 
 ## 4. 发布构建与 ZIP 打包规则
 
-执行发布命令：
+在仓外 `HelloApi3` 目录打开 PowerShell。确认 `dotnet --version` 仍选用匹配的 SDK。运行下面整段，提示时粘贴同版 **契约 DLL 的绝对路径**，不加引号。这个新项目没有仓库锁文件，首次还原和发布都传入同一路径。
 
 ```powershell
-dotnet publish -c Release -o ./publish-out
+$contracts = Read-Host 'Full path to Yukiori.Plugins.Contracts.dll (no quotes)'
+if (-not (Test-Path -LiteralPath $contracts -PathType Leaf)) { throw 'Missing contract DLL' }
+$name = 'Example.HelloApi3'
+$project = "$name.csproj"
+$properties = @("-p:ContractsPath=$contracts")
+dotnet restore $project @properties
+if ($LASTEXITCODE) { throw 'Restore failed' }
+$stage = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+$publish = Join-Path $stage 'out'
+dotnet publish $project --no-restore -c Release -o $publish @properties
+if ($LASTEXITCODE) { throw 'Publish failed' }
+if (Test-Path -LiteralPath (Join-Path $publish 'Yukiori.Plugins.Contracts.dll')) {
+    throw 'Remove the private contract reference and publish again'
+}
+$files = @(
+    Join-Path $publish 'mda-plugin.json'
+    Join-Path $publish "$name.dll"
+    Join-Path $publish "$name.deps.json"
+)
+Get-Item -LiteralPath $files -ErrorAction Stop
+$zip = Join-Path $stage "$name.zip"
+Compress-Archive -LiteralPath $files -DestinationPath $zip -ErrorAction Stop
+$zip
 ```
 
-先检查 `./publish-out` 目录内容：
-1. 必须包含 `mda-plugin.json`、入口 `.dll`（例如 `Example.HelloApi3.dll`）、`.deps.json` 以及你自己的第三方依赖。
-2. **绝对不能**包含 `Yukiori.Plugins.Contracts.dll`。如果目录里出现了它，回头检查 `.csproj` 是否漏掉了 `Private="false"`。
+核对 `Example.HelloApi3.dll`、`Example.HelloApi3.deps.json` 和 `mda-plugin.json`。还原成功后，发布仍可能报 `CS0246`，提示找不到 `Yukiori` 或 `IMdaPlugin`。检查两条命令是否都传了 `ContractsPath`，路径是否指向 4.0.0 的契约 DLL，再从头执行这一段。
 
-确认干净后打包成 `.zip`：
-
-- **允许的目录结构**：把 `mda-plugin.json` 和文件直接放在 ZIP 根目录，或者用**唯一一个**顶层文件夹包住全部文件。不要在顶层文件夹外面再混放额外文件（如说明文档）。
-- **安全与体积限制**：压缩包内最多 `2048` 个条目；单个文件解压后不超过 `64 MiB`；全部解压总体积不超过 `512 MiB`；`mda-plugin.json` 不超过 `64 KiB`。
+- 以上三件适用于这里的两个小示例。其他插件还需带齐自己的依赖和资源。建议附上 `.deps.json`，宿主不会仅凭缺少该文件判定所有包无效。
+- 将清单放在 ZIP 根目录，或把所有内容放在唯一顶层目录下，外面不要夹带其他文件。最多 2048 项，单项解压后不超过 64 MiB，合计不超过 512 MiB，清单不超过 64 KiB。
 
 ### 发布官方三个示例试试手
 
-在仓库根目录运行下面任意一条发布命令，把生成的 `./pub-*` 目录内容压缩成 `.zip`（保留 `mda-plugin.json` 在压缩包根目录或唯一顶层目录内），再拖进 MDA 的“帮助 → 插件”窗口就能导入试用：
+先用开头的命令发布 Hello。要看画风或多能力示例，在**仓库根目录**将第一行的 `Mda.HelloPlugin` 分别换成下表的项目名，每次完整重跑首段。先核对各自的清单和发布目录，再决定是否启用。这两个示例都需要进程内授权。
 
-```powershell
-dotnet publish examples/Mda.HelloPlugin/Mda.HelloPlugin.csproj -c Release -o ./pub-hello
-dotnet publish examples/Mda.CustomStylePlugin/Mda.CustomStylePlugin.csproj -c Release -o ./pub-style
-dotnet publish examples/Mda.ShowcasePlugin/Mda.ShowcasePlugin.csproj -c Release -o ./pub-showcase
-```
-
----
+| 项目名 | 预期入口 DLL | 用途 |
+|---|---|---|
+| `Mda.HelloPlugin` | `Mda.HelloPlugin.dll` | 只读宿主版本 |
+| `Mda.CustomStylePlugin` | `Mda.CustomStylePlugin.dll` | 水墨赛璐璐示例，着色器作为资源嵌入 |
+| `Mda.ShowcasePlugin` | `Mda.ShowcasePlugin.dll` | API 3 全域能力展示，勿照搬整份权限清单 |
 
 ## 5. 导入、启用与调试循环
 
-1. 打开 MDA 后进入 **帮助 → 插件**，把打好的 `.zip` 拖进窗口（或点“导入插件…”选择）。导入过程校验清单及程序集元数据并解包到个人目录 `Plugins-v3/packages/<plugin-id>/`，此时不会运行任何插件代码。
-2. 如果本地已经安装过相同 `id` 的插件，导入会被拒绝，避免误覆盖正在使用的版本。调试迭代时，在插件管理窗口先停用旧插件，删除 `Plugins-v3/packages/<plugin-id>/` 目录再点“重新扫描”或重新导入新包。
-3. 勾选或点击“启用”后，`StartAsync` 立即执行；右侧检查面板会显示该插件的说明、能力徽章和命令列表。如果启用失败，下方详情框会显示完整异常摘要，也能到个人目录 `Logs/` 查看详细日志。
+按开头的操作导入 `Example.HelloApi3.zip`。选 **示例工具 → 启用**，运行 **查看宿主信息**，应看到版本、API 3、当前帧和选中对象，无选中对象时显示“无”。
+
+- **导入失败**时先读窗口反馈，核对清单层级、版本、入口名称和依赖。同 ID 包不会直接覆盖。保留失败包，以便和上一次可用包比较。
+- **需要换包**时先停用，再点 **打开目录** 找到安装位置，备份旧包并关闭宿主。将个人数据目录下 `Plugins-v3/packages/<插件 ID>/` 的旧包整体移到扫描范围外。重启后导入新 ZIP，核对来源再启用。要回退，同样移出新包，重导旧 ZIP。**重新扫描**会保留未变的活动插件。要替换某个正在运行的包，先停用该包和依赖它的插件。
+- **看到“允许在编辑器中运行？”** 时，核对包和全部依赖，只有信任它们才点 **信任并启用**。拒绝后插件保持未启用。批准与安装位置、包内容、插件 ID、执行方式和 API 有关。换包后不能沿用旧包的批准。
 
 ### 调试画风或后处理插件的小技巧
 
-如果你写的是渲染插件，不用每次改几行 HLSL 就手工压缩打包。开发期可以先在测试或个人 `Plugins-v3/packages/<plugin-id>/` 目录放置编译输出（需先在编辑器里停用插件再覆盖 DLL，然后点“重新扫描”并启用），或者直接参考 `tests/Mda.Plugins.E2E.Tests` 里的无头加载与 D3D12 离屏渲染测试写法，把核心验证自动化。
+清单的 `providesStyles` 非空时要声明 `rendering.styles`。旧 Modern V1 画风会在加载前被拒绝。将画风实现迁到 `IModernV2RenderingStyleDefinition`，核对依赖，用契约 4 重新编译。先排除包与入口错误，再单独验证渲染效果。命令能运行不代表画风可用。参见[迁移与排错](migration-and-troubleshooting.md)、[插件总览](../plugins.md)。
