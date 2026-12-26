@@ -294,10 +294,22 @@ public sealed partial class PmaProjectStoreTests
         Assert.Equal("Before", Assert.Single(missing.Authors));
     }
 
-    [Fact]
-    public void ShareLiveEditsInvalidatePriorReviewAndBindTheActualPortableVersion()
+    private SceneProjectSession PmdFixture(out PmxModel model, out Guid first)
     {
-        using var project = Fixture(out var model, out var first);
+        string path = WritePmd("source.pmd", out model);
+        var composition = new SceneCompositionEditor();
+        first = composition.Add("legacy", path, ModelRole.Character, Rest(model)).Id;
+        var asset = SceneMotionAsset.FromMotion(new() { BoneKeyframes = [new() { BoneName = "root", Frame = 10 }] });
+        return new(composition, new(), [new(first, model, asset.Motion, PhysicsEnabled: false, Asset: asset)],
+            new NoPhysics(), cancellationToken: Token);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShareLiveEditsInvalidatePriorReviewAndBindTheActualPortableVersion(bool pmd)
+    {
+        using var project = pmd ? PmdFixture(out var model, out var first) : Fixture(out model, out first);
         string source = Assert.Single(project.Objects).SourcePath;
         Guid second = default;
         project.Edit(edit =>
@@ -326,6 +338,12 @@ public sealed partial class PmaProjectStoreTests
         string both = Path.Combine(directory, "both.pma");
         PmaSharePackageExporter.SaveSharePackage(both, project, review, [], cancellationToken: Token);
         Check(both);
+        string motionless = Path.Combine(directory, "motionless.pma");
+        string motion = "sha256:" + project.CaptureAuthoredContent().Motions[0].Asset!.Sha256;
+        PmaSharePackageExporter.SaveSharePackage(motionless, project, review, [motion], cancellationToken: Token);
+        Check(motionless);
+        using (var withoutMotion = Reopen(motionless))
+            Assert.Empty(withoutMotion.Session.CaptureAuthoredContent().Motions);
         string single = Path.Combine(directory, "one.pma");
         PmaSharePackageExporter.SaveSharePackage(single, project, review, [changed], cancellationToken: Token);
         using var kept = Reopen(single);

@@ -403,7 +403,8 @@ public partial class EditorWindow
         if (answer == 0 || shell.Workspace.DocumentId != document) return false;
         if (answer == 1) return true;
         await SaveProjectAsync(false);
-        if (shell.Workspace.DocumentId != document || shell.Workspace.IsDirty || shell.SceneInspector.HasLightDraft)
+        if (shell.Workspace.DocumentId != document || shell.Workspace.IsDirty
+            || shell.SceneInspector.HasLightDraft || shell.SceneInspector.HasAnySelfShadowDraft)
             return false;
         if (shell.Workspace.ProjectPath is { } saved) onSaved?.Invoke(saved);
         return true;
@@ -414,7 +415,7 @@ public partial class EditorWindow
         if (_closingConfirmed || _shell is null) return;
         if (_shell.IsBusy || IsFileDropInProgress) { args.Cancel = true; _shell.OperationStatus = EditorLocalization.Text("操作进行中，请先取消或等待完成。"); return; }
         if (!CommitPendingInlineLighting()) { args.Cancel = true; return; }
-        if (!_shell.Workspace.IsDirty && !_shell.SceneInspector.HasCameraDraft && !_shell.SceneInspector.HasLightDraft && !_shell.SceneInspector.HasSelfShadowDraft && !EditorNumericUpDown.HasInvalidInputs(this)
+        if (!_shell.Workspace.IsDirty && !_shell.SceneInspector.HasCameraDraft && !_shell.SceneInspector.HasLightDraft && !_shell.SceneInspector.HasAnySelfShadowDraft && !EditorNumericUpDown.HasInvalidInputs(this)
             && recoveryOwners.Count == 0 && reviewedRecoverySessions.Count == 0 && !_shell.HasAudioPlaybackOwner && Plugins is null) return;
         args.Cancel = true;
         if (_closingPrompt) return;

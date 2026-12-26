@@ -287,8 +287,8 @@ public static class PmaSharePackageExporter
         }).ToArray();
     }
 
-    // Inspection detects a live edit for PMX sources only. A bound PMD is always stored as the
-    // PMX converted from its binding, so that file identifies its credit when the package reopens.
+    // Even an unedited bound PMD reopens as a converted PMX. Edited versions
+    // already have their own portable key from inspection.
     private static string? StoredEdit(EditableSceneObject item, ModelCredit model, PmxModel? bound, CancellationToken token)
     {
         if (model.LiveEdit is not null || bound is null

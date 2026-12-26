@@ -529,6 +529,179 @@ public sealed class Issue156ProjectDataIntegrityTests : IAsyncDisposable
         return true;
     }, Token);
 
+    [Fact]
+    public async Task CancelHeaderAfterShadowRegistrationUndoOnAnotherFrameRestoresOnlyOriginalDraft()
+        => await session.Dispatch(async () =>
+    {
+        string dir = CreateTempDir("shadow-undo");
+        var shell = new EditorShellViewModel();
+        shell.Workspace.PackageCacheDirectory = Path.Combine(dir, "cache");
+        var window = new EditorWindow(false, new EditorPreferences { RecoveryDirectory = Path.Combine(dir, "recovery") })
+            { DataContext = shell };
+        SuspendViewport(window);
+        try
+        {
+            void Add(string name)
+            {
+                var model = CreateSimpleModel(name);
+                string path = Path.Combine(dir, name + ".pmx");
+                File.WriteAllBytes(path, PmxWriter.ToBytes(model));
+                var id = shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path), ModelRole.Character);
+                shell.RefreshWorkspace(id);
+            }
+
+            Add("short");
+            string target = Path.Combine(dir, "project.pma");
+            shell.Workspace.Save(target, Token);
+            var saved = File.ReadAllBytes(target);
+            Add("UnencodableLongNameForShadowUndo");
+            Assert.Single(shell.Workspace.GetMotionHeaderRequirements());
+            window.Show();
+            shell.CurrentFrame = 10;
+            var shadow = new VmdSelfShadowPose(2, .015f);
+            shell.SceneInspector.SetSelfShadowDraft(shadow);
+            var save = window.SaveProjectAsync(saveAs: false);
+            var choice = await WaitForOwnedWindowAsync(window);
+            Assert.NotNull(choice);
+            choice.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, EditorLocalization.Text("登记后继续")))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var header = await WaitForOwnedWindowAsync(window);
+            Assert.NotNull(header);
+            Assert.NotEmpty(header.GetVisualDescendants().OfType<TextBox>());
+            header.Close();
+            await save.WaitAsync(TimeSpan.FromSeconds(15), Token);
+            Assert.Equal(saved, File.ReadAllBytes(target));
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(10u, Assert.Single(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!.Motion.SelfShadowKeyframes).Frame);
+
+            shell.CurrentFrame = 20;
+            var later = new VmdSelfShadowPose(1, .03f);
+            shell.SceneInspector.SetSelfShadowDraft(later);
+            Assert.True(shell.Workspace.Undo());
+            Assert.Empty(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion?.Motion.SelfShadowKeyframes ?? []);
+            Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(later, shell.SceneInspector.SelfShadowPose);
+            shell.CurrentFrame = 10;
+            Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(shadow, shell.SceneInspector.SelfShadowPose);
+            shell.CurrentFrame = 20;
+            Assert.True(shell.Workspace.Redo());
+            shell.CurrentFrame = 10;
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            Assert.Equal(10u, Assert.Single(shell.Workspace.Session!.CaptureAuthoredContent().SceneMotion!.Motion.SelfShadowKeyframes).Frame);
+            shell.CurrentFrame = 20;
+            Assert.True(shell.Workspace.Undo());
+            Assert.True(shell.Workspace.Redo());
+            shell.CurrentFrame = 10;
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            shell.CurrentFrame = 20;
+            Assert.True(shell.Workspace.Undo());
+            shell.Workspace.New();
+            shell.RefreshWorkspace();
+            shell.CurrentFrame = 10;
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+        }
+        finally { CleanupWindow(window, shell, dir); }
+        return true;
+    }, Token);
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    [InlineData(false, -1)]
+    public async Task DeferredShadowBeforeRevisitRequiresDecision(bool localDraft, int choice)
+        => await session.Dispatch(async () =>
+    {
+        string dir = CreateTempDir("pending-shadow");
+        var shell = new EditorShellViewModel();
+        var workspace = shell.Workspace;
+        workspace.PackageCacheDirectory = Path.Combine(dir, "cache");
+        var window = new EditorWindow(false, new EditorPreferences { RecoveryDirectory = Path.Combine(dir, "recovery") })
+            { DataContext = shell };
+        SuspendViewport(window);
+        try
+        {
+            var model = CreateSimpleModel("actor");
+            string path = Path.Combine(dir, "actor.pmx");
+            File.WriteAllBytes(path, PmxWriter.ToBytes(model));
+            var id = workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(model, path), ModelRole.Character);
+            shell.RefreshWorkspace(id);
+            string saved = Path.Combine(dir, "saved.pma");
+            workspace.Save(saved, Token);
+            var original = File.ReadAllBytes(saved);
+            window.Show();
+            void Answer(int index)
+            {
+                var dialog = Assert.Single(window.OwnedWindows, w => w.IsVisible);
+                Assert.Equal(EditorLocalization.Text("未登记姿态"), dialog.Title);
+                dialog.Close(index);
+            }
+            shell.CurrentFrame = 10;
+            var shadow = new VmdSelfShadowPose(2, .015f);
+            shell.SceneInspector.SetSelfShadowDraft(shadow);
+            var registration = window.CheckPoseDraftsAsync(includeSelfShadowDraft: true);
+            Answer(2);
+            Assert.True(await registration.WaitAsync(Token));
+            shell.CurrentFrame = 20;
+            Assert.True(workspace.Undo());
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            if (localDraft) shell.SceneInspector.SetSelfShadowDraft(new(1, .03f));
+
+            if (choice == -1)
+            {
+                window.Close();
+                Answer(0);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                Assert.True(window.IsVisible);
+            }
+            else
+            {
+                var save = window.SaveProjectAsync(false);
+                if (!window.OwnedWindows.Any()) await save.WaitAsync(Token);
+                Answer(choice);
+                await save.WaitAsync(Token);
+            }
+            if (choice <= 0)
+            {
+                Assert.Equal(original, File.ReadAllBytes(saved));
+                shell.CurrentFrame = 10;
+                Assert.True(shell.SceneInspector.HasSelfShadowDraft);
+                Assert.Equal(shadow, shell.SceneInspector.SelfShadowPose);
+                shell.CurrentFrame = 20;
+                var discard = window.CheckPoseDraftsAsync(includeSelfShadowDraft: true);
+                Answer(1);
+                Assert.True(await discard.WaitAsync(Token));
+                shell.CurrentFrame = 10;
+                Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+                return true;
+            }
+
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            shell.CurrentFrame = 10;
+            Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            using var reopened = new EditorProjectWorkspace { PackageCacheDirectory = Path.Combine(dir, "fresh") };
+            reopened.Open(saved, Token);
+            var keys = reopened.Session!.CaptureAuthoredContent().SceneMotion?.Motion.SelfShadowKeyframes ?? [];
+            if (choice == 1) Assert.Empty(keys);
+            else
+            {
+                Assert.Equal(localDraft ? 2 : 1, keys.Count);
+                Assert.Equal((10u, (byte)2, .015f), (keys[0].Frame, keys[0].Mode, keys[0].Distance));
+                if (localDraft) Assert.Equal((20u, (byte)1, .03f), (keys[1].Frame, keys[1].Mode, keys[1].Distance));
+                shell.CurrentFrame = 30;
+                Assert.True(workspace.Undo());
+                Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+                Assert.True(workspace.Redo());
+                shell.CurrentFrame = 10;
+                Assert.False(shell.SceneInspector.HasSelfShadowDraft);
+            }
+            return true;
+        }
+        finally { CleanupWindow(window, shell, dir); }
+    }, Token);
+
     // Item 6: Classic dialogs cancel consistently on Esc, window close, and clicking Cancel.
     [Theory]
     [InlineData("esc")]
