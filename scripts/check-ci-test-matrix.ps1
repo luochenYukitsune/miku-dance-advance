@@ -91,25 +91,26 @@ foreach ($rawLine in $workflowLines) {
         $inMatrixInclude = $true
         continue
     }
-    if ($inMatrixInclude -and $line -match '^    [A-Za-z0-9_-]+:\s*(?:#.*)?$') {
+    if ($inMatrixInclude -and $line -match '^    [A-Za-z0-9_-]+:') {
         Flush-MatrixEntry
         $inMatrixInclude = $false
         continue
     }
-    if ($inMatrixInclude) {
-        if ($line -match '^          -\s*([A-Za-z0-9_-]+):\s*(.+?)\s*$') {
-            Flush-MatrixEntry
-            $currentEntry = @{ Name = ''; Projects = @(); Filter = '' }
-            $key = $Matches[1]; $val = Parse-YamlScalar $Matches[2]
-            if ($key -eq 'name') { $currentEntry.Name = $val }
-            elseif ($key -eq 'projects') { $currentEntry.Projects = @($val.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) }
-            elseif ($key -eq 'filter') { $currentEntry.Filter = $val }
-        } elseif ($null -ne $currentEntry -and $line -match '^            ([A-Za-z0-9_-]+):\s*(.+?)\s*$') {
-            $key = $Matches[1]; $val = Parse-YamlScalar $Matches[2]
-            if ($key -eq 'name') { $currentEntry.Name = $val }
-            elseif ($key -eq 'projects') { $currentEntry.Projects = @($val.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) }
-            elseif ($key -eq 'filter') { $currentEntry.Filter = $val }
-        }
+    if (-not $inMatrixInclude) { continue }
+
+    if ($line -cmatch '^          -\s*([a-z]+):\s*(.+?)\s*$') {
+        Flush-MatrixEntry
+        $currentEntry = @{ Name = ''; Projects = @(); Filter = ''; Required = $false }
+    } elseif ($null -eq $currentEntry -or $line -cnotmatch '^            ([a-z]+):\s*(.+?)\s*$') {
+        throw "Unsupported test matrix entry: $line"
+    }
+    $key = $Matches[1]; $value = $Matches[2]
+    switch -CaseSensitive ($key) {
+        'name'     { $currentEntry.Name = Parse-YamlScalar $value }
+        'projects' { $currentEntry.Projects = @((Parse-YamlScalar $value).Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) }
+        'filter'   { $currentEntry.Filter = Parse-YamlScalar $value }
+        'required' { $currentEntry.Required = $value -cmatch '^true(?:\s+#.*)?$' }
+        default    { throw "Unexpected test matrix key: $key" }
     }
 }
 Flush-MatrixEntry
@@ -119,7 +120,6 @@ if ($matrixEntries.Count -eq 0) {
 }
 
 $errors = [System.Collections.Generic.List[string]]::new()
-$matrixSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $matrixNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $entriesByProject = @{}
 
@@ -127,8 +127,10 @@ foreach ($entry in $matrixEntries) {
     if ([string]::IsNullOrWhiteSpace($entry.Name) -or -not $matrixNames.Add($entry.Name)) {
         $errors.Add("Duplicate or empty matrix entry name: '$($entry.Name)'")
     }
+    if (-not $entry.Required -or $entry.Projects.Count -eq 0) {
+        $errors.Add("Matrix entry '$($entry.Name)' must be required and contain at least one project")
+    }
     foreach ($project in $entry.Projects) {
-        [void]$matrixSet.Add($project)
         if (-not $entriesByProject.ContainsKey($project)) {
             $entriesByProject[$project] = [System.Collections.Generic.List[object]]::new()
         }
@@ -142,30 +144,41 @@ foreach ($entry in $matrixEntries) {
     }
 }
 
-foreach ($pair in $entriesByProject.GetEnumerator()) {
-    $list = $pair.Value
-    if ($list.Count -le 1) { continue }
-    if ($list.Count -ne 2 -or $list[0].Projects.Count -ne 1 -or $list[1].Projects.Count -ne 1) {
-        $errors.Add("Project '$($pair.Key)' appears $($list.Count) times without a valid 2-way single-project shard pair")
-        continue
-    }
-    $f0 = $list[0].Filter
-    $f1 = $list[1].Filter
-    if (-not (($f0 -match '^(.*)&FullyQualifiedName~([^&]+)$' -and $f1 -match '^(.*)&FullyQualifiedName!~([^&]+)$') -or
-              ($f1 -match '^(.*)&FullyQualifiedName~([^&]+)$' -and $f0 -match '^(.*)&FullyQualifiedName!~([^&]+)$'))) {
-        $errors.Add("Sharded project '$($pair.Key)' filters are not complementary FullyQualifiedName~ / !~ pairs: '$f0' vs '$f1'")
-        continue
-    }
-    if ($f0 -match '^(.*)&FullyQualifiedName~([^&]+)$') { $b0 = $Matches[1]; $t0 = $Matches[2] } else { $f0 -match '^(.*)&FullyQualifiedName!~([^&]+)$' | Out-Null; $b0 = $Matches[1]; $t0 = $Matches[2] }
-    if ($f1 -match '^(.*)&FullyQualifiedName~([^&]+)$') { $b1 = $Matches[1]; $t1 = $Matches[2] } else { $f1 -match '^(.*)&FullyQualifiedName!~([^&]+)$' | Out-Null; $b1 = $Matches[1]; $t1 = $Matches[2] }
-    if ($b0 -ne $b1 -or $t0 -ne $t1) {
-        $errors.Add("Sharded project '$($pair.Key)' base filter or token mismatch: '$f0' vs '$f1'")
-    }
+# Check the complete partition, including missing shards. The editor remainder
+# negates every term of the union, always inside the original Editor filter.
+$integration = 'Category!=Gpu&Category!=SlowShaderCompile'
+$editor = "$integration&FullyQualifiedName~Editor"
+$groups = 'EditorProject', 'EditorStartup', 'EditorWindow', 'EditorOutline', 'EditorCharacterAsset'
+$include = ($groups | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
+$exclude = ($groups | ForEach-Object { "FullyQualifiedName!~$_" }) -join '&'
+$shards = @{
+    'Mda.Integration.Tests' = @(
+        "$integration&FullyQualifiedName!~Editor"
+        "$editor&($include)"
+        "$editor&$exclude"
+    )
+    'Mda.Plugins.E2E.Tests' = @(
+        'Category!=Gpu&FullyQualifiedName~Mda.Plugins.E2E.Tests.Tier1.'
+        'Category!=Gpu&FullyQualifiedName!~Mda.Plugins.E2E.Tests.Tier1.'
+    )
 }
 
 foreach ($testProject in ($slnxTestProjects | Sort-Object)) {
-    if (-not $matrixSet.Contains($testProject)) {
+    if (-not $entriesByProject.ContainsKey($testProject)) {
         $errors.Add("Test project '$testProject' ($($slnxProjectPaths[$testProject])) is missing from .github/workflows/build.yml test matrix")
+        continue
+    }
+    $entries = $entriesByProject[$testProject]
+    $expected = @('Category!=Gpu')
+    if ($shards.ContainsKey($testProject)) {
+        $expected = $shards[$testProject]
+        if ($entries | Where-Object { $_.Projects.Count -ne 1 }) {
+            $errors.Add("Each shard of '$testProject' must run as a single-project job")
+        }
+    }
+    foreach ($difference in (Compare-Object $expected @($entries.Filter) -CaseSensitive)) {
+        $kind = if ($difference.SideIndicator -eq '<=') { 'Missing' } else { 'Unexpected or duplicate' }
+        $errors.Add("$kind filter for '$testProject': $($difference.InputObject)")
     }
 }
 
@@ -176,4 +189,4 @@ if ($errors.Count -gt 0) {
     exit 1
 }
 
-Write-Output ("CI test matrix check passed: {0} test projects covered ({1})." -f $matrixSet.Count, (($matrixSet | Sort-Object) -join ', '))
+Write-Output ("CI test matrix check passed: {0} test projects covered ({1})." -f $slnxTestProjects.Count, (($slnxTestProjects | Sort-Object) -join ', '))

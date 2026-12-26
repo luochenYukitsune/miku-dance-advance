@@ -50,6 +50,8 @@ MDA 面向 Windows x64 平台开发，托管部分使用 C# / .NET 10 与 Avalon
 
 首次 `restore` 需要联网访问 NuGet。`scripts/dotnet.ps1` 会把包缓存、临时目录和编译输出统一放在仓库上一级的 `../.dev-cache/modern-dotnet/` 下（默认 NuGet 包缓存位于 `../.dev-cache/modern-dotnet/packages`，自定义 `ModernCacheRoot` 时位于 `<ModernCacheRoot>/packages`），主程序输出路径为 `../.dev-cache/modern-dotnet/bin/Mda.App/Release/net10.0/`。构建或自包含发布 `Mda.App` 时，会自动编译三套官方随附画风插件并暂存到输出目录的 `plugins/<plugin-id>/`（仅含 `mda-plugin.json`、插件 `.dll` 与 `.deps.json`，不附带重复的 `Yukiori.Plugins.Contracts.dll`）。
 
+在干净的 `Yukiori.slnx` 构建中，编辑器和集成测试可直接暂存本次生成的 Classic 宿主 DLL、依赖清单和渲染 DLL。MSBuild 先构建宿主，再核对项目实例返回的文件摘要。已有旧产物、无法确认配置或文件不符时，各自回到独立目录编译。单独构建项目和发布也保留独立路径。要验证冷构建与旧文件回退，可在仓库根用 PowerShell 7 运行 `./scripts/test-classic-host.ps1 -CacheRoot <新的绝对缓存目录>`。
+
 三个官方 API 3 示例插件可单独发布打包：
 
 ```powershell
@@ -133,9 +135,14 @@ python scripts/build-bullet-soft.py --compiler <path-to-zig>/zig.exe --output ..
 
 1. **文案与清单检查**（Linux）：运行 `scripts/check-localization.py` 检查三语文案键、占位符与界面引用一致，验证 `tools/*/manifest.json` 格式并扫描潜在凭据文本。
 2. **编译与一致性校验**（Windows）：运行 `scripts/check-ci-test-matrix.ps1` 校验 CI 测试矩阵覆盖所有测试项目，执行只读的 `scripts/update-source-index.ps1 -Check` 验证 `src/SOURCE_INDEX.json` 无漂移，编译 Bullet 刚体／软体与 MikkTSpace，拉取 DXC，并按 `--locked-mode` 还原与编译整个 `Yukiori.slnx`。
-3. **非 GPU 测试门禁**（Windows）：分组并行运行测试（含格式·插件、应用与物理、输出与编码、传统引擎兼容、编辑器与渲染，以及 `Mda.Plugins.E2E.Tests` API 3 端到端等非 GPU 用例），作为必过门禁。由于托管运行器没有硬件显卡，`Category=Gpu` 用例不在此阶段运行；`Mda.Integration.Tests` 同时通过 `Category!=Gpu&Category!=SlowShaderCompile` 跳过耗时的多宏组合着色器编译测试。
-4. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和 FSR／XeSS 两种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
-5. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
+3. **SDK 仓外契约验证**（Windows）：文案与清单检查通过后，与解决方案编译并行。此任务自行检验或编译 Bullet。NuGet 缓存未精确命中时，先运行 `dotnet restore Yukiori.slnx --locked-mode` 补齐离线包源。SDK 从当前检出和锁定包源构建，使用独立目录验证 CPU、Bepu、Bullet、插件、随包通知与模拟闭源游戏部署，无需下载 `build-output`。
+4. **非 GPU 测试门禁**（Windows）：编译成功后运行九组必过测试。所有组排除 `Category=Gpu`，集成测试沿用 `Category!=SlowShaderCompile`。插件端到端测试仍按 Tier1 与其余用例分组。每个项目写入独立的 `项目名.矩阵序号.trx`。命令失败、缺少结果或实际执行数为零均阻止通过，失败时仍上传各组测试附件。
+
+   `Mda.Integration.Tests` 保持 `FullyQualifiedName!~Editor` 的核心与渲染组。在 `FullyQualifiedName~Editor` 范围内，工程与窗口组匹配 `EditorProject`、`EditorStartup`、`EditorWindow`、`EditorOutline`、`EditorCharacterAsset` 中任一片段，其余组排除这五个片段。新增编辑器用例按相同规则自动归组。
+
+   调整分组时，参考多轮 TRX 中各测试类的耗时和并发重叠，尽量整类移动。将准备、测试、上传时间分开，比较最晚完成时间和两组累计用时。同步更新工作流和 `scripts/check-ci-test-matrix.ps1`，逐项比对调整前后 TRX 的项目、同环境测试 ID、完整用例名（含参数）、次数、结果与跳过原因。
+5. **Windows 构建包与安装验证**：完整打包双引擎、FFmpeg、DXC 和 FSR／XeSS 两种超分，校验原生库可移植性并编译 Inno Setup 安装包，随后通过 `scripts/ci-check-installer-associations.ps1` 实装验证安装向导与文件关联逻辑。
+6. **手动发版与真机 GPU 验收**（可选）：手动触发时勾选 `publish_release` 可发布双引擎安装包；勾选 `run_gpu` 则在带 `gpu` 标签的自托管机器上执行真机渲染验收。
 
 ### 5.2 发布 GitHub Release（`.github/workflows/release.yml`）
 
