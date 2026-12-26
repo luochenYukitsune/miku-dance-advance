@@ -25,7 +25,7 @@ Windows x64 用户在 [v0.7.1-dev 预发行页](https://github.com/luochenYukits
 
 <a id="一眼分清-yukiori两种驱动与-mda"></a>
 
-## 如果你使用主线源码
+<h2 id="sec-0">如果你使用主线源码</h2>
 
 本站以下内容对应[主线源码](https://github.com/luochenYukitsune/miku-dance-advance)，当前没有对应的正式发行版。要运行编辑器，先按[构建指南](development/build.md)准备 Windows x64 环境、.NET SDK 和原生组件。
 
@@ -46,7 +46,7 @@ MDA 负责时间轴、工程和撤销。在自己的应用里，你可以[收到
 
 `.pma` 选现代渲染引擎（D3D12），`.pmc` 选传统渲染引擎（D3D9）。选错时先保存手头工作，重启后重新选择。遇到缺少贴图、旧式特效、工程升级或分享问题，查[用户指南](guide/index.md)。
 
-### 让编辑器执行任务
+<h3 id="sec-3">让编辑器执行任务</h3>
 
 - 在 C# 程序中调用工程命令，先跑通[无界面批处理](development/command-batch.md)。需要通过 MCP 调用时，再看[命令宿主接入](development/mcp-command-host.md)。
 - 给 MDA 增加功能，从[插件开发](development/plugins.md)和[打包第一个插件](development/plugins/quickstart.md)开始。主线使用清单 API 3 与 `Yukiori.Plugins.Contracts` 4.0.0。安装版插件请先看[迁移与排错](development/plugins/migration-and-troubleshooting.md)。
