@@ -94,6 +94,10 @@ public sealed record PmxCharacterExportOptions
     /// <summary>Allows replacing an existing non-protected destination file. Protected sources remain blocked.</summary>
     public bool AllowOverwriteExistingOutput { get; init; }
 
+    /// <summary>Keep texture indices but blank unused slots and exclude them from diagnostics and copying.
+    /// The default retains and checks the complete texture table.</summary>
+    public bool MaterialTexturesOnly { get; init; }
+
     /// <summary>Copies resolved existing dependency textures into the output directory preserving relative paths.</summary>
     public bool CopyDependencies { get; init; }
 
@@ -136,7 +140,30 @@ public static class PmxCharacterAssetExporter
 {
     private const int HashBufferSize = 64 * 1024;
 
-    public static PmxTextureDependencyReport InspectDependencies(PmxModel model, string? sourceModelDirectory)
+    /// <summary>Prepare a PMX for sharing. Transform only material-bound paths, leaving other slots
+    /// empty and all indices unchanged. The returned view shares non-texture sections with the input.</summary>
+    public static PmxModel RemapMaterialTextures(PmxModel model, Func<string, string> map)
+    {
+        ArgumentNullException.ThrowIfNull(map);
+        return RemapMaterialTextures(model, MaterialUsage(model), map);
+    }
+
+    private static PmxModel RemapMaterialTextures(PmxModel model, PmxTextureSlotUsage[] usage, Func<string, string> map)
+    {
+        var textures = model.Textures.Select((name, index) =>
+            usage[index] == PmxTextureSlotUsage.None ? string.Empty : map(name)).ToArray();
+        return new PmxModel
+        {
+            Header = model.Header, Name = model.Name, EnglishName = model.EnglishName,
+            Comment = model.Comment, EnglishComment = model.EnglishComment,
+            Vertices = model.Vertices, Faces = model.Faces, Textures = textures,
+            Materials = model.Materials, Bones = model.Bones, Morphs = model.Morphs,
+            DisplayFrames = model.DisplayFrames, RigidBodies = model.RigidBodies,
+            Joints = model.Joints, SoftBodies = model.SoftBodies,
+        };
+    }
+
+    private static PmxTextureSlotUsage[] MaterialUsage(PmxModel model)
     {
         ArgumentNullException.ThrowIfNull(model);
         if (model.Textures is null)
@@ -151,24 +178,37 @@ public static class PmxCharacterAssetExporter
                 ?? throw new ArgumentException($"materials[{i}] cannot be null.", nameof(model));
 
             MarkUsage(usageByIndex, material.TextureIndex, PmxTextureSlotUsage.Diffuse);
-            MarkUsage(usageByIndex, material.SphereTextureIndex, PmxTextureSlotUsage.Sphere);
+            if (material.SphereMode != PmxSphereMode.None)
+                MarkUsage(usageByIndex, material.SphereTextureIndex, PmxTextureSlotUsage.Sphere);
             if (material.ToonMode == PmxToonMode.Separate)
                 MarkUsage(usageByIndex, material.ToonTextureIndex, PmxTextureSlotUsage.SeparateToon);
         }
 
+        return usageByIndex;
+    }
+
+    public static PmxTextureDependencyReport InspectDependencies(PmxModel model, string? sourceModelDirectory)
+        => InspectDependencies(model, sourceModelDirectory, MaterialUsage(model), materialTexturesOnly: false);
+
+    private static PmxTextureDependencyReport InspectDependencies(PmxModel model, string? sourceModelDirectory,
+        PmxTextureSlotUsage[] usageByIndex, bool materialTexturesOnly)
+    {
         string? normalizedSourceDir = string.IsNullOrWhiteSpace(sourceModelDirectory)
             ? null
             : PmxStructureEditValidation.NormalizeComparablePath(sourceModelDirectory);
 
-        var items = new PmxTextureDependencyItem[model.Textures.Count];
+        int count = materialTexturesOnly ? usageByIndex.Count(usage => usage != PmxTextureSlotUsage.None) : model.Textures.Count;
+        var items = new PmxTextureDependencyItem[count];
+        int next = 0;
         for (int i = 0; i < model.Textures.Count; i++)
         {
             string rawReference = model.Textures[i] ?? string.Empty;
             PmxTextureSlotUsage usage = usageByIndex[i];
+            if (materialTexturesOnly && usage == PmxTextureSlotUsage.None) continue;
 
             if (!PmxMaterialEditPatch.IsSafeRelativeTexturePath(rawReference))
             {
-                items[i] = new PmxTextureDependencyItem(
+                items[next++] = new PmxTextureDependencyItem(
                     i,
                     rawReference,
                     usage,
@@ -180,7 +220,7 @@ public static class PmxCharacterAssetExporter
 
             if (normalizedSourceDir is null)
             {
-                items[i] = new PmxTextureDependencyItem(
+                items[next++] = new PmxTextureDependencyItem(
                     i,
                     rawReference,
                     usage,
@@ -202,7 +242,7 @@ public static class PmxCharacterAssetExporter
 
             if (resolvedPath is null)
             {
-                items[i] = new PmxTextureDependencyItem(
+                items[next++] = new PmxTextureDependencyItem(
                     i,
                     rawReference,
                     usage,
@@ -214,7 +254,7 @@ public static class PmxCharacterAssetExporter
 
             if (File.Exists(resolvedPath))
             {
-                items[i] = new PmxTextureDependencyItem(
+                items[next++] = new PmxTextureDependencyItem(
                     i,
                     rawReference,
                     usage,
@@ -224,7 +264,7 @@ public static class PmxCharacterAssetExporter
             }
             else
             {
-                items[i] = new PmxTextureDependencyItem(
+                items[next++] = new PmxTextureDependencyItem(
                     i,
                     rawReference,
                     usage,
@@ -263,7 +303,10 @@ public static class PmxCharacterAssetExporter
         if (!options.AllowOverwriteExistingOutput && File.Exists(fullOutputPath))
             throw new IOException("Export destination already exists and overwriting existing output is disabled.");
 
-        PmxTextureDependencyReport dependencyReport = InspectDependencies(model, options.SourceModelDirectory);
+        var usage = MaterialUsage(model);
+        if (options.MaterialTexturesOnly)
+            model = RemapMaterialTextures(model, usage, static name => name);
+        var dependencyReport = InspectDependencies(model, options.SourceModelDirectory, usage, options.MaterialTexturesOnly);
         if (options.FailOnMissingDependencies && (dependencyReport.HasMissingOrInvalid || dependencyReport.UnresolvedDependencies.Count > 0))
         {
             throw new InvalidOperationException(

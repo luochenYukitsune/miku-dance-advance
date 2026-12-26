@@ -167,6 +167,12 @@ public sealed class WorkbenchAnimationDockTests : IAsyncDisposable
                 var dockToggle = window.FindControl<ToggleButton>("AnimationDockToggle")!;
                 var frameInput = window.FindControl<EditorNumericUpDown>("CurrentFrameInput")!;
                 AssertFitIn(transport, frameInput, window.FindControl<ToggleButton>("BoneGuidesToggle")!, boneRotate, dockToggle);
+                AssertFitIn(transport, window.FindControl<ToggleButton>("BoneSpaceToggle")!);
+                AssertFitIn(dock, dock.FindControl<TextBox>("MorphDockSearchBox")!,
+                    dock.FindControl<ToggleButton>("MorphDockPinnedOnly")!,
+                    dock.FindControl<Button>("MorphDockRegisterNonZeroButton")!,
+                    dock.FindControl<Button>("MorphDockResetNonZeroButton")!,
+                    dock.FindControl<Button>("MorphDockClearDraftsButton")!);
                 var frameRect = new Rect(frameInput.TranslatePoint(default, window)!.Value, frameInput.Bounds.Size);
                 var rotateRect = new Rect(boneRotate.TranslatePoint(default, window)!.Value, boneRotate.Bounds.Size);
                 var toggleRect = new Rect(dockToggle.TranslatePoint(default, window)!.Value, dockToggle.Bounds.Size);
@@ -288,6 +294,344 @@ public sealed class WorkbenchAnimationDockTests : IAsyncDisposable
             Assert.False(window.FindControl<EditorMorphDock>("MorphDockPanel")!.IsVisible);
         }
         finally { EditorLocalization.SetLanguage(previous); Close(window, shell); }
+        return true;
+    }, Token);
+
+    [Theory]
+    [InlineData("MorphDockRegisterNonZeroButton", .2f)]
+    [InlineData("MorphDockResetNonZeroButton", 0f)]
+    public async Task MorphGestureDoesNotFollowActorAcrossRefresh(string name, float expected) => await session.Dispatch(() =>
+    {
+        var (window, shell, actor) = Editor();
+        try
+        {
+            var first = shell.Workspace.Motions.Single();
+            var path = Path.Combine(Path.GetTempPath(), "other-dock-fixture.pmx");
+            var other = shell.Workspace.AddModel(path, EditorProjectWorkspace.CreateModelAsset(first.Model, path, Token), ModelRole.Prop);
+            shell.Workspace.CommitMotion(other, new VmdMotion { MorphKeyframes =
+                [MorphApplicationTests.Key("eyes", 0, 0), MorphApplicationTests.Key("eyes", 10, .5f)] });
+            shell.RefreshWorkspace(actor);
+            shell.CurrentFrame = 4;
+            Flush(window);
+            var dock = window.FindControl<EditorMorphDock>("MorphDockPanel")!;
+            var button = dock.FindControl<Button>(name)!;
+            var point = Center(window, button);
+            var before = shell.Workspace.Motions.Single(m => m.ObjectId == other).Motion;
+            Assert.Equal(actor, shell.MorphDock.ActiveActorId);
+            var previousSlot = shell.MorphDock.FindSlot(1)!;
+            Assert.Equal(.4m, previousSlot.Weight);
+            window.MouseDown(point, MouseButton.Left);
+            Assert.True(button.IsPressed);
+
+            shell.Browser.SelectedModel = shell.Browser.Models.Single(m => m.ObjectId == other);
+            Flush(window);
+            Assert.Equal(other, shell.MorphDock.ActiveActorId);
+            Assert.Equal(.2m, shell.MorphDock.FindSlot(1)!.Weight);
+            window.MouseUp(point, MouseButton.Left);
+            Flush(window);
+            Assert.Same(first.Motion, shell.Workspace.Motions.Single(m => m.ObjectId == actor).Motion);
+            Assert.Same(before, shell.Workspace.Motions.Single(m => m.ObjectId == other).Motion);
+            Assert.False(previousSlot.RegisterCommand.CanExecute(null));
+            previousSlot.Weight = .8m;
+            Assert.False(shell.MorphDock.FindSlot(1)!.HasDraft);
+
+            Click(window, button);
+            var key = Assert.Single(shell.Workspace.Motions.Single(m => m.ObjectId == other).Motion.MorphKeyframes, k => k.Frame == 4);
+            Assert.Equal("eyes", key.MorphName);
+            Assert.Equal(expected, key.Weight);
+        }
+        finally { Close(window, shell); }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task MorphGestureRejectsCommandsBeforeQueuedFrameRefresh() => await session.Dispatch(() =>
+    {
+        var (window, shell, _) = Editor();
+        try
+        {
+            shell.CurrentFrame = 4;
+            Flush(window);
+            var dock = shell.MorphDock;
+            var commands = new[] { dock.ZeroNonZeroMorphsCommand, dock.RegisterNonZeroMorphsCommand };
+            Assert.All(commands, command => Assert.True(command.CanExecute(null)));
+            var motion = shell.Workspace.Motions.Single().Motion;
+            shell.CurrentFrame = 6;
+            Assert.Equal(6, shell.Animation.CurrentFrame);
+            Assert.Equal(.4m, dock.FindSlot(1)!.Weight);
+            foreach (var command in commands)
+            {
+                Assert.False(command.CanExecute(null));
+                command.Execute(null);
+            }
+            Assert.Same(motion, shell.Workspace.Motions.Single().Motion);
+            Flush(window);
+            Assert.All(commands, command => Assert.True(command.CanExecute(null)));
+            Assert.Equal(.6m, dock.FindSlot(1)!.Weight);
+        }
+        finally { Close(window, shell); }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task MorphGestureSpaceReleaseCannotClearAnotherFramesDraft() => await session.Dispatch(() =>
+    {
+        var (window, shell, _) = Editor();
+        try
+        {
+            var button = window.FindControl<EditorMorphDock>("MorphDockPanel")!.FindControl<Button>("MorphDockClearDraftsButton")!;
+            void SetFrame(int frame) { shell.CurrentFrame = frame; Flush(window); }
+            SetFrame(6);
+            shell.MorphDock.FindSlot(1)!.Weight = .75m;
+            SetFrame(4);
+            shell.MorphDock.FindSlot(1)!.Weight = .25m;
+            Flush(window);
+            Assert.True(button.Focus());
+            window.KeyPress(Key.Space, RawInputModifiers.None, PhysicalKey.None, null);
+            Assert.True(button.IsPressed);
+            SetFrame(6);
+            window.KeyRelease(Key.Space, RawInputModifiers.None, PhysicalKey.None, null);
+            Flush(window);
+            Assert.Equal(.75m, shell.MorphDock.FindSlot(1)!.Weight);
+            Assert.True(button.Focus());
+            window.KeyPress(Key.Space, RawInputModifiers.None, PhysicalKey.None, null);
+            window.KeyRelease(Key.Space, RawInputModifiers.None, PhysicalKey.None, null);
+            Flush(window);
+            Assert.False(shell.MorphDock.FindSlot(1)!.HasDraft);
+            SetFrame(4);
+            Assert.Equal(.25m, shell.MorphDock.FindSlot(1)!.Weight);
+        }
+        finally { Close(window, shell); }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task MorphGestureDragCannotWriteToAnotherFrame() => await session.Dispatch(() =>
+    {
+        var (window, shell, _) = Editor();
+        try
+        {
+            var dock = window.FindControl<EditorMorphDock>("MorphDockPanel")!;
+            shell.CurrentFrame = 5;
+            Flush(window);
+            var eyes = dock.Groups[1];
+            var slider = dock.GetVisualDescendants().OfType<EditorValueSlider>().Single(control => control.DataContext == eyes);
+            Point At(double fraction) => slider.TranslatePoint(new Point(slider.Bounds.Width * fraction, slider.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(At(.5), MouseButton.Left);
+            window.MouseMove(At(0));
+            Flush(window);
+            Assert.True(eyes.HasDraft);
+            Assert.Equal(0m, eyes.Weight);
+            shell.CurrentFrame = 6;
+            Flush(window);
+            Assert.Null(shell.MorphDock.EditingMorphIndex);
+            Assert.False(eyes.HasDraft);
+            window.MouseMove(At(.9));
+            window.MouseUp(At(.9), MouseButton.Left);
+            Flush(window);
+            Assert.False(eyes.HasDraft);
+            Assert.Equal(.6m, eyes.Weight);
+            shell.CurrentFrame = 5;
+            Flush(window);
+            Assert.True(eyes.HasDraft);
+            Assert.Equal(0m, eyes.Weight);
+        }
+        finally { Close(window, shell); }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task MorphGestureLostCaptureAllowsNextClick() => await session.Dispatch(() =>
+    {
+        var (window, shell, _) = Editor();
+        try
+        {
+            shell.CurrentFrame = 4;
+            Flush(window);
+            var button = window.FindControl<EditorMorphDock>("MorphDockPanel")!.FindControl<Button>("MorphDockResetNonZeroButton")!;
+            var point = Center(window, button);
+            IPointer? pointer = null;
+            button.AddHandler(InputElement.PointerPressedEvent, (_, e) => pointer = e.Pointer, handledEventsToo: true);
+            var before = shell.Workspace.Motions.Single().Motion;
+            window.MouseDown(point, MouseButton.Left);
+            Assert.True(button.IsPressed);
+            Assert.NotNull(pointer);
+            pointer.Capture(null);
+            Assert.False(button.IsPressed);
+            window.MouseUp(point, MouseButton.Left);
+            Flush(window);
+            Assert.Same(before, shell.Workspace.Motions.Single().Motion);
+            shell.CurrentFrame = 6;
+            Flush(window);
+            Click(window, button);
+            Assert.Equal(0f, Assert.Single(shell.Workspace.Motions.Single().Motion.MorphKeyframes, k => k.Frame == 6).Weight);
+        }
+        finally { Close(window, shell); }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task MorphDockSearchLocateAndBatchKeepSelectionAcrossWorkspaces() => await session.Dispatch(() =>
+    {
+        var (window, shell, actor) = Editor();
+        try
+        {
+            var dock = window.FindControl<EditorMorphDock>("MorphDockPanel")!;
+            var browser = window.FindControl<EditorModelBrowser>("ModelBrowserSurface")!;
+            var search = Assert.IsType<TextBox>(dock.FindControl<TextBox>("MorphDockSearchBox"));
+            shell.CurrentFrame = 5;
+            shell.Browser.IsHierarchyExpanded = true;
+            shell.Browser.SelectedBoneIndex = 0;
+            Flush(window);
+            var eyes = dock.GetVisualDescendants().OfType<ComboBox>().ElementAt(1);
+            eyes.SelectedIndex = 1;
+            Flush(window);
+            Assert.Equal(5, shell.Animation.SelectedMorphIndex);
+            var weight = dock.GetVisualDescendants().OfType<EditorValueSlider>().ElementAt(1);
+            Assert.True(weight.Focus());
+            window.KeyPress(Key.Right, RawInputModifiers.None, PhysicalKey.None, null);
+            window.KeyRelease(Key.Right, RawInputModifiers.None, PhysicalKey.None, null);
+            Flush(window);
+            Assert.Equal(.01m, shell.Animation.MorphWeight);
+            Assert.True(shell.Browser.SelectedMorphNode!.HasDraft);
+            search.Text = "BLINK";
+            Flush(window);
+            Assert.Equal("blink", Assert.Single(dock.Groups[1].Choices).Name);
+            var treeSearch = browser.FindControl<TextBox>("MorphSearchBox")!;
+            treeSearch.Text = "missing";
+            Flush(window);
+            Assert.Null(shell.Browser.SelectedMorphNode);
+            Click(window, browser.FindControl<Button>("LocateMorphButton")!);
+            Assert.Equal("", treeSearch.Text);
+            Assert.Equal("blink", shell.Browser.SelectedMorphNode!.DisplayName);
+            Assert.Same(shell.Browser.SelectedMorphNode, browser.FindControl<TreeView>("MorphTree")!.SelectedItem);
+
+            var before = shell.Workspace.Motions.Single(m => m.ObjectId == actor).Motion;
+            foreach (string name in new[] { "WorkspaceModelEditingButton", "WorkspaceSceneRenderingButton", "WorkspaceAnimationButton" })
+                Click(window, window.FindControl<ToggleButton>(name)!);
+            Assert.Equal(EditorWorkspaceMode.Animation, shell.ActiveWorkspaceMode);
+            Assert.Equal("BLINK", search.Text);
+            Assert.Equal(5, shell.CurrentFrame);
+            Assert.Equal(5, shell.Animation.SelectedMorphIndex);
+            Assert.Equal(0, shell.Browser.SelectedBoneIndex);
+            Assert.True(shell.Browser.SelectedMorphNode!.HasDraft);
+            Assert.Same(before, shell.Workspace.Motions.Single(m => m.ObjectId == actor).Motion);
+
+            // The search filters the display, never the batch. Include the hidden sampled weight.
+            Click(window, dock.FindControl<Button>("MorphDockRegisterNonZeroButton")!);
+            var keys = shell.Workspace.Motions.Single(m => m.ObjectId == actor).Motion.MorphKeyframes;
+            Assert.Equal(2, keys.Count(key => key.Frame == 5));
+            Assert.Equal(.5f, Assert.Single(keys, key => key.Frame == 5 && key.MorphName == "eyes").Weight);
+            Assert.Equal(.01f, Assert.Single(keys, key => key.Frame == 5 && key.MorphName == "blink").Weight);
+            Assert.True(shell.Browser.SelectedMorphNode!.HasKeyframeAtCurrentFrame);
+            Assert.False(shell.Browser.SelectedMorphNode!.HasDraft);
+            Assert.True(shell.Workspace.Undo());
+            Flush(window);
+            Assert.DoesNotContain(shell.Workspace.Motions.Single().Motion.MorphKeyframes, key => key.Frame == 5);
+            Assert.True(shell.Browser.SelectedMorphNode!.HasDraft);
+            Click(window, dock.FindControl<Button>("MorphDockClearDraftsButton")!);
+            Assert.False(shell.Browser.SelectedMorphNode!.HasDraft);
+            Assert.Equal(0m, shell.Animation.MorphWeight);
+            Click(window, dock.FindControl<Button>("MorphDockResetNonZeroButton")!);
+            var zero = Assert.Single(shell.Workspace.Motions.Single().Motion.MorphKeyframes, key => key.Frame == 5);
+            Assert.Equal("eyes", zero.MorphName);
+            Assert.Equal(0f, zero.Weight);
+        }
+        finally { Close(window, shell); }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task PinnedMorphListEditsTheRightSlotAndFallsBackToFourSelectors() => await session.Dispatch(() =>
+    {
+        var (window, shell, _) = Editor();
+        try
+        {
+            var dock = window.FindControl<EditorMorphDock>("MorphDockPanel")!;
+            var pin = dock.GetVisualDescendants().OfType<ToggleButton>()
+                .Single(item => item.Name == "PinSlotButton" && item.DataContext == dock.Groups[1]);
+            Click(window, pin);
+            Click(window, dock.FindControl<ToggleButton>("MorphDockPinnedOnly")!);
+            Assert.True(dock.Groups[1].IsPinned);
+            Assert.Equal("eyes", Assert.Single(dock.Groups[1].Choices).Name);
+            Assert.Empty(dock.Groups[0].Choices);
+            Click(window, dock.FindControl<ToggleButton>("MorphDockExpandButton")!);
+            var slots = dock.FindControl<ListBox>("MorphDockSlots")!;
+            Assert.True(slots.IsEffectivelyVisible);
+            var slider = Assert.Single(slots.GetVisualDescendants().OfType<EditorValueSlider>());
+            slider.SetCurrentValue(EditorValueSlider.NumberProperty, .25m);
+            Flush(window);
+            Assert.Equal(1, shell.Animation.SelectedMorphIndex);
+            Assert.True(shell.Animation.SelectedHasDraft);
+            Assert.Equal(.25m, dock.Groups[1].Weight);
+            var numeric = Assert.Single(slots.GetVisualDescendants().OfType<EditorNumericUpDown>());
+            Assert.Equal(.25m, numeric.Value);
+            numeric.Text = "unfinished";
+            Flush(window);
+            Assert.False(dock.FindControl<Button>("MorphDockRegisterNonZeroButton")!.IsEffectivelyEnabled);
+            numeric.Text = .25m.ToString(numeric.NumberFormat);
+            Flush(window);
+            Assert.True(dock.FindControl<Button>("MorphDockRegisterNonZeroButton")!.IsEffectivelyEnabled);
+
+            window.Width = 1100;
+            window.Height = 720;
+            Flush(window);
+            Assert.True(shell.MorphDock.IsNarrowFallback);
+            Assert.False(slots.IsEffectivelyVisible);
+            Assert.Equal(4, dock.GetVisualDescendants().OfType<ComboBox>().Count(item => item.IsEffectivelyVisible));
+            Assert.True(pin.IsChecked);
+            Assert.Equal(.25m, dock.Groups[1].Weight);
+            Click(window, pin);
+            Assert.Empty(dock.Groups[1].Choices);
+            Click(window, dock.FindControl<ToggleButton>("MorphDockPinnedOnly")!);
+            Assert.Equal(2, dock.Groups[1].Choices.Count);
+            Assert.Equal(.25m, shell.Animation.MorphWeight);
+        }
+        finally { Close(window, shell); }
+        return true;
+    }, Token);
+
+    [Fact]
+    public async Task BoneSpaceAndLocateFollowActiveBoneWithoutEditingMotion() => await session.Dispatch(() =>
+    {
+        var (window, shell, actor) = Editor();
+        try
+        {
+            var browser = window.FindControl<EditorModelBrowser>("ModelBrowserSurface")!;
+            var space = Assert.IsType<ToggleButton>(window.FindControl<ToggleButton>("BoneSpaceToggle"));
+            var controller = window.FindControl<EditorViewportHost>("SceneViewport")!.BoneController!;
+            shell.Browser.IsHierarchyExpanded = true;
+            shell.Browser.HierarchyTab = 0;
+            shell.Browser.SelectedBoneIndex = 0;
+            shell.CurrentFrame = 3;
+            Flush(window);
+            var before = shell.Workspace.Motions.Single(m => m.ObjectId == actor).Motion;
+            Assert.Equal(BoneEditingSpace.Local, controller.EditingSpace);
+            Click(window, space);
+            Assert.Equal(BoneEditingSpace.Global, controller.EditingSpace);
+            Assert.True(shell.Browser.SelectedBoneNode!.HasKeyframeAtCurrentFrame);
+            var search = browser.FindControl<TextBox>("BoneSearchBox")!;
+            search.Text = "missing";
+            Flush(window);
+            Assert.Null(shell.Browser.SelectedBoneNode);
+            Click(window, browser.FindControl<Button>("LocateBoneButton")!);
+            Assert.Equal("", search.Text);
+            Assert.Equal(0, shell.Animation.SelectedBoneIndex);
+            Assert.Same(shell.Browser.SelectedBoneNode, browser.FindControl<TreeView>("BoneTree")!.SelectedItem);
+            Click(window, window.FindControl<ToggleButton>("WorkspaceModelEditingButton")!);
+            Assert.True(shell.IsModelEditingWorkspace);
+            Click(window, window.FindControl<ToggleButton>("WorkspaceAnimationButton")!);
+            Assert.True(space.IsChecked);
+            Assert.Equal(3, shell.CurrentFrame);
+            Assert.Equal(0, shell.Animation.SelectedBoneIndex);
+            Click(window, space);
+            Assert.Equal(BoneEditingSpace.Local, controller.EditingSpace);
+            shell.CurrentFrame = 4;
+            Flush(window);
+            Assert.False(shell.Browser.SelectedBoneNode!.HasKeyframeAtCurrentFrame);
+            Assert.Same(before, shell.Workspace.Motions.Single(m => m.ObjectId == actor).Motion);
+        }
+        finally { Close(window, shell); }
         return true;
     }, Token);
 
@@ -490,10 +834,13 @@ public sealed class WorkbenchAnimationDockTests : IAsyncDisposable
         }
     }
 
+    private static Point Center(Window window, Control control) =>
+        control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
+
     private static void Click(Window window, Control control)
     {
         Assert.True(control.IsEffectivelyEnabled);
-        var point = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
+        var point = Center(window, control);
         window.MouseDown(point, MouseButton.Left); window.MouseUp(point, MouseButton.Left); Flush(window);
     }
 

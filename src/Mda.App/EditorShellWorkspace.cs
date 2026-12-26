@@ -33,6 +33,7 @@ public sealed partial class EditorShellViewModel : IDisposable
     public EditorProjectWorkspace Workspace { get; }
     public EditorModelBrowserViewModel Browser { get; } = new();
     public EditorAnimationViewModel Animation { get; } = new();
+    public EditorMorphDockViewModel MorphDock { get; } = new();
     private Guid draftDocument;
     public EditorSceneInspectorViewModel SceneInspector { get; } = new();
     public EditorPosePreview PosePreview { get; } = new();
@@ -137,6 +138,7 @@ public sealed partial class EditorShellViewModel : IDisposable
         Animation.CanMutateProject = () => !IsBusy && !IsPlaying;
         Animation.IsHostBusy = () => IsBusy;
         Workspace.CapturePoseDrafts = Animation.CaptureNativeDrafts;
+        Workspace.RebindCharacterDrafts = Animation.RebindCharacterDrafts;
         Animation.DraftContentEdited += (_, _) => { if (IsPlaying) StopPlayback(); Workspace.MarkPoseDraftEdited(); OnPropertyChanged(nameof(ProjectTitle)); OnPropertyChanged(nameof(WindowTitle)); };
         Animation.ReportStatus = message => SetOperationStatus(message, () => Animation.Status);
         Animation.PoseDraftChanged += (_, _) =>
@@ -495,6 +497,7 @@ public sealed partial class EditorShellViewModel : IDisposable
                 () => playbackTimer.Tick -= PlaybackTick,
                 scrubSeek.Dispose,
                 DisposeAudioPlayback,
+                MorphDock.Dispose,
                 PosePreview.Dispose,
                 PluginPanels.Dispose,
                 Workspace.Dispose,

@@ -1,0 +1,64 @@
+<!--
+  Copyright (c) 2026 luochen Yukitsune.
+  SPDX-License-Identifier: MPL-2.0
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:Mda.App"
+             x:Class="Mda.App.EditorCharacterAssetDock"
+             x:DataType="local:EditorShellViewModel"
+             IsEnabled="{Binding CanEditWorkspace}">
+  <StackPanel Spacing="6">
+    <Border Classes="parameterHeader">
+      <TextBlock Text="{DynamicResource Mda.Text.CharEdit.Title}" Classes="group" />
+    </Border>
+    <ComboBox Name="Field" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.Title}">
+      <ComboBoxItem Content="{DynamicResource Mda.Text.CharEdit.Visibility}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.CharEdit.Panel}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.CharEdit.Mass}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.CharEdit.Spring}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.CharEdit.Alpha}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.CharEdit.DiffuseTexture}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.CharEdit.Weights}" />
+    </ComboBox>
+    <ComboBox Name="Element" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.Element}" />
+    <TextBlock Name="Empty" Classes="caption" Text="{DynamicResource Mda.Text.CharEdit.Empty}" />
+    <CheckBox Name="BoneVisible" Content="{DynamicResource Mda.Text.CharEdit.ShowBone}" />
+    <ComboBox Name="MorphPanel" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.Panel}">
+      <ComboBoxItem Content="{DynamicResource Mda.Text.CharEdit.Hidden}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.Layout.Morph.Brow}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.Layout.Morph.Eye}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.Layout.Morph.Mouth}" />
+      <ComboBoxItem Content="{DynamicResource Mda.Text.Layout.Morph.Other}" />
+    </ComboBox>
+    <TextBox Name="Mass" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.Mass}" />
+    <Grid Name="Spring" ColumnDefinitions="*,*,*" ColumnSpacing="4">
+      <TextBox Name="SpringX" InnerLeftContent="X" AutomationProperties.Name="X" />
+      <TextBox Name="SpringY" Grid.Column="1" InnerLeftContent="Y" AutomationProperties.Name="Y" />
+      <TextBox Name="SpringZ" Grid.Column="2" InnerLeftContent="Z" AutomationProperties.Name="Z" />
+    </Grid>
+    <TextBox Name="Alpha" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.Alpha}" />
+    <ComboBox Name="DiffuseTexture" HorizontalAlignment="Stretch" PlaceholderText="{DynamicResource Mda.Text.CharEdit.SelectTexture}"
+              AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.DiffuseTexture}" />
+    <StackPanel Name="Weights" Spacing="4">
+      <TextBlock Text="{DynamicResource Mda.Text.CharEdit.Vertex}" Classes="caption" />
+      <TextBox Name="VertexNumber" Text="1" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.Vertex}" />
+      <TextBlock Text="{DynamicResource Mda.Text.CharEdit.Primary}" Classes="caption" />
+      <ComboBox Name="PrimaryBone" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.Primary}" />
+      <TextBlock Text="{DynamicResource Mda.Text.CharEdit.PrimaryWeight}" Classes="caption" />
+      <TextBox Name="PrimaryWeight" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.PrimaryWeight}" />
+      <TextBlock Text="{DynamicResource Mda.Text.CharEdit.Secondary}" Classes="caption" />
+      <ComboBox Name="SecondaryBone" HorizontalAlignment="Stretch" AutomationProperties.Name="{DynamicResource Mda.Text.CharEdit.Secondary}" />
+    </StackPanel>
+    <Button Name="ApplyEdit" Classes="action" HorizontalAlignment="Stretch" Click="Apply"
+            Content="{DynamicResource Mda.Text.63c73c4730f4}" />
+    <TextBlock Name="Feedback" Classes="caption" TextWrapping="Wrap" />
+    <TextBlock Classes="caption" TextWrapping="Wrap" Text="{DynamicResource Mda.Text.CharEdit.ExportHint}" />
+    <Button Name="ExportPmx" Classes="action" HorizontalAlignment="Stretch" Click="Export"
+            Content="{DynamicResource Mda.Text.CharEdit.Export}" />
+  </StackPanel>
+</UserControl>

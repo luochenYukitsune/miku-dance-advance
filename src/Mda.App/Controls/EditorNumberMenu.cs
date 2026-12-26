@@ -31,8 +31,10 @@ public static class EditorNumberMenu
         {
             (EditorNumberDraftField.MorphWeight, EditorAnimationViewModel animation) when animation.SelectedMorphIndex is { } index =>
                 animation.CaptureMorphMenu(shell.Workspace, index, () => animation.SelectedMorphIndex == index),
-            (EditorNumberDraftField.MorphWeight, EditorMorphDockGroup group) when group.Selected is { } choice =>
+            (EditorNumberDraftField.MorphWeight, EditorMorphCategoryGroupViewModel group) when group.Selected is { } choice =>
                 shell.Animation.CaptureMorphMenu(shell.Workspace, choice.Index, () => group.CanEdit && group.Selected == choice),
+            (EditorNumberDraftField.MorphWeight, EditorMorphSlotViewModel slot) =>
+                shell.Animation.CaptureMorphMenu(shell.Workspace, slot.Index, () => slot.CanEdit && shell.MorphDock.FindSlot(slot.Index) == slot),
             (EditorNumberDraftField.CameraFov, EditorSceneInspectorViewModel scene) => scene.CaptureFovMenu(shell.Workspace),
             (EditorNumberDraftField.MainLightIntensity, EditorSceneInspectorViewModel scene) => scene.CaptureIntensityMenu(shell.Workspace),
             _ => EditorNumberDraft.Unavailable
