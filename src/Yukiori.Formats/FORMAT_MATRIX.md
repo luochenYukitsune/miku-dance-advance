@@ -34,6 +34,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 | 含 VRM 0.x / 1.0 扩展的 GLB → VMD 0002 | 同一入口使用人形骨骼分配。节点名与分配相反的 0.0 和 1.0 样本分别核对坐标方向及姿态 | 两代坐标转换不同。这里只写骨骼动作。上表中的角色材质、表情和弹簧骨转 PMX 等仍为预估 |
 | 中立网格 → PMX | `NeutralMeshConversionCore.InspectForPmx` 预检，`ConvertToPmx` 转换，`PmxWriter.ToBytes` 写出。[输出测试](../../tests/Yukiori.Formats.Tests/InterchangeOutputTests.cs) 独立解析 PMX 2.0 的材质值、三角形归属和绕序 | 按材质归组可改变面序。负的高光指数或描边宽度归零，非有限值分别回退到 5 和 1，并报告近似。声明扩展可恢复时须保有相同 ID 的非空载荷 |
 
+中立网格的 `UnmappedFeatureDescriptor.Fidelity` 描述目标 PMX 实际保留的语义。未映射特性可报告为近似（`Approximated`）、截断（`Truncated`）或丢失（默认 `Lost`）。预检和转换均拒绝 `Preserved`，因为源扩展能恢复也不代表 PMX 能表达该特性。写出前请检查 `Diagnostics.RequiresPreWriteNotice`，保留源文件、关联资源和需要恢复的扩展载荷。
+
 动作按每秒 30 帧取整并报告偏差。同一轨道取整后帧号冲突，或映射旋转轨的祖先含非等比缩放、剪切或反射时，拒绝转换。未映射或不支持的通道（如缩放动画）列为丢失，没有可用通道时拒绝转换。写前检查 `Diagnostics.RequiresPreWriteNotice`。要恢复动作源文件，请保存原件或诊断中 `gltf.source` 的字节副本，VMD 本身不含该副本。
 
 ## Binary FBX 交换子集
