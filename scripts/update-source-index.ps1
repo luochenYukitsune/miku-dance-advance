@@ -74,13 +74,13 @@ try {
         'src/Mda.App/LICENSE.Pfim.txt',
         'scripts/localize-editor-static.py', 'scripts/update-source-index.ps1',
         'scripts/distribution-notices.ps1', 'scripts/nuget-upstream-notices.ps1', 'scripts/dotnet-runtime-notices.ps1',
-        'scripts/packaging-common.ps1', 'scripts/upscaling-manifest.ps1', 'scripts/ci-refresh-ffmpeg-materials.py',
+        'scripts/ci-development-notices.ps1', 'scripts/packaging-common.ps1', 'scripts/upscaling-manifest.ps1', 'scripts/ci-refresh-ffmpeg-materials.py',
         'tools/dotnet-runtime/manifest.json',
         'scripts/package-editor.ps1', 'scripts/package-source.ps1', 'scripts/stage-editor-crt.ps1',
         'scripts/installer-components.ps1', 'installer/components.ini', 'installer/transfer.ps1', 'installer/MDA.iss'
     )
     $guiVerification = @(
-        'scripts/test-distribution-notices.ps1', 'scripts/test-installer-transfer.ps1',
+        'scripts/test-development-notices.ps1', 'scripts/test-distribution-notices.ps1', 'scripts/test-installer-transfer.ps1',
         'scripts/test-ci-publish-release.py', 'scripts/test-ffmpeg-materials.py',
         'scripts/sdk/test_deployment_isolation.py',
         'scripts/audit/s04-symlink-probe/s04_symlink_probe.py', 'scripts/audit/s04-symlink-probe/test_s04_probe.py'
