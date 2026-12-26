@@ -5,6 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using System.Collections;
+using System.IO.Compression;
 using System.Numerics;
 using System.Reflection;
 using Yukiori.Core;
@@ -48,6 +49,134 @@ public sealed class PmaSaveCommitBoundaryTests : IDisposable
         Assert.Equal(SavePreflightOutcome.TargetDeleted,
             Assert.Throws<SaveConcurrencyException>(() => Save(classic, destination, project, Options(), Token)).Outcome);
         Assert.False(File.Exists(destination));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepeatSaveVerifiesTheDestinationWithoutReplacingIdenticalContent(bool classic)
+    {
+        using var project = Fixture(out _, out _);
+        string path = Package("unchanged", classic);
+        Save(classic, path, project, Options(), Token);
+        // Fixed metadata makes a replacement observable even if both ZIP encodings are identical.
+        File.SetLastWriteTimeUtc(path, new DateTime(2007, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        var stamp = File.GetLastWriteTimeUtc(path);
+        byte[] original = File.ReadAllBytes(path);
+        Save(classic, path, project, Options(), Token);
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(path));
+        Assert.Equal(original, File.ReadAllBytes(path));
+
+        using var snapshot = Capture(classic, project, Options());
+        Assert.Throws<SaveConcurrencyException>(() => snapshot.SaveNewCopy(path, Token));
+        var limited = Options() with { ValidationOptions = new() { MaxPackageBytes = original.Length - 1 } };
+        Assert.Throws<InvalidDataException>(() => Save(classic, path, project, limited, Token));
+        using (var zip = ZipFile.OpenRead(path))
+        {
+            // The expanded budget includes the manifest, even if every individual file fits.
+            long expanded = zip.Entries.Sum(entry => entry.Length);
+            var smaller = Options() with { ValidationOptions = new() { MaxExpandedBytes = expanded - 1 } };
+            Assert.Throws<InvalidDataException>(() => Save(classic, path, project, smaller, Token));
+        }
+        Assert.Equal(original, File.ReadAllBytes(path));
+
+        byte[] changed = (byte[])original.Clone();
+        changed[changed.Length / 2] ^= 1;
+        File.WriteAllBytes(path, changed);
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.Equal(SavePreflightOutcome.TargetModified,
+            Assert.Throws<SaveConcurrencyException>(() => snapshot.Save(path, Token)).Outcome);
+        Assert.Equal(changed, File.ReadAllBytes(path));
+        File.Delete(path);
+        Assert.Equal(SavePreflightOutcome.TargetDeleted,
+            Assert.Throws<SaveConcurrencyException>(() => snapshot.Save(path, Token)).Outcome);
+        Assert.False(File.Exists(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RepeatSaveCannotConfirmOldBytesDuringAnotherPublication(bool classic)
+    {
+        using var project = Fixture(out _, out _);
+        string path = Package("contended", classic), stage = Package("winner", classic);
+        var ct = Token;
+        const string resource = "render-resources/added.bin";
+        Save(classic, stage, project, Options() with
+        {
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { [resource] = new byte[] { 13, 18, 23 } }
+        }, ct);
+        byte[] winner = File.ReadAllBytes(stage);
+        Save(classic, path, project, Options(), ct);
+        using var unchanged = Capture(classic, project, Options());
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        bool publishing = false;
+        var writer = new SaveConcurrencyGuard((file, token) =>
+        {
+            string digest = AssetContentHasher.Compute(File.ReadAllBytes(file)).Digest;
+            if (publishing && checking.TrySetResult()) resume.Wait(token);
+            return digest;
+        });
+        writer.TrackLoadedTarget(path, ct);
+        Task publication = Task.Run(() => writer.ExecuteGuardedSave(path, SaveOperationKind.Save, context =>
+        {
+            publishing = true;
+            context.PublishFile(stage, ct);
+        }, cancellationToken: ct), ct);
+        try
+        {
+            Assert.Same(checking.Task, await Task.WhenAny(checking.Task, publication));
+            Assert.Equal(SavePreflightOutcome.SaveAlreadyInProgress,
+                Assert.Throws<SaveConcurrencyException>(() => unchanged.Save(path, ct)).Outcome);
+        }
+        finally
+        {
+            resume.Set();
+            await publication;
+        }
+        Assert.Equal(SavePreflightOutcome.TargetModified,
+            Assert.Throws<SaveConcurrencyException>(() => unchanged.Save(path, ct)).Outcome);
+        Assert.Equal(winner, File.ReadAllBytes(path));
+        using var reopened = Load(classic, path);
+        Assert.Equal(new byte[] { 13, 18, 23 }, reopened.ReadResource(resource));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepeatSaveChecksEachRetainedSourceAndPublishesManifestOnlyEdits(bool classic)
+    {
+        using var project = Fixture(out _, out _);
+        string path = Package("retained", classic);
+        const string one = "render-resources/a.bin", two = "render-resources/b.bin";
+        byte[] shared = [2, 5, 9];
+        Save(classic, path, project, Options() with
+        {
+            AdditionalResources = new Dictionary<string, ReadOnlyMemory<byte>> { [one] = shared, [two] = shared }
+        }, Token);
+        using var open = Load(classic, path);
+        Save(classic, path, open.Session, Options(), Token);
+        byte[] before = File.ReadAllBytes(path);
+        string duplicate = Path.Combine(open.CacheDirectory, two);
+        File.WriteAllBytes(duplicate, [2, 5, 8]);
+        Assert.Throws<InvalidDataException>(() => Save(classic, path, open.Session, Options(), Token));
+        Assert.Equal(before, File.ReadAllBytes(path));
+        File.WriteAllBytes(duplicate, shared);
+        const string key = "org.example.version";
+        var edit = Options() with
+        {
+            OptionalExtensions = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                [key] = System.Text.Json.JsonSerializer.SerializeToElement(42)
+            }
+        };
+        Save(classic, path, open.Session, edit, Token);
+        using var after = Load(classic, path);
+        Assert.Equal(42, after.OptionalExtensions[key].GetInt32());
+        Assert.Equal(shared, after.ReadResource(one));
+        Assert.Equal(shared, after.ReadResource(two));
+        Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
     }
 
     [Theory]
