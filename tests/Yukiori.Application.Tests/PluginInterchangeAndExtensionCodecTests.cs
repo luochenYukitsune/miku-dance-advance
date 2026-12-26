@@ -333,6 +333,73 @@ public sealed class PluginInterchangeAndExtensionCodecTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => PluginAssetInterchangeConverters.ConvertMeshToPmx(badMesh));
     }
 
+    private static NeutralMeshConversionInput MeshWithUnmappedPhysics(ConversionFidelity fidelity, bool retained)
+    {
+        const string id = "test.spring";
+        return new("Triangle",
+            [new(Vector3.Zero, Vector3.UnitZ, default, [0], [1]),
+             new(Vector3.UnitX, Vector3.UnitZ, default, [0], [1]),
+             new(Vector3.UnitY, Vector3.UnitZ, default, [0], [1])],
+            [0, 1, 2], [new("Red", Vector4.One, default, 5, default)], [],
+            Bones: [new("Root", -1, Vector3.Zero)],
+            UnmappedFeatures: [new(ConversionDiagnosticCategory.Physics, id, "Custom spring", fidelity, retained)],
+            SourceMetadata: retained ? new("test", "triangle", proprietaryExtensions:
+                [ProprietaryExtensionPayload.FromBytes(id, new byte[] { 13, 42, 75 })]) : null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnmappedPhysicsCannotClaimPreservedBeforeStaging(bool retained)
+    {
+        var input = MeshWithUnmappedPhysics(ConversionFidelity.Preserved, retained);
+        string stage = Path.Combine(_directory, "rejected");
+        int reviews = 0;
+        var error = await Assert.ThrowsAsync<ArgumentException>(async () =>
+        {
+            var conversion = NeutralMeshConversionCore.ConvertToPmx(input);
+            await PluginAssetInterchangeConverters.StageReviewedMeshAsync(
+                conversion, stage, _ => { reviews++; return Task.FromResult(false); }, Token);
+        });
+
+        Assert.Equal("unmappedFeatures", error.ParamName);
+        Assert.Equal(0, reviews);
+        Assert.False(Directory.Exists(stage));
+        Assert.Throws<ArgumentException>("unmappedFeatures", () => NeutralMeshConversionCore.InspectForPmx(input));
+    }
+
+    [Theory]
+    [InlineData(ConversionFidelity.Lost)]
+    [InlineData(ConversionFidelity.Truncated)]
+    [InlineData(ConversionFidelity.Approximated)]
+    public async Task UnmappedPhysicsStillRequiresReviewWithRecoveryData(ConversionFidelity fidelity)
+    {
+        var input = MeshWithUnmappedPhysics(fidelity, retained: true);
+        var conversion = NeutralMeshConversionCore.ConvertToPmx(input);
+        var report = conversion.Diagnostics;
+        Assert.Equal(NeutralMeshConversionCore.InspectForPmx(input).Entries, report.Entries);
+        var change = Assert.Single(report.Entries, e => e.Fidelity != ConversionFidelity.Preserved);
+        Assert.Equal(ConversionDiagnosticCodes.PhysicsExternalFeatureLost, change.Code);
+        Assert.Equal(fidelity, change.Fidelity);
+        Assert.True(change.RecoverableFromSourceMetadata);
+        Assert.True(report.RequiresPreWriteNotice);
+
+        string stage = Path.Combine(_directory, "declined");
+        int reviews = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            PluginAssetInterchangeConverters.StageReviewedMeshAsync(conversion, stage, seen =>
+            {
+                reviews++;
+                Assert.Same(report, seen);
+                Assert.False(Directory.Exists(stage));
+                return Task.FromResult(false);
+            }, Token));
+        Assert.Equal(1, reviews);
+        Assert.False(Directory.Exists(stage));
+        Assert.True(report.SourceMetadata!.TryGetExtension("test.spring", out var payload));
+        Assert.Equal(new byte[] { 13, 42, 75 }, payload!.ToByteArray());
+    }
+
     [Fact]
     public void LegacyNeutralImportedMeshAdapter_DelegatesToNeutralMeshConversionCoreForMorphDiagnosticsAndSubmeshes()
     {
