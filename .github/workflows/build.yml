@@ -396,10 +396,13 @@ jobs:
               --blame-hang-timeout 10m
             if ($LASTEXITCODE) { $failed += $project; continue }
             # VSTest 在零匹配时也可能成功退出。每个项目必须实际执行测试。
-            $result = Join-Path 'artifacts/tests' $trx
-            if (!(Test-Path -LiteralPath $result) -or
-                [int]([xml](Get-Content -LiteralPath $result -Raw -Encoding UTF8)).TestRun.ResultSummary.Counters.executed -lt 1) {
-              Write-Output "::error::$project 没有可用的测试结果或执行数为零 ($trx)"
+            try {
+              [xml]$report = Get-Content -LiteralPath "artifacts/tests/$trx" -Raw -Encoding UTF8 -ErrorAction Stop
+              if ([int]$report.TestRun.ResultSummary.Counters.executed -lt 1) {
+                throw '执行数为零'
+              }
+            } catch {
+              Write-Output "::error::$project 测试结果缺失、损坏或执行数为零 ($trx)"
               $failed += $project
             }
           }
