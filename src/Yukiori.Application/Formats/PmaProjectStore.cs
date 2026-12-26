@@ -206,36 +206,7 @@ public static partial class PmaProjectStore
         try
         {
             var (schema, models) = SceneProjectSession.StagePma(stage, project, options, cancellationToken);
-            PmaAdditionalResources.Stage(stage, project.Retained, captured.AdditionalResources, options.ContentSelection, cancellationToken, options.RemovedAdditionalResources);
-            var files = new List<FileData>();
-            var sources = new Dictionary<string, string>(StringComparer.Ordinal);
-            long logicalBytes = 0;
-            foreach (string file in Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                string logical = Path.GetRelativePath(stage, file).Replace('\\', '/'); ValidatePath(logical);
-                using var input = File.OpenRead(file);
-                CheckBudget(input.Length);
-                string hash = Hash(input, cancellationToken, input.Length);
-                files.Add(new() { Path = logical, Length = input.Length, Sha256 = hash }); sources.TryAdd(hash, file);
-            }
-            if (project.Retained is { } retained)
-            {
-                foreach (var alias in RetainedAliases(retained, models, captured, files, cancellationToken))
-                {
-                    CheckBudget(alias.Length);
-                    files.Add(alias);
-                    sources.TryAdd(alias.Sha256, Path.Combine(retained.Directory, alias.Path));
-                }
-            }
-
-            void CheckBudget(long length)
-            {
-                if (length > options.ValidationOptions.MaxEntryBytes || files.Count >= options.ValidationOptions.MaxFiles
-                    || length > options.ValidationOptions.MaxExpandedBytes - logicalBytes)
-                    throw new InvalidDataException("PMA staged resources exceed the configured file or expanded-byte budget.");
-                logicalBytes += length;
-            }
+            var (files, sources) = CollectFiles(stage, models, captured, cancellationToken);
             var manifest = new Manifest
             {
                 Format = PackageFormat(captured.Kind), Version = Version, MinimumReaderVersion = Version, Producer = "Mmd.Modern",
@@ -244,12 +215,37 @@ public static partial class PmaProjectStore
                 Files = files.ToArray(), Models = models, RequiredExtensions = [],
                 OptionalExtensions = Rights.PmaAssetRightsExtension.ForSave(captured, models, files),
             };
-            ValidateProjectReferences(stage, manifest, options.ValidationOptions);
-            WriteArchive(temporary, manifest, sources, options.ValidationOptions, captured.Kind, cancellationToken);
+            var limits = options.ValidationOptions;
+            ValidateProjectReferences(stage, manifest, limits, token: cancellationToken);
+            byte[] bytes = SerializeManifest(manifest, limits);
+            string manifestHash = AssetContentHasher.Compute(bytes).Digest;
+            if (!newCopy && captured.Targets.CanReuse(expected, manifestHash, limits))
+            {
+                // Aliases alone came from the old inventory, not from hashing current input.
+                // Do not skip the verification normally performed on the completed ZIP.
+                foreach (var (hash, source) in sources)
+                {
+                    if (!source.FromInventory) continue;
+                    using var input = File.OpenRead(source.Path);
+                    if (input.Length != source.Length || Hash(input, cancellationToken, source.Length) != hash)
+                        throw new InvalidDataException("PMA resource does not match its SHA256.");
+                }
+                var verified = SaveExecutionContext.WithPublicationLock(destination, expected, () =>
+                {
+                    using var lease = target.BeginSave(destination, explicitExpectedToken: expected, cancellationToken: cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return lease.PreflightResult.ObservedToken!;
+                });
+                committed = true;
+                return verified;
+            }
+
+            WriteArchive(temporary, bytes, sources, limits, captured.Kind, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var result = target.ExecuteGuardedSave(destination, SaveOperationKind.Save,
                 context => context.PublishFile(temporary, cancellationToken), expected, cancellationToken: cancellationToken);
             committed = true;
+            if (!newCopy) captured.Targets.RememberPublication(result.CommittedToken, manifestHash, limits.MaxExpandedBytes);
             return result.CommittedToken;
         }
         catch (Exception exception) { failure = exception; throw; }
@@ -261,11 +257,73 @@ public static partial class PmaProjectStore
         }
     }
 
-    private static void WriteArchive(string temporary, Manifest manifest, Dictionary<string, string> sources,
-        PmaLoadOptions limits, PmaPackageKind kind, CancellationToken cancellationToken)
+    private readonly record struct BlobSource(string Path, long Length, bool FromInventory = false);
+
+    private static (List<FileData> Files, Dictionary<string, BlobSource> Sources)
+        CollectFiles(string stage, PmaModelVersion[] models, PmaSaveData captured, CancellationToken cancellationToken)
+    {
+        var options = captured.Options;
+        PmaAdditionalResources.StageSupplied(stage, captured.AdditionalResources, cancellationToken);
+        var files = new List<FileData>();
+        var sources = new Dictionary<string, BlobSource>(StringComparer.Ordinal);
+        long logicalBytes = 0;
+        foreach (string file in Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+            AddFile(Path.GetRelativePath(stage, file).Replace('\\', '/'), file);
+
+        void AddFile(string logical, string file, PmaAdditionalResource? resource = null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidatePath(logical);
+            using var input = File.OpenRead(file);
+            long length = input.Length;
+            if (resource is not null && length != resource.Length)
+                throw new InvalidDataException("Retained PMA resource length changed.");
+            CheckBudget(length);
+            string hash = Hash(input, cancellationToken, length);
+            if (resource is not null && hash != resource.Sha256)
+                throw new InvalidDataException("Retained PMA resource does not match its validated SHA256.");
+            files.Add(new() { Path = logical, Length = length, Sha256 = hash });
+            sources.TryAdd(hash, new(file, length));
+        }
+
+        if (captured.Project.Retained is { } retained)
+        {
+            // The snapshot lease keeps these inputs alive. Verify every path before deduplication;
+            // the finished ZIP is still checked against these hashes before publication.
+            int stagedCount = files.Count;
+            foreach (var resource in PmaAdditionalResources.RetainedForSave(retained, captured))
+                AddFile(resource.Path, Path.Combine(retained.Directory, resource.Path), resource);
+            if (files.Count != stagedCount)
+                files.Sort((x, y) => StringComparer.Ordinal.Compare(x.Path, y.Path));
+            foreach (var alias in RetainedAliases(retained, models, captured, files, cancellationToken))
+            {
+                CheckBudget(alias.Length);
+                files.Add(alias);
+                sources.TryAdd(alias.Sha256, new(Path.Combine(retained.Directory, alias.Path), alias.Length, FromInventory: true));
+            }
+        }
+
+        return (files, sources);
+
+        void CheckBudget(long length)
+        {
+            if (length > options.ValidationOptions.MaxEntryBytes || files.Count >= options.ValidationOptions.MaxFiles
+                || length > options.ValidationOptions.MaxExpandedBytes - logicalBytes)
+                throw new InvalidDataException("PMA staged resources exceed the configured file or expanded-byte budget.");
+            logicalBytes += length;
+        }
+    }
+
+    private static byte[] SerializeManifest(Manifest manifest, PmaLoadOptions limits)
     {
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, Json);
         if (bytes.Length > limits.MaxManifestBytes) throw new InvalidDataException("PMA manifest exceeds its supported size.");
+        return bytes;
+    }
+
+    private static void WriteArchive(string temporary, byte[] bytes, Dictionary<string, BlobSource> sources,
+        PmaLoadOptions limits, PmaPackageKind kind, CancellationToken cancellationToken)
+    {
         using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
             using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
@@ -273,9 +331,9 @@ public static partial class PmaProjectStore
                 using (var entry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal).Open()) entry.Write(bytes);
                 foreach (var pair in sources.OrderBy(p => p.Key, StringComparer.Ordinal))
                 {
-                    using var input = File.OpenRead(pair.Value);
+                    using var input = File.OpenRead(pair.Value.Path);
                     using var entry = zip.CreateEntry("blobs/" + pair.Key, CompressionLevel.Optimal).Open();
-                    Copy(input, entry, cancellationToken);
+                    Copy(input, entry, cancellationToken, pair.Value.Length);
                 }
             }
             output.Flush(flushToDisk: true);
@@ -860,7 +918,7 @@ public static partial class PmaProjectStore
         };
         return AssetContentHasher.Compute(input, options, token).Digest;
     }
-    private static void Copy(Stream input, Stream output, CancellationToken token, long maximum = long.MaxValue)
+    internal static void Copy(Stream input, Stream output, CancellationToken token, long maximum = long.MaxValue)
     {
         byte[] buffer = new byte[64 * 1024]; long length = 0;
         while (true)

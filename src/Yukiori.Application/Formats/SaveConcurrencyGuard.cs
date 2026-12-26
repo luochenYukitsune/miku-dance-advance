@@ -408,7 +408,19 @@ public sealed class SaveExecutionContext
             verifiedStage.CompareTo(new SaveTargetToken(source, fingerprint.Length, fingerprint.Digest, writeUtc)).ThrowIfRejected();
         var proposed = new SaveTargetToken(DestinationPath, fingerprint.Length, fingerprint.Digest, writeUtc);
 
-        string key = OperatingSystem.IsWindows() ? DestinationPath.ToUpperInvariant() : DestinationPath;
+        PublishedToken = WithPublicationLock(DestinationPath, ExpectedToken, () =>
+        {
+            RecheckTarget(cancellationToken);
+            Volatile.Write(ref enteredPublish, 1);
+            File.Move(source, DestinationPath, overwrite: ExpectedToken.Exists);
+            return proposed;
+        });
+    }
+
+    // Confirming an unchanged package must not race a writer between its final check and move.
+    internal static SaveTargetToken WithPublicationLock(string destination, SaveTargetToken expected, Func<SaveTargetToken> action)
+    {
+        string key = OperatingSystem.IsWindows() ? destination.ToUpperInvariant() : destination;
         string name = "Yukiori.Save." + AssetContentHasher.Compute(System.Text.Encoding.UTF8.GetBytes(key)).Digest;
         using var mutex = new Mutex(false, name);
         bool owned;
@@ -416,14 +428,8 @@ public sealed class SaveExecutionContext
         catch (AbandonedMutexException) { owned = true; }
         if (!owned)
             throw new SaveConcurrencyException(SavePreflightResult.Reject(SavePreflightOutcome.SaveAlreadyInProgress,
-                DestinationPath, ExpectedToken, null, "Another writer is publishing to this destination."));
-        try
-        {
-            RecheckTarget(cancellationToken);
-            Volatile.Write(ref enteredPublish, 1);
-            File.Move(source, DestinationPath, overwrite: ExpectedToken.Exists);
-            PublishedToken = proposed;
-        }
+                destination, expected, null, "Another writer is publishing to this destination."));
+        try { return action(); }
         finally { mutex.ReleaseMutex(); }
     }
 

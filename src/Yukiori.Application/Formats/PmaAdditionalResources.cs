@@ -104,65 +104,31 @@ internal static class PmaAdditionalResources
         }
     }
 
-    internal static void Stage(string destination, PmaRetainedState? retained, Dictionary<string, byte[]> supplied,
-        PmaContentSelection? selection, CancellationToken token, IReadOnlySet<string>? removedResources = null)
+    internal static IEnumerable<PmaAdditionalResource> RetainedForSave(PmaRetainedState retained, PmaSaveData captured)
     {
-        foreach (var resource in retained?.Resources ?? [])
+        var options = captured.Options;
+        foreach (var resource in retained.Resources)
         {
-            if (selection?.ExcludesResource(resource.Path) == true || supplied.ContainsKey(resource.Path)
-                || removedResources?.Contains(resource.Path) == true) continue;
-            token.ThrowIfCancellationRequested();
-            string target = Target(resource.Path);
-            using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            CopyValidated(retained!.Directory, resource, output, token);
-        }
-        foreach (var pair in supplied)
-        {
-            if (selection?.ExcludesResource(pair.Key) == true) continue;
-            token.ThrowIfCancellationRequested(); Write(pair.Key, pair.Value);
-        }
-
-        void Write(string path, byte[] data)
-        {
-            string target = Target(path);
-            using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            using var input = new MemoryStream(data, writable: false);
-            byte[] buffer = new byte[64 * 1024];
-            while (true)
-            {
-                token.ThrowIfCancellationRequested(); int count = input.Read(buffer);
-                if (count == 0) break;
-                output.Write(buffer, 0, count);
-            }
-            token.ThrowIfCancellationRequested();
-        }
-
-        string Target(string path)
-        {
-            string target = System.IO.Path.Combine(destination, path.Replace('/', System.IO.Path.DirectorySeparatorChar));
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(target)!);
-            return target;
+            if (options.ContentSelection?.ExcludesResource(resource.Path) == true
+                || captured.AdditionalResources.ContainsKey(resource.Path)
+                || options.RemovedAdditionalResources?.Contains(resource.Path) == true) continue;
+            ValidatePath(resource.Path);
+            yield return resource;
         }
     }
 
-    private static void CopyValidated(string directory, PmaAdditionalResource resource, Stream output, CancellationToken token)
+    internal static void StageSupplied(string destination, Dictionary<string, byte[]> supplied, CancellationToken token)
     {
-        ValidatePath(resource.Path);
-        string path = System.IO.Path.Combine(directory, resource.Path.Replace('/', System.IO.Path.DirectorySeparatorChar));
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length != resource.Length) throw new InvalidDataException("Retained PMA resource length changed.");
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = new byte[64 * 1024]; long copied = 0;
-        while (true)
+        // Snapshot already applied the content selection and froze the caller's bytes.
+        foreach (var (path, data) in supplied)
         {
-            token.ThrowIfCancellationRequested(); int count = input.Read(buffer);
-            if (count == 0) break;
-            if (copied > resource.Length - count) throw new InvalidDataException("Retained PMA resource length changed.");
-            copied += count; hash.AppendData(buffer, 0, count); output.Write(buffer, 0, count);
+            token.ThrowIfCancellationRequested();
+            string target = Path.Combine(destination, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var input = new MemoryStream(data, writable: false);
+            PmaProjectStore.Copy(input, output, token, data.Length);
         }
-        if (copied != resource.Length || Convert.ToHexStringLower(hash.GetHashAndReset()) != resource.Sha256)
-            throw new InvalidDataException("Retained PMA resource does not match its validated SHA256.");
-        token.ThrowIfCancellationRequested();
     }
 
     internal static byte[] Read(string directory, PmaAdditionalResource resource)
