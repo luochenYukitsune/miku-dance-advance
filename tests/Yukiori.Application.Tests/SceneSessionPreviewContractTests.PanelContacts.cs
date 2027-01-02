@@ -154,12 +154,13 @@ public sealed partial class SceneSessionPreviewContractTests
         if (active) Assert.True(Assert.Single(reader.Frames[^1].Right.Panels).Releasing);
     }
 
-    private static SceneProjectSession ContactProject(bool allow, bool shared, out Guid id)
+    private static SceneProjectSession ContactProject(bool allow, bool shared, out Guid id, int warmup = 0)
     {
         var (layout, actor) = ContactActor(allow);
         id = actor.ObjectId;
         return new SceneProjectSession(layout, new(), [actor],
-            new ProjectSettingsBackendProvider((_, _) => new TrackingSharedBackend(), _ => new TrackingSharedBackend()),
+            new ProjectSettingsBackendProvider((_, _) => new TrackingSharedBackend(), _ => new TrackingSharedBackend(),
+                poseInitializationSubsteps: warmup),
             new() { Physics = new() { SharedWorld = shared, GroundEnabled = false } }, cancellationToken: Token) { DeferVertexSkinningToRenderer = true };
     }
 
@@ -587,6 +588,180 @@ public sealed partial class SceneSessionPreviewContractTests
             Assert.Equal(2, scene.Actors[0].LocalFrame);
             Assert.Empty(reader.Frames[^1].Right.Positions);
         });
+    }
+
+    [Theory]
+    [InlineData(false, false, ContactMode.Off, true, false)]
+    [InlineData(true, false, ContactMode.Standard, false, false)]
+    [InlineData(false, true, ContactMode.Standard, true, true)]
+    [InlineData(true, true, ContactMode.Enhanced, false, true)]
+    [InlineData(false, false, ContactMode.Enhanced, false, true)]
+    [InlineData(true, false, ContactMode.Standard, true, true)]
+    public void ReplayRebuildsEveryContactAndReleaseFromTheCurrentMode(
+        bool shared, bool realtime, ContactMode mode, bool allow, bool active)
+    {
+        using var scene = ContactScene(allow, shared, realtime, out var id, out _, out var world);
+        using var control = ContactScene(allow, shared, realtime, out var other, out _, out var baseline);
+        var reader = new Reader();
+        var reference = new Reader { RequiresCpuVertices = true };
+        scene.DeferVertexSkinningToRenderer = true;
+        scene.SetPanelContactConsumers(id, [reader], ContactMode.Enhanced);
+        for (int i = 0; i < 80; i++) scene.Advance(1d / 120, Token);
+        scene.Advance(.5 / 120, Token);
+        scene.SetPanelContactConsumers(id, [reader], mode);
+        Assert.Empty(reader.Frames[^1].Right.Positions);
+        scene.MarkPanelContactTeleport(id);
+        int start = reader.Frames.Count;
+        long version = reader.Frames[^1].Version;
+        control.SetPanelContactConsumers(other, [reference], mode);
+        for (int i = 0; i < 8; i++) control.Advance(1d / 120, Token);
+        Assert.Equal(active, reference.Frames[^1].Right.Panels.Any(p => p.Releasing));
+
+        scene.ReplayTo(2, Token);
+        Assert.Equal(88, world.Steps);
+        Assert.Equal(9, reader.Frames.Count - start);
+        Assert.Equal(active, reader.Frames[^1].Right.Positions.Count != 0);
+        for (int i = 8; i < 80; i++)
+        {
+            control.Advance(1d / 120, Token);
+            scene.Advance(1d / 120, Token);
+        }
+        Assert.Equal(80, baseline.Steps);
+        Assert.Equal(160, world.Steps);
+        Assert.Equal(control.CurrentFrame, scene.CurrentFrame);
+        Assert.Equal(baseline.Bodies.Select(b => (b.Transform, b.Velocity)), world.Bodies.Select(b => (b.Transform, b.Velocity)));
+        var replay = reader.Frames.Skip(start).ToArray();
+        Assert.Equal(Enumerable.Range(1, 81).Select(i => version + i), replay.Select(f => f.Version));
+        Assert.Equal(reference.Frames.Select(f => ContactValues(f.Right)), replay.Select(f => ContactValues(f.Right)));
+        Assert.Equal(reference.Frames.Select(f => ContactValues(f.Left)), replay.Select(f => ContactValues(f.Left)));
+        Assert.Empty(replay[^1].Right.Positions);
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 3)]
+    [InlineData(true, 3)]
+    public void ProjectReplaySeedsOnceAfterWarmupAndResumesOnTheOriginalGrid(bool shared, int warmup)
+    {
+        using var project = ContactProject(false, shared, out var id, warmup);
+        using var control = ContactProject(false, shared, out var other, warmup);
+        var reader = new Reader();
+        var reference = new Reader();
+        project.SetPanelContactConsumers(id, [reader], ContactMode.Standard);
+        project.Seek(10, Token);
+        project.SetPanelContactConsumers(id, [reader], ContactMode.Enhanced);
+        control.SetPanelContactConsumers(other, [reference], ContactMode.Enhanced);
+        var stale = project.TryCaptureSeekRequest(10);
+        Assert.Same(project.ReplayTo(3.375, Token), project.Frame);
+        Assert.Equal(3.375, project.CurrentFrame);
+        Assert.Equal(17, reader.Frames.Count);
+        Assert.Equal(15, reader.Frames[^1].Version);
+        if (warmup > 0) Assert.False(Assert.IsType<SceneSeekRequest>(stale).IsCurrent(project));
+        for (int tick = 0; tick < 13; tick++) control.Advance(1d / 120, Token);
+        control.Advance(.5 / 120, Token);
+        Assert.True(Assert.Single(reference.Frames[^1].Right.Panels).Releasing);
+        project.Advance(.5 / 120, Token);
+        control.Advance(.5 / 120, Token);
+        Assert.Equal(3.5, project.CurrentFrame);
+        Assert.Equal(reference.Frames.Select(f => ContactValues(f.Right)), reader.Frames.Skip(3).Select(f => ContactValues(f.Right)));
+        Assert.Equal(reference.Frames.Select(f => ContactValues(f.Left)), reader.Frames.Skip(3).Select(f => ContactValues(f.Left)));
+        Assert.Equal(control.Frame.Surface.Snapshot.Vertices.ToArray(), project.Frame.Surface.Snapshot.Vertices.ToArray());
+
+        project.MarkPanelContactTeleport(id);
+        project.Seek(10, Token);
+        Assert.Empty(reader.Frames[^1].Right.Positions);
+        project.ReplayTo(0, Token);
+        Assert.Equal(ContactValues(reference.Frames[0].Right), ContactValues(reader.Frames[^1].Right));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreparedSeekOnlySeedsLiveReadersOnSuccessfulPublication(bool shared)
+    {
+        using var project = ContactProject(true, shared, out var id, warmup: 3);
+        var reader = new Reader();
+        project.SetPanelContactConsumers(id, [reader], ContactMode.Standard);
+        using var stale = project.TryCaptureSeekRequest(10)!.Prepare(Token);
+        project.ReplayTo(1.25, Token);
+        Assert.False(project.TryPublishSeek(stale));
+        using var prepared = project.TryCaptureSeekRequest(10)!.Prepare(Token);
+        Assert.Equal(7, reader.Frames.Count);
+        Assert.True(Assert.Single(reader.Frames[^1].Right.Panels).Releasing);
+        Assert.True(project.TryPublishSeek(prepared));
+        Assert.Equal(8, reader.Frames.Count);
+        Assert.Empty(reader.Frames[^1].Right.Positions);
+        project.Advance(1d / 120, Token);
+        Assert.Equal(9, reader.Frames.Count);
+        Assert.Empty(reader.Frames[^1].Right.Positions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RejectedReplayKeepsTheDraftAndPendingTimeUntilAValidReplay(bool shared)
+    {
+        using var scene = ContactScene(false, shared, false, out var id, out _, out var world);
+        var reader = new Reader();
+        scene.SetPanelContactConsumers(id, [reader], ContactMode.Enhanced);
+        scene.Advance(5.5 / 120, Token);
+        var draft = new Dictionary<int, BoneLocalTransform> { [4] = new(10 * Vector3.UnitY, Quaternion.Identity) };
+        InvokeInternal(scene, "PreviewInteractiveBones", [id, draft, 0d, Token]);
+        var before = scene.Frame;
+        foreach (double invalid in new[] { -1, double.NaN, double.PositiveInfinity, scene.DurationFrames + 1d })
+            Assert.Throws<ArgumentOutOfRangeException>(() => scene.ReplayTo(invalid, Token));
+        Assert.Throws<OperationCanceledException>(() => scene.ReplayTo(0, new CancellationToken(true)));
+        Assert.Same(before, scene.Frame);
+        Assert.True(reader.Frames[^1].IsPreview);
+        scene.Advance(.5 / 120, Token);
+        Assert.Equal(6, world.Steps);
+        scene.ReplayTo(1.25, Token);
+        Assert.Equal(11, world.Steps);
+        Assert.False(reader.Frames[^1].IsPreview);
+        Assert.True(Assert.Single(reader.Frames[^1].Right.Panels).Releasing);
+    }
+
+    private sealed class RejectSeed : IPanelContactConsumer
+    {
+        public bool RequiresCpuVertices => false;
+        public bool Reject { get; set; }
+        public void Consume(PanelContactFrame frame, ReadOnlySpan<SceneVertex> vertices)
+        {
+            if (Reject) throw new InvalidOperationException("Rejected contact seed.");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedWarmSeedRetiresOnlyTheCandidateAndPreservesTheLiveRelease(bool prepared)
+    {
+        var (layout, actor) = ContactActor(true);
+        var worlds = new List<TrackingSharedBackend>();
+        using var project = new SceneProjectSession(layout, new(), [actor],
+            new ProjectSettingsBackendProvider((_, _) => throw new NotSupportedException(),
+                _ => { worlds.Add(new()); return worlds[^1]; }, poseInitializationSubsteps: 3),
+            new() { Physics = new() { SharedWorld = true, GroundEnabled = false } }, cancellationToken: Token);
+        var reader = new Reader();
+        var gate = new RejectSeed();
+        project.SetPanelContactConsumers(actor.ObjectId, [gate, reader], ContactMode.Standard);
+        for (int tick = 0; tick < 5; tick++) project.Advance(1d / 120, Token);
+        var before = project.Frame;
+        gate.Reject = true;
+        if (prepared)
+        {
+            using var pending = project.TryCaptureSeekRequest(10)!.Prepare(Token);
+            Assert.Throws<InvalidOperationException>(() => project.TryPublishSeek(pending));
+        }
+        else Assert.Throws<InvalidOperationException>(() => project.ReplayTo(0, Token));
+        Assert.Same(before, project.Frame);
+        Assert.Equal(new[] { 0, 1 }, worlds.Select(w => w.Disposals));
+        gate.Reject = false;
+        project.Advance(1d / 120, Token);
+        Assert.Equal(1.5, project.CurrentFrame);
+        Assert.Equal(7, reader.Frames[^1].Version);
+        Assert.True(Assert.Single(reader.Frames[^1].Right.Panels).Releasing);
     }
 
     private static List<int> ObserveSkin(SceneAnimationSession session)

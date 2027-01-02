@@ -277,10 +277,27 @@ public sealed partial class SceneProjectSession : IDisposable
         // A fresh graph makes the initialized pose independent of playback and prior seeks. Preparing
         // can fail or be cancelled without changing the live solver, clock or project history.
         var candidate = Prepare(content, frame, cancellationToken, animation.PublishedTextureSource);
+        RestartSeekContacts(candidate);
         stateEpoch++;
         Publish(content, candidate);
         return animation.Frame;
     }
+
+    private void RestartSeekContacts(SceneAnimationSession candidate)
+    {
+        try { animation.RestartPanelContactsOn(candidate); }
+        catch (Exception error) { PhysicsCleanup.DisposeAfterFailure(candidate, error); throw; }
+    }
+
+    /// <inheritdoc cref="SceneAnimationSession.ReplayTo"/>
+    public OriginalFrameScene ReplayTo(double frame, CancellationToken cancellationToken = default)
+    {
+        RequireIdle();
+        animation.ValidateReplayFrame(frame);
+        Seek(0, cancellationToken);
+        return animation.ReplayFromStart(frame, cancellationToken);
+    }
+
     private static void ValidateSeekFrame(double frame)
     {
         if (!double.IsFinite(frame) || frame < 0 || frame > uint.MaxValue || frame != Math.Floor(frame))

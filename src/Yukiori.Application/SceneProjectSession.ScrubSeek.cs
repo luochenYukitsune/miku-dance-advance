@@ -150,6 +150,7 @@ public sealed partial class SceneProjectSession
         }
         var candidate = prepared.TakeCandidate();
         if (candidate is null) return false;
+        RestartSeekContacts(candidate);
         Publish(content, candidate);
         return true;
     }

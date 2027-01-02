@@ -318,6 +318,37 @@ public sealed partial class SceneAnimationSession : IDisposable
         return Evaluate(frame, 0, true, cancellationToken, default);
     }
 
+    /// <summary>Rebuilds physics and panel history from frame zero to an absolute source frame.
+    /// Uses the current clock mappings and contact modes throughout. Like Seek, drops drafts and
+    /// one-shot teleport markers. It does not replay past editor commands. Consumers receive the
+    /// seed and each physical step. Cancellation or failure can leave partial progress.</summary>
+    public OriginalFrameScene ReplayTo(double frame, CancellationToken cancellationToken = default)
+    {
+        ValidateReplayFrame(frame);
+        Seek(0, cancellationToken);
+        return ReplayFromStart(frame, cancellationToken);
+    }
+
+    internal void ValidateReplayFrame(double frame)
+    {
+        RequireAlive();
+        if (!double.IsFinite(frame) || frame < 0 || frame > (ContinueAfterMotionEnd ? uint.MaxValue : DurationFrames))
+            throw new ArgumentOutOfRangeException(nameof(frame));
+    }
+
+    // Both plain and stabilized project seeks supply a clean zero-time seed. A single large
+    // Advance would discard ticks. Use absolute boundaries so even a fractional target has
+    // the exact requested display clock and only its own outstanding fraction of a tick.
+    internal OriginalFrameScene ReplayFromStart(double frame, CancellationToken token)
+    {
+        while (CurrentFrame < frame)
+        {
+            double next = Math.Min(frame, CurrentFrame + RealtimeAdvance.FramesPerTick);
+            Evaluate(next, (next - CurrentFrame) / FramesPerSecond, false, token, default);
+        }
+        return published;
+    }
+
     /// <summary>Completes any pending preview leaves first, then advances all actors by elapsed seconds on the
     /// shared 30 fps source clock and immediately publishes a complete snapshot. Pause by retaining the last sample
     /// or passing zero. Use <see cref="Seek"/> to restart solver history or recover from <see cref="IsFaulted"/>.

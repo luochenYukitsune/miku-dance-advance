@@ -211,6 +211,15 @@ public sealed partial class CharacterAnimationController
 
 public sealed partial class SceneAnimationSession
 {
+    // Only for a seek within the same scene. Bind after stabilization, on the owner thread,
+    // so warmup ticks and discarded background candidates never reach live consumers.
+    internal void RestartPanelContactsOn(SceneAnimationSession candidate)
+    {
+        for (int i = 0; i < entries.Length; i++)
+            if (entries[i].Controller?.PanelContacts is { } contacts)
+                candidate.entries[i].Controller!.BindPanelContacts(contacts.Restart(entries[i].Motion!.Model));
+    }
+
     /// <summary>Mark a discontinuous change of the bound actor's local pose before the next
     /// physics step. Pause, display refreshes and mode changes keep the marker. A seek or
     /// clock jump seeds contacts immediately. Disconnecting the stream retires its marker.
